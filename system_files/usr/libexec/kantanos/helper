@@ -207,6 +207,20 @@ def spoken(text, me):
     return text
 
 
+def ai_trouble(error):
+    """Why the AI on this PC didn't answer, in plain words."""
+    e = str(error).lower()
+    if any(w in e for w in ("memory", "connection reset", "remote end closed", "broken pipe",
+                            "http error 500", " 500", "eof")):
+        return ("This PC ran out of memory for the AI. Close a game or the web browser, "
+                "then ask again.")
+    if "timed out" in e or "timeout" in e:
+        return "The AI took too long to answer (the PC may be busy). Try again in a moment."
+    if "refused" in e or "not running" in e:
+        return "The AI on this PC isn't running yet. Try again in a moment."
+    return f"The AI didn't answer ({str(error)[:120]})."
+
+
 def local_model():
     """A model that fits the graphics card: Gemma 3 12B with 14 GB of video memory or more."""
     vram = 0
@@ -1235,7 +1249,7 @@ class Helper(QWidget):
             self.ask(self.report)
         elif name == "ai":
             if kind == "error":
-                self.show_without_ai(f"The AI didn't answer ({value}). Here is what I found:")
+                self.show_without_ai(ai_trouble(value) + " Here is what I found:")
             else:
                 self.show_answer(value)
         elif name == "fix":
@@ -1271,7 +1285,7 @@ class Helper(QWidget):
             else:
                 self.talk_btn.setEnabled(True)
                 last = self.chat[-1]["content"] if self.chat else ""
-                self.reply_without_ai(last, f"The AI didn't answer ({value[:80]}).")
+                self.reply_without_ai(last, ai_trouble(value))
         elif name == "voice-dl":
             self.status.setText("" if kind == "ok" else f"The voice didn't download ({value}).")
             if kind == "ok":

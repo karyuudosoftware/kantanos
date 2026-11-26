@@ -139,7 +139,18 @@ def ai_ready(cfg):
 # ---- asking -----------------------------------------------------------------------------------
 # One memory size for every KantanOS AI app: Ollama reloads the whole model whenever a request
 # asks for a different size, which costs seconds to minutes each time.
-CONTEXT = 16384
+def small_pc():
+    """12 GB of memory or less: the AI keeps a smaller working memory (ollama-serve too)."""
+    try:
+        with open("/proc/meminfo") as f:
+            kb = int(next(line for line in f if line.startswith("MemTotal:")).split()[1])
+        return kb / 1048576 <= 12.5
+    except (OSError, ValueError, StopIteration):
+        return False
+
+
+# The same size the AI service uses (a different one makes it reload the whole model)
+CONTEXT = 4096 if small_pc() else 16384
 
 
 def chat(cfg, messages, json_mode=False, images=(), context=CONTEXT, temperature=0.3, timeout=900):
