@@ -1,4 +1,7 @@
 [
+  {"id": "2026-11-28-wakaru-tv-0-54",
+   "title": "Wakaru TV: a setup guide and much more",
+   "text": "Wakaru TV now has a setup guide for its keys and accounts, ABEMA, FOD, Niconico, YouTube news and live TV, on-screen text, and speech on the graphics card; Japanese TV offers the new version the next time it opens."},
   {"id": "2026-11-28-other-apps",
    "title": "Install apps that aren't in the app store",
    "text": "\"Install other apps\" in the app menu finds apps like NordVPN by name. Downloaded .rpm files and AppImages install with a double-click, and makers' install commands now work too."},
