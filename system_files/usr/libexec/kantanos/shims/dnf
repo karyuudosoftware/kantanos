@@ -1,0 +1,40 @@
+#!/bin/sh
+# KantanOS safety net for dnf / dnf5 / yum (linked from /usr/local/bin by
+# /usr/lib/tmpfiles.d/kantanos-install-shims.conf, so it comes first, with or without sudo).
+# KantanOS's own part of the drive is read-only, so "dnf install" can't work as on other Linux
+# PCs (it fails with "Read-only file system"). Installs and removals are done the KantanOS way
+# instead (/usr/libexec/kantanos/app-install: added with rpm-ostree, ready after a restart);
+# everything else (search, info, config-manager…) goes to the real dnf unchanged.
+REAL=/usr/bin/dnf5
+# Inside a container (toolbox, distrobox, a build) or wherever /usr is writable: the real thing.
+if [ -e /run/.containerenv ] || [ -e /.dockerenv ] || systemd-detect-virt -cq 2>/dev/null || [ -w /usr ] || [ -n "$KANTAN_REAL_DNF" ]; then
+    exec "$REAL" "$@"
+fi
+sub=""
+for a in "$@"; do
+    case "$a" in -*) ;; *) sub=$a; break ;; esac
+done
+case "$sub" in
+    install|in|localinstall|reinstall|remove|rm|erase|uninstall) ;;
+    upgrade|update|up|distro-sync|dsync|upgrade-minimal)
+        echo "KantanOS updates itself every day (apps too). To update now, open Updates in the app menu."
+        exit 0 ;;
+    *) exec "$REAL" "$@" ;;
+esac
+pkgs=""
+seen=""
+for a in "$@"; do
+    if [ -z "$seen" ]; then
+        case "$a" in -*) continue ;; *) seen=1; continue ;; esac   # the subcommand itself
+    fi
+    case "$a" in
+        -*) ;;                                   # -y, --nogpgcheck…: not needed here
+        "dnf-command("*|"dnf5-command("*) ;;    # dnf's own plug-ins: already there
+        *) pkgs="$pkgs $a" ;;
+    esac
+done
+[ -n "$pkgs" ] || { echo "Nothing to install."; exit 0; }
+case "$sub" in
+    remove|rm|erase|uninstall) exec /usr/libexec/kantanos/app-install --terminal --remove $pkgs ;;
+    *) exec /usr/libexec/kantanos/app-install --terminal $pkgs ;;
+esac

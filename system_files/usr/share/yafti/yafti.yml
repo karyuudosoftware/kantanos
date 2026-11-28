@@ -9,6 +9,11 @@ screens:
         description: "Browse and install thousands of apps."
         default: false
         script: "nohup setsid gtk4-launch io.github.kolunmi.Bazaar >&/dev/null"
+      - id: "other-apps"
+        title: "Install an app that isn't in the app store"
+        description: "Type its name (for example NordVPN) and KantanOS finds it and installs it the right way. Downloaded .rpm files and AppImages install with a double-click."
+        default: false
+        script: "nohup setsid /usr/libexec/kantanos/app-install --find >&/dev/null"
       - id: "japanese"
         title: "Type in Japanese"
         description: "Japanese input is already installed. Press Ctrl+Space in any text box to switch between English and Japanese."

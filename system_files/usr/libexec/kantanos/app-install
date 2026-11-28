@@ -1,0 +1,723 @@
+#!/usr/bin/python3
+"""KantanOS: installs apps that aren't in the app store, the KantanOS way, in a window.
+
+KantanOS's own part of the drive is read-only (that's what makes updates safe and undoable),
+so the usual Linux ways of installing (dnf install, rpm -i, a maker's install script) fail
+with "Read-only file system". This does it the way that works here:
+
+- a Linux app package (.rpm), an app from Fedora's library, or an app from its maker's own
+  library (NordVPN, Mullvad): added to KantanOS with rpm-ostree ("layering"); it's ready
+  after the next restart and stays through updates;
+- an AppImage: put in ~/Applications and added to the app menu, ready at once;
+- a .deb (made for Ubuntu): says so, and offers to look the app up instead;
+- apps in the app store (Flathub): the usual Flatpak install (install-window).
+
+After the restart, kantanos-app-finish.service does what the app's own installer would have
+done on an ordinary Linux PC: lets the person who installed it use it (its group) and switches
+its background service on. Then a notice says it's ready.
+
+  app-install FILE…                     window: install these files (.rpm, .AppImage, .deb)
+  app-install --find [NAME]             window: look an app up by name and install it
+  app-install --terminal [--remove] PACKAGE-OR-FILE…
+                                        the same in plain text, for the dnf/yum/rpm safety net
+  app-install --root-layer [--repo ID] PACKAGE-OR-FILE…    (as root: pkexec/sudo)
+  app-install --root-remove PACKAGE…                       (as root)
+  app-install --finish                  (as root, at start-up: kantanos-app-finish.service)
+  app-install --ready-notice            (at sign-in: says which apps became ready)
+  app-install --self-test
+"""
+import configparser
+import glob
+import json
+import os
+import pwd
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+TITLE = "Install an app"
+SELF = "/usr/libexec/kantanos/app-install"
+JOBS = "/var/lib/kantanos/app-finish"           # one job per install, finished after the restart
+READY = "/var/lib/kantanos/app-ready"           # "these apps are ready" for each person (1777)
+
+# Apps whose makers have their own library for Fedora (not in the app store, not in Fedora's).
+# The same libraries their own install scripts add.
+KNOWN = {
+    "nordvpn": {"name": "NordVPN", "about": "VPN: private, secure internet",
+                "words": ["nordvpn", "nord vpn", "nord"],
+                "repo": "[nordvpn]\nname=NordVPN\nbaseurl=https://repo.nordvpn.com/yum/nordvpn/centos/x86_64\n"
+                        "enabled=1\ngpgcheck=0\n",
+                "packages": ["nordvpn-gui"]},
+    "mullvad": {"name": "Mullvad VPN", "about": "VPN: private, secure internet",
+                "words": ["mullvad", "mullvad vpn"],
+                "repo_url": "https://repository.mullvad.net/rpm/stable/mullvad.repo",
+                "packages": ["mullvad-vpn"]},
+}
+
+# rpm-ostree's steps, in plain words
+STEPS = [("Checking out tree", "Getting ready"), ("Updating metadata", "Looking in the app libraries"),
+         ("Resolving dependencies", "Working out what the app needs"),
+         ("Downloading", "Downloading the app"), ("Importing", "Unpacking the app"),
+         ("Running pre scripts", "Setting the app up"), ("Running post scripts", "Setting the app up"),
+         ("Writing OSTree commit", "Adding it to KantanOS"), ("Staging deployment", "Getting it ready for the restart"),
+         ("Waiting", "Waiting for an update to finish first")]
+
+
+# ---------- plain words ----------
+
+def step_words(line):
+    for key, words in STEPS:
+        if key.lower() in line.lower():
+            return words
+    return ""
+
+
+def trouble(text):
+    """rpm-ostree's error, in plain words ('' when there's nothing known to say)."""
+    t = text.lower()
+    if "not authorized" in t or "dismissed" in t or "authentication" in t or "request dismissed" in t:
+        return "the PC's password wasn't given"
+    if "already requested" in t or "already provided" in t or "is already installed" in t:
+        return "it's already installed (or waiting for a restart)"
+    m = re.search(r"packages not found: ?(.+)", text, re.I)
+    if m:
+        return f"it wasn't found in the app libraries ({m.group(1).strip()})"
+    if "could not resolve host" in t or "curl error" in t or "cannot download" in t or "failed to download" in t:
+        return "it couldn't download: is the internet connected?"
+    if "conflict" in t or "nothing provides" in t or "problem:" in t:
+        return "it doesn't fit with this version of KantanOS (its maker may need to update it)"
+    if "no space left" in t:
+        return "the drive is full"
+    return ""
+
+
+def plain_name(path):
+    """'NordVPN-6.1.1-x86_64.AppImage' -> 'NordVPN'."""
+    base = os.path.basename(path)
+    base = re.sub(r"\.(appimage|rpm|deb)$", "", base, flags=re.I)
+    base = re.sub(r"[-_ .]v?\d[\w.+~-]*$", "", base)
+    base = re.sub(r"[-_.](x86[-_]64|amd64|aarch64|arm64|linux|x64)$", "", base, flags=re.I)
+    return base.replace("_", " ").strip() or os.path.basename(path)
+
+
+# ---------- as root: add to KantanOS, and finish after the restart ----------
+
+def installed_names():
+    out = subprocess.run(["rpm", "-qa", "--qf", "%{NAME}\n"], capture_output=True, text=True).stdout
+    return sorted(set(out.split()))
+
+
+def group_names(path="/usr/lib/group"):
+    try:
+        return sorted({ln.split(":", 1)[0] for ln in open(path) if ":" in ln})
+    except OSError:
+        return []
+
+
+def installing_user():
+    """The person who asked (pkexec or sudo), not root."""
+    uid = os.environ.get("PKEXEC_UID") or os.environ.get("SUDO_UID")
+    try:
+        return pwd.getpwuid(int(uid)).pw_name if uid else ""
+    except (KeyError, ValueError):
+        return ""
+
+
+def wait_for_rpm_ostree(say):
+    """An update (or another install) may be running: wait for it, up to an hour."""
+    for i in range(1200):
+        try:
+            st = json.loads(subprocess.run(["rpm-ostree", "status", "--json"], capture_output=True,
+                                           text=True, timeout=60).stdout or "{}")
+        except (ValueError, subprocess.TimeoutExpired, OSError):
+            return
+        if not st.get("transaction"):
+            return
+        if i % 20 == 0:
+            say("Waiting for an update to finish first (it can take a few minutes)…")
+        time.sleep(3)
+
+
+def root_layer(args, say=print):
+    """Add packages or .rpm files to KantanOS (ready after the restart). Returns the exit code."""
+    repo = None
+    if args[:1] == ["--repo"]:
+        repo, args = args[1], args[2:]
+    if repo:
+        known = KNOWN[repo]
+        path = f"/etc/yum.repos.d/kantanos-{repo}.repo"
+        if not os.path.exists(path):
+            text = known.get("repo")
+            if not text:
+                import urllib.request
+                text = urllib.request.urlopen(known["repo_url"], timeout=60).read().decode()
+            with open(path, "w") as f:
+                f.write(text)
+            say(f"Added {known['name']}'s app library ({path})")
+        args = args or known["packages"]
+    want = [a for a in args if a and not a.startswith("-")]
+    if not want:
+        say("Nothing to install.")
+        return 2
+    os.makedirs(JOBS, exist_ok=True)
+    job = {"user": installing_user(), "requested": want, "time": int(time.time()),
+           "before": installed_names(), "groups_before": group_names()}
+    wait_for_rpm_ostree(say)
+    files = [os.path.abspath(a) for a in want if a.endswith(".rpm") and os.path.isfile(a)]
+    say("rpm-ostree install --idempotent --allow-inactive " + " ".join(want))
+    p = subprocess.Popen(["rpm-ostree", "install", "--idempotent", "--allow-inactive"] +
+                         [os.path.abspath(a) if a in files or os.path.isfile(a) else a for a in want],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    text = []
+    for line in p.stdout:
+        text.append(line)
+        say(line.rstrip())
+    code = p.wait()
+    if code == 0:
+        with open(os.path.join(JOBS, f"job-{job['time']}-{os.getpid()}.json"), "w") as f:
+            json.dump(job, f)
+        say("KANTAN-RESULT: ready-after-restart")
+    else:
+        say("KANTAN-RESULT: failed: " + (trouble("".join(text)) or "see the details"))
+    return code
+
+
+def root_remove(args, say=print):
+    want = [a for a in args if a and not a.startswith("-")]
+    try:
+        st = json.loads(subprocess.run(["rpm-ostree", "status", "--json"], capture_output=True, text=True).stdout)
+        added = set()
+        for d in st.get("deployments", []):
+            added |= set(d.get("requested-packages", [])) | set(d.get("requested-local-packages", []))
+    except (ValueError, OSError):
+        added = set()
+    mine = [a for a in want if a in added or any(x.startswith(a + "-") for x in added)]
+    if not mine:
+        say("KANTAN-RESULT: failed: that's part of KantanOS itself, or wasn't added by you, so it "
+            "can't be removed this way")
+        return 1
+    wait_for_rpm_ostree(say)
+    code = subprocess.run(["rpm-ostree", "uninstall", "--idempotent"] + mine).returncode
+    say("KANTAN-RESULT: " + ("removed-after-restart" if code == 0 else "failed: see the details"))
+    return code
+
+
+def package_units(name):
+    """A package's own system services that switch on at start-up ([Install] section)."""
+    out = subprocess.run(["rpm", "-ql", name], capture_output=True, text=True).stdout.split()
+    units = []
+    for f in out:
+        if re.match(r"^/usr/lib/systemd/system/[^/@]+\.(service|socket|timer)$", f):
+            try:
+                if "[Install]" in open(f, errors="replace").read():
+                    units.append(os.path.basename(f))
+            except OSError:
+                pass
+    return units
+
+
+def desktop_names(name):
+    out = subprocess.run(["rpm", "-ql", name], capture_output=True, text=True).stdout.split()
+    names = []
+    for f in out:
+        if f.startswith("/usr/share/applications/") and f.endswith(".desktop"):
+            cp = configparser.ConfigParser(interpolation=None, strict=False)
+            try:
+                cp.read(f, encoding="utf-8")
+                if cp.get("Desktop Entry", "NoDisplay", fallback="false").lower() != "true":
+                    names.append(cp.get("Desktop Entry", "Name", fallback=""))
+            except (configparser.Error, OSError, UnicodeDecodeError):
+                pass
+    return [n for n in names if n]
+
+
+def copy_groups(lib="/usr/lib/group", etc="/etc/group"):
+    """Groups that apps add live in /usr/lib/group, where 'usermod -aG' can't see them: copy
+    the missing ones to /etc/group (what the base's own helper does)."""
+    have = set(group_names(etc))
+    add = [ln for ln in open(lib) if ":" in ln and ln.split(":", 1)[0] not in have]
+    if add:
+        with open(etc, "a") as f:
+            f.writelines(add)
+    return [ln.split(":", 1)[0] for ln in add]
+
+
+def finish():
+    """At start-up: finish the installs that are now part of KantanOS."""
+    jobs = sorted(glob.glob(os.path.join(JOBS, "job-*.json")))
+    if not jobs:
+        return 0
+    copy_groups()
+    now = set(installed_names())
+    groups_now = set(group_names())
+    for path in jobs:
+        try:
+            job = json.load(open(path))
+        except (OSError, ValueError):
+            os.remove(path)
+            continue
+        new = sorted(now - set(job.get("before", [])))
+        requested = [re.sub(r"(-\d[\w.+~]*)*(\.\w+)?\.rpm$", "", os.path.basename(r)) for r in job.get("requested", [])]
+        if not new:
+            if time.time() - job.get("time", 0) > 30 * 86400:      # never happened: forget it
+                os.remove(path)
+            continue                                              # not applied yet (no restart)
+        user = job.get("user", "")
+        for group in sorted(groups_now - set(job.get("groups_before", []))):
+            if user:
+                subprocess.run(["usermod", "-aG", group, user])
+                print(f"{user} may now use {group}")
+        names = []
+        for pkg in new:
+            vendor = subprocess.run(["rpm", "-q", "--qf", "%{VENDOR}", pkg], capture_output=True, text=True).stdout
+            units = package_units(pkg)
+            if units:
+                if "Fedora" in vendor:
+                    subprocess.run(["systemctl", "preset"] + units)
+                else:                                          # the maker's own app: switch it on
+                    subprocess.run(["systemctl", "enable"] + units)
+                    subprocess.run(["systemctl", "start", "--no-block"] + units)
+                print(f"{pkg}: services {' '.join(units)}")
+            names += desktop_names(pkg)
+        subprocess.run(["ldconfig"])
+        if user:
+            try:
+                pw = pwd.getpwnam(user)
+                os.makedirs(READY, exist_ok=True)
+                os.chmod(READY, 0o1777)
+                note = os.path.join(READY, f"{pw.pw_uid}.json")
+                old = json.load(open(note)) if os.path.exists(note) else []
+                with open(note, "w") as f:
+                    json.dump(old + (names or requested), f)
+                os.chown(note, pw.pw_uid, pw.pw_gid)
+            except (KeyError, OSError, ValueError):
+                pass
+        os.remove(path)
+    return 0
+
+
+def ready_notice():
+    note = os.path.join(READY, f"{os.getuid()}.json")
+    try:
+        names = json.load(open(note))
+        os.remove(note)
+    except (OSError, ValueError):
+        return 0
+    names = list(dict.fromkeys(n for n in names if n))
+    if names:
+        what = ", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else names[0]
+        subprocess.run(["notify-send", "-a", "KantanOS", "-i", "system-software-install",
+                        f"{what} {'are' if len(names) > 1 else 'is'} ready",
+                        "Find it in the app menu."], timeout=10)
+    return 0
+
+
+# ---------- AppImages ----------
+
+def install_appimage(path, home=None):
+    """Put an AppImage in ~/Applications and add it to the app menu. Returns its name."""
+    home = home or os.path.expanduser("~")
+    name = plain_name(path)
+    dest_dir = os.path.join(home, "Applications")
+    os.makedirs(dest_dir, exist_ok=True)
+    dest = os.path.join(dest_dir, os.path.basename(path))
+    if os.path.abspath(path) != os.path.abspath(dest):
+        shutil.copy2(path, dest)
+    os.chmod(dest, 0o755)
+    apps = os.path.join(home, ".local/share/applications")
+    os.makedirs(apps, exist_ok=True)
+    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "app"
+    with open(os.path.join(apps, f"appimage-{slug}.desktop"), "w") as f:
+        f.write(f"[Desktop Entry]\nType=Application\nName={name}\nExec=\"{dest}\" %U\n"
+                f"Icon=application-x-executable\nComment=Installed from {os.path.basename(path)}\n"
+                "Categories=Utility;\n")
+    subprocess.run(["update-desktop-database", apps], capture_output=True)
+    return name
+
+
+# ---------- looking an app up by name ----------
+
+def find_known(query):
+    q = query.lower().strip()
+    return [dict(KNOWN[k], id=k, kind="maker") for k in KNOWN
+            if any(q == w or (len(q) >= 4 and w.startswith(q)) or q in w.split() for w in KNOWN[k]["words"])]
+
+
+def find_flathub(query):
+    try:
+        out = subprocess.run(["flatpak", "search", "--columns=application,name,description", query],
+                             capture_output=True, text=True, timeout=60).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    res = []
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2 and "." in parts[0]:
+            res.append({"id": parts[0], "name": parts[1], "about": parts[2] if len(parts) > 2 else "", "kind": "store"})
+    return res[:4]
+
+
+def find_fedora(query):
+    try:
+        out = subprocess.run(["dnf5", "-q", "repoquery", "--available", "--latest-limit=1",
+                              "--qf", "%{name}\t%{summary}\n", f"*{query.replace(' ', '*')}*"],
+                             capture_output=True, text=True, timeout=240).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    q = query.lower().replace(" ", "")
+    res = {}
+    for line in out.splitlines():
+        name, _, about = line.partition("\t")
+        if name and not re.search(r"-(devel|debuginfo|debugsource|doc|docs|libs|static|tests?|langpack.*)$", name):
+            res.setdefault(name, about)
+    order = sorted(res, key=lambda n: (n.replace("-", "") != q, not n.startswith(q[:4]), len(n)))
+    return [{"id": n, "name": n, "about": res[n], "kind": "fedora"} for n in order[:4]]
+
+
+# ---------- the window ----------
+
+def window(argv):
+    from PySide6.QtCore import QObject, QProcess, Qt, Signal
+    from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication, QIcon
+    from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
+                                   QProgressBar, QPushButton, QVBoxLayout, QWidget)
+    import threading
+
+    class Bridge(QObject):
+        found = Signal(object, bool)
+
+    app = QApplication(sys.argv)
+    app.setApplicationName(TITLE)
+    app.setDesktopFileName("kantanos-app-install")
+    win = QWidget()
+    win.setWindowTitle(TITLE)
+    win.setWindowIcon(QIcon.fromTheme("system-software-install"))
+    win.setMinimumWidth(540)
+    lay = QVBoxLayout(win)
+    lay.setContentsMargins(24, 20, 24, 20)
+    lay.setSpacing(12)
+    head = QLabel()
+    f = QFont()
+    f.setPointSizeF(f.pointSizeF() * 1.3)
+    f.setBold(True)
+    head.setFont(f)
+    head.setWordWrap(True)
+    sub = QLabel()
+    sub.setWordWrap(True)
+    sub.setTextFormat(Qt.RichText)
+    search_row = QHBoxLayout()
+    box = QLineEdit()
+    box.setPlaceholderText("The app's name, for example NordVPN")
+    look = QPushButton(QIcon.fromTheme("edit-find"), "Look it up")
+    search_row.addWidget(box, 1)
+    search_row.addWidget(look)
+    results = QVBoxLayout()
+    bar = QProgressBar()
+    bar.setRange(0, 0)
+    bar.hide()
+    log = QPlainTextEdit()
+    log.setReadOnly(True)
+    log.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
+    log.setMinimumHeight(170)
+    log.hide()
+    row = QHBoxLayout()
+    more = QPushButton("Details ▾")
+    more.setCheckable(True)
+    copy = QPushButton(QIcon.fromTheme("edit-copy"), "Copy")
+    copy.hide()
+    copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(log.toPlainText()))
+
+    def toggle(on):
+        log.setVisible(on)
+        copy.setVisible(on)
+        more.setText("Details ▴" if on else "Details ▾")
+        win.adjustSize()
+    more.toggled.connect(toggle)
+    go = QPushButton(QIcon.fromTheme("system-software-install"), "Install")
+    go.hide()
+    restart = QPushButton(QIcon.fromTheme("system-reboot"), "Restart now")
+    restart.hide()
+    restart.clicked.connect(lambda: subprocess.Popen(["systemctl", "reboot"]))
+    close = QPushButton("Cancel")
+    close.clicked.connect(win.close)
+    row.addWidget(more)
+    row.addWidget(copy)
+    row.addStretch(1)
+    for b in (go, restart, close):
+        row.addWidget(b)
+    lay.addWidget(head)
+    lay.addWidget(sub)
+    lay.addLayout(search_row)
+    lay.addLayout(results)
+    lay.addWidget(bar)
+    lay.addLayout(row)
+    lay.addWidget(log)
+    state = {"plan": None, "buf": ""}
+    bridge = Bridge()
+
+    def show_search(on):
+        box.setVisible(on)
+        look.setVisible(on)
+
+    def clear_results():
+        while results.count():
+            w = results.takeAt(0).widget()
+            if w:
+                w.deleteLater()
+
+    def done(ok, heading, text, restart_needed=False):
+        bar.setRange(0, 100)
+        bar.setValue(100 if ok else 0)
+        bar.setVisible(ok)
+        head.setText(heading)
+        sub.setText(text)
+        go.hide()
+        restart.setVisible(ok and restart_needed)
+        close.setText("Later" if ok and restart_needed else "Close")
+        close.setEnabled(True)
+        if not ok:
+            more.setChecked(True)
+        win.adjustSize()
+
+    def run_root(args, name):
+        """Ask for the PC's password once, then add the app to KantanOS."""
+        show_search(False)
+        clear_results()
+        go.hide()
+        bar.setRange(0, 0)
+        bar.show()
+        close.setText("Hide")
+        head.setText(f"Installing {name}…")
+        sub.setText("Getting ready… (it asks for the PC's password first)")
+        proc = QProcess(win)
+        proc.setProcessChannelMode(QProcess.MergedChannels)
+        result = {"line": ""}
+
+        def read():
+            state["buf"] += bytes(proc.readAllStandardOutput()).decode("utf-8", "replace")
+            *lines, state["buf"] = state["buf"].split("\n")
+            for ln in lines:
+                if ln.startswith("KANTAN-RESULT:"):
+                    result["line"] = ln
+                    continue
+                log.appendPlainText(ln)
+                words = step_words(ln)
+                if words:
+                    sub.setText(words + "…")
+
+        def finished(code, _status):
+            read()
+            r = result["line"]
+            if code == 0 and "ready-after-restart" in r:
+                done(True, f"{name} is installed",
+                     f"It will be ready after the PC restarts. Then it's in the app menu (it says so "
+                     f"when it's ready). Everything you were doing stays as it was until you restart.",
+                     restart_needed=True)
+            elif code in (126, 127) and not r:
+                done(False, f"{name} wasn't installed", "The PC's password wasn't given, so nothing was changed.")
+            else:
+                why = r.split("failed:", 1)[1].strip() if "failed:" in r else (trouble(log.toPlainText()) or "see the details")
+                done(False, f"{name} couldn't be installed", f"Nothing on the PC was changed. Why: {why}.")
+        proc.readyReadStandardOutput.connect(read)
+        proc.finished.connect(finished)
+        proc.start("pkexec", [SELF, "--root-layer"] + args)
+
+    def plan_rpm(path):
+        q = subprocess.run(["rpm", "-qp", "--nosignature", "--qf", "%{NAME}\t%{SUMMARY}\t%{VENDOR}\t%{SIZE}", path],
+                           capture_output=True, text=True).stdout.split("\t")
+        name, summary, vendor = (q + ["", "", ""])[:3] if len(q) >= 3 else (plain_name(path), "", "")
+        head.setText(f"Install {name}?")
+        sub.setText(f"{summary}<br><br>From: {vendor or 'unknown'}. Only install apps from makers you trust. "
+                    "It's added to KantanOS and is ready after the next restart.")
+        state["plan"] = lambda: run_root([os.path.abspath(path)], name)
+        go.show()
+
+    def plan_appimage(path):
+        name = plain_name(path)
+        head.setText(f"Install {name}?")
+        sub.setText("This is an AppImage: an app in one file. It's put in your Applications folder and "
+                    "added to the app menu. Only install apps from makers you trust.")
+
+        def doit():
+            try:
+                n = install_appimage(path)
+                done(True, f"{n} is installed", "It's in the app menu.")
+            except OSError as e:
+                log.appendPlainText(str(e))
+                done(False, f"{name} couldn't be installed", "Something went wrong copying it.")
+        state["plan"] = doit
+        go.show()
+
+    def plan_deb(path):
+        name = plain_name(path)
+        head.setText(f"{name}: this file is made for Ubuntu")
+        sub.setText("A .deb file is for Ubuntu and Debian, and doesn't install on KantanOS. Most apps "
+                    "also come in a version that does: look it up here.")
+        show_search(True)
+        box.setText(name)
+
+    def pick(item):
+        if item["kind"] == "store":
+            subprocess.Popen(["/usr/libexec/kantanos/install-window", "install", item["id"], "--name", item["name"]])
+            win.close()
+        elif item["kind"] == "maker":
+            run_root(["--repo", item["id"]], item["name"])
+        else:
+            run_root([item["id"]], item["name"])
+
+    def found(items, final):
+        clear_results()
+        if not items:
+            if final:
+                sub.setText("Nothing was found by that name. Check the spelling, or try a shorter name.")
+            return
+        sub.setText("Choose the right one:" if final else "Choose the right one (still looking in Fedora's library…):")
+        where = {"store": "from the app store, ready at once", "maker": "from its maker, ready after a restart",
+                 "fedora": "from Fedora's library, ready after a restart"}
+        for it in items:
+            b = QPushButton(f"{it['name']}: {it['about'][:70]}\n({where[it['kind']]})")
+            b.setStyleSheet("text-align: left; padding: 6px;")
+            b.clicked.connect(lambda _=False, it=it: pick(it))
+            results.addWidget(b)
+        win.adjustSize()
+    bridge.found.connect(found)
+
+    def search():
+        q = box.text().strip()
+        if not q:
+            return
+        clear_results()
+        sub.setText("Looking…")
+
+        def work():
+            quick = find_known(q) + find_flathub(q)
+            bridge.found.emit(quick, False)
+            bridge.found.emit(quick + find_fedora(q), True)
+        threading.Thread(target=work, daemon=True).start()
+    look.clicked.connect(search)
+    box.returnPressed.connect(search)
+    go.clicked.connect(lambda: state["plan"] and state["plan"]())
+
+    files = [a for a in argv if not a.startswith("--")]
+    show_search(False)
+    if "--find" in argv or not files:
+        head.setText("Install an app that isn't in the app store")
+        sub.setText("Type the app's name. KantanOS looks in the app store first, then in the app's "
+                    "maker's library and Fedora's library.")
+        show_search(True)
+        if files:
+            box.setText(" ".join(files))
+            search()
+    else:
+        path = files[0]
+        low = path.lower()
+        if low.endswith(".rpm"):
+            plan_rpm(path)
+        elif low.endswith(".appimage"):
+            plan_appimage(path)
+        elif low.endswith(".deb"):
+            plan_deb(path)
+        else:
+            head.setText("This kind of file can't be installed here")
+            sub.setText("KantanOS installs apps from the app store, .rpm files and AppImages.")
+    win.show()
+    shot = os.environ.get("KANTAN_WINDOW_SHOT", "")
+    if shot:
+        from PySide6.QtCore import QTimer
+        p, _, secs = shot.rpartition(":")
+        QTimer.singleShot(int(float(secs) * 1000), lambda: (win.grab().save(p), app.quit()))
+    return app.exec()
+
+
+# ---------- the terminal safety net ----------
+
+def terminal(args):
+    remove = "--remove" in args
+    # files by their full path (the administrator part may start in another folder)
+    args = [os.path.abspath(a) if os.path.isfile(a) else a for a in args if a != "--remove"]
+    files = [a for a in args if a.lower().endswith(".appimage")]
+    for f in files:
+        print(f"KantanOS: {install_appimage(f)} is installed. It's in the app menu.")
+    args = [a for a in args if a not in files]
+    if not args:
+        return 0
+    action = "--root-remove" if remove else "--root-layer"
+    print("KantanOS: its own part of the drive is read-only (that keeps updates safe), so this "
+          + ("is removed" if remove else "is added") + " the KantanOS way: " + " ".join(args))
+    cmd = [SELF, action] + args
+    if os.geteuid() != 0:
+        cmd = ["pkexec"] + cmd
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    result = ""
+    for line in p.stdout:
+        if line.startswith("KANTAN-RESULT:"):
+            result = line.strip()
+        else:
+            sys.stdout.write(line)
+    code = p.wait()
+    print()
+    if "ready-after-restart" in result:
+        print("KantanOS: done. It will be ready after the PC restarts, then it's in the app menu.")
+    elif "removed-after-restart" in result:
+        print("KantanOS: done. It's gone after the PC restarts.")
+    else:
+        why = result.split("failed:", 1)[1].strip() if "failed:" in result else "the PC's password wasn't given"
+        print(f"KantanOS: that didn't work ({why}).")
+    return code
+
+
+# ---------- tests ----------
+
+def self_test():
+    import tempfile
+    assert plain_name("/x/NordVPN-6.1.1-x86_64.AppImage") == "NordVPN", plain_name("/x/NordVPN-6.1.1-x86_64.AppImage")
+    assert plain_name("Obsidian-1.7.7.AppImage") == "Obsidian"
+    assert plain_name("nordvpn-gui_2.0_amd64.deb") == "nordvpn-gui"
+    assert step_words("Downloading metadata... done") == "Downloading the app"
+    assert step_words("Staging deployment... done") == "Getting it ready for the restart"
+    assert "password" in trouble("error: Not authorized")
+    assert "wasn't found" in trouble("error: Packages not found: nordvpn-guii")
+    assert "already" in trouble("error: Package 'x' is already requested")
+    assert trouble("all good") == ""
+    assert [k["id"] for k in find_known("NordVPN")] == ["nordvpn"]
+    assert [k["id"] for k in find_known("nord vpn")] == ["nordvpn"]
+    assert find_known("firefox") == []
+    with tempfile.TemporaryDirectory() as d:
+        lib, etc = os.path.join(d, "lib"), os.path.join(d, "etc")
+        open(lib, "w").write("wheel:x:10:\nnordvpn:x:973:\n")
+        open(etc, "w").write("wheel:x:10:owain\n")
+        assert copy_groups(lib, etc) == ["nordvpn"] and "nordvpn:x:973:" in open(etc).read()
+        assert copy_groups(lib, etc) == []
+        img = os.path.join(d, "Obsidian-1.7.7.AppImage")
+        open(img, "w").write("#!/bin/sh\n")
+        assert install_appimage(img, home=d) == "Obsidian"
+        desk = open(os.path.join(d, ".local/share/applications/appimage-obsidian.desktop")).read()
+        assert "Name=Obsidian" in desk and os.access(os.path.join(d, "Applications", os.path.basename(img)), os.X_OK)
+    print("ok")
+
+
+def main():
+    a = sys.argv[1:]
+    if a[:1] == ["--self-test"]:
+        return self_test()
+    if a[:1] in (["--root-layer"], ["--root-remove"], ["--finish"]):
+        if os.geteuid() != 0:
+            print("This part runs as the PC's administrator (pkexec or sudo).")
+            return 1
+        say = lambda s: print(s, flush=True)
+        if a[0] == "--root-layer":
+            return root_layer(a[1:], say)
+        if a[0] == "--root-remove":
+            return root_remove(a[1:], say)
+        return finish()
+    if a[:1] == ["--ready-notice"]:
+        return ready_notice()
+    if a[:1] == ["--terminal"]:
+        return terminal(a[1:])
+    return window(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

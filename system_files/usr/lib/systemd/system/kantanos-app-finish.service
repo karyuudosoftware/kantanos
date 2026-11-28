@@ -1,0 +1,15 @@
+[Unit]
+Description=KantanOS: finish apps installed before the restart (their group and services)
+Documentation=file:///usr/libexec/kantanos/app-install
+# Before anyone signs in, so the person who installed an app may use it straight away.
+After=local-fs.target systemd-tmpfiles-setup.service systemd-sysusers.service
+Before=display-manager.service systemd-user-sessions.service
+ConditionDirectoryNotEmpty=/var/lib/kantanos/app-finish
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/kantanos/app-install --finish
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

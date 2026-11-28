@@ -345,6 +345,11 @@ for m in ("application/x-ms-dos-executable", "application/x-msdownload", "applic
     c.set("Default Applications", m, "kantanos-windows-program.desktop")
 # Double-clicking an Android app (.apk) starts Android if needed and installs it (kantan-android).
 c.set("Default Applications", "application/vnd.android.package-archive", "kantanos-android-install.desktop")
+# Double-clicking a Linux app (.rpm, AppImage) installs it the KantanOS way; a .deb says it's
+# for Ubuntu and offers to look the app up (/usr/libexec/kantanos/app-install).
+for m in ("application/x-rpm", "application/x-redhat-package-manager", "application/vnd.appimage",
+          "application/x-iso9660-appimage", "application/vnd.debian.binary-package", "application/x-deb"):
+    c.set("Default Applications", m, "kantanos-app-install.desktop")
 with open(path, "w", encoding="utf-8") as fh:
     c.write(fh, space_around_delimiters=False)
 PY
@@ -390,6 +395,12 @@ systemctl enable kantanos-safe-picture.service
 
 # Starter apps (browser, viewers, media player) are installed on first boot.
 systemctl enable kantanos-flatpak-setup.service
+
+# Apps that aren't in the app store (NordVPN, a downloaded .rpm): installed the KantanOS way by
+# /usr/libexec/kantanos/app-install, also when someone types dnf/rpm/yum or runs a maker's
+# install script (the safety net in /usr/libexec/kantanos/shims, linked from /usr/local/bin).
+# After the restart this finishes them: the installer's group, the app's background service.
+systemctl enable kantanos-app-finish.service
 
 # Block bad sites: the PC fetches Dan Pollock's list (someonewhocares.org/hosts) itself, soon
 # after start-up and then about weekly, and writes the names into its own part of /etc/hosts;

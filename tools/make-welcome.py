@@ -106,6 +106,8 @@ doc = "title: KantanOS Welcome\nscreens:\n"
 doc += screen("Welcome!", "Get started with KantanOS", "".join([
     action("store", "Open the app store", "Browse and install thousands of apps.",
            "nohup setsid gtk4-launch io.github.kolunmi.Bazaar >&/dev/null"),
+    action("other-apps", "Install an app that isn't in the app store", "Type its name (for example NordVPN) and KantanOS finds it and installs it the right way. Downloaded .rpm files and AppImages install with a double-click.",
+           "nohup setsid /usr/libexec/kantanos/app-install --find >&/dev/null"),
     action("japanese", "Type in Japanese", "Japanese input is already installed. Press Ctrl+Space in any text box to switch between English and Japanese.",
            "nohup setsid fcitx5-configtool >&/dev/null"),
     action("phone", "Connect your Android phone", "See phone notifications on the PC, share files and the clipboard, use the phone as a remote. Install KDE Connect on the phone from the Play Store, then pair it here.",

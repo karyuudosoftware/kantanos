@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Install other apps
+GenericName=Install an app that isn't in the app store
+Comment=Look an app up by name (for example NordVPN), or install a downloaded .rpm or AppImage
+Exec=/usr/libexec/kantanos/app-install %F
+Icon=system-software-install
+Categories=System;PackageManager;
+Keywords=install;app;rpm;appimage;deb;dnf;nordvpn;vpn;download;
+MimeType=application/x-rpm;application/x-redhat-package-manager;application/vnd.appimage;application/x-iso9660-appimage;application/vnd.debian.binary-package;application/x-deb;

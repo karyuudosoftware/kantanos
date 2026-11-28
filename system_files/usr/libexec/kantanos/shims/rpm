@@ -1,0 +1,43 @@
+#!/bin/sh
+# KantanOS safety net for rpm (see shims/dnf). "rpm --import KEY" can't write to the read-only
+# system part and isn't needed here: the key is kept in /etc/pki/rpm-gpg instead. "rpm -i/-U
+# file.rpm" installs the KantanOS way. Everything else is the real rpm, unchanged.
+REAL=/usr/bin/rpm
+# What it's asked to do: --import (anywhere) > a query/verify/erase > an install (-i, -U, -F)
+mode=real
+imp="" ins="" other=""
+for a in "$@"; do
+    case "$a" in
+        --import) imp=1 ;;
+        --install|--upgrade|--freshen|-i*|-U*|-F*) ins=1 ;;
+        --query|--verify|--erase|-q*|-V*|-e*) other=1 ;;
+    esac
+done
+if [ -n "$imp" ]; then mode=import; elif [ -z "$other" ] && [ -n "$ins" ]; then mode=install; fi
+# Queries (rpm -q, used all the time by other programs) go straight to the real rpm; so does
+# everything inside a container (toolbox, distrobox, a build) or where /usr is writable.
+if [ "$mode" = real ] || [ -e /run/.containerenv ] || [ -e /.dockerenv ] || [ -w /usr ]    || [ -n "$KANTAN_REAL_DNF" ] || systemd-detect-virt -cq 2>/dev/null; then
+    exec "$REAL" "$@"
+fi
+case "$mode" in
+    import)
+        for a in "$@"; do
+            case "$a" in
+                -*) ;;
+                *)  name=$(basename "$a" | tr -c 'A-Za-z0-9._\n-' '_')
+                    dest=/etc/pki/rpm-gpg/kantanos-imported-$name
+                    if [ "$(id -u)" = 0 ]; then
+                        case "$a" in
+                            http*://*) curl -fsSL -o "$dest" "$a" ;;
+                            *) cp "$a" "$dest" ;;
+                        esac && echo "KantanOS: the key is kept in $dest."
+                    fi ;;
+            esac
+        done
+        exit 0 ;;
+    install)
+        files=""
+        for a in "$@"; do case "$a" in -*) ;; *) files="$files $a" ;; esac; done
+        exec /usr/libexec/kantanos/app-install --terminal $files ;;
+    *) exec "$REAL" "$@" ;;
+esac

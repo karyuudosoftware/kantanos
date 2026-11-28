@@ -1,0 +1,20 @@
+#!/bin/sh
+# KantanOS: snap, apt and friends are other Linux systems' ways to install apps; they don't
+# exist here. Typing one gets this instead of "command not found" (called by the shell's
+# command_not_found_handle in /etc/profile.d/kantanos-not-here.sh; never a real command, so
+# install scripts that look for apt-get don't mistake KantanOS for Ubuntu).
+#   not-here COMMAND [ARGS…]
+name=$1
+shift
+app=""
+for a in "$@"; do
+    case "$a" in -*|install|search|show|info|update|upgrade|find|get) ;; *) app=$a; break ;; esac
+done
+echo "KantanOS doesn't use $name (that's how other Linux systems install apps)."
+echo "Install apps from the app store (Bazaar), or with \"Install other apps\" in the app menu:"
+echo "type the app's name and it finds it, apps like NordVPN too."
+if [ -n "$app" ] && [ -n "$WAYLAND_DISPLAY$DISPLAY" ] && [ "$(id -u)" != 0 ]; then
+    echo "Opening it now for \"$app\"…"
+    nohup setsid /usr/libexec/kantanos/app-install --find "$app" >/dev/null 2>&1 &
+fi
+exit 127
