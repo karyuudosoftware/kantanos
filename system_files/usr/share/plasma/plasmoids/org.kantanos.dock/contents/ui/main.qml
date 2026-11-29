@@ -88,10 +88,38 @@ PlasmoidItem {
             return
         if (m.IsLauncher)
             tasksModel.requestActivate(idx(row))             // starts the app
-        else if (m.IsActive && !m.IsGroupParent)
+        else if (m.IsGroupParent)
+            activateGroup(row, m)
+        else if (m.IsActive)
             tasksModel.requestToggleMinimized(idx(row))
         else
             tasksModel.requestActivate(idx(row))
+    }
+
+    // An app with two or more windows (Firefox often has) is one icon with its windows inside.
+    // Plasma ignores "activate" on such a group, so do it window by window: in front -> minimise
+    // them all; otherwise bring them all back (the one that was in front stays on top).
+    function activateGroup(row, m) {
+        const count = tasksModel.rowCount(idx(row))
+        const children = []
+        for (let i = 0; i < count; i++)
+            children.push(tasksModel.makeModelIndex(row, i))
+        if (m.IsActive && !m.IsMinimized) {
+            children.forEach(c => {
+                if (!tasksModel.data(c, TaskManager.AbstractTasksModel.IsMinimized))
+                    tasksModel.requestToggleMinimized(c)
+            })
+            return
+        }
+        let last = null
+        children.forEach(c => {
+            if (tasksModel.data(c, TaskManager.AbstractTasksModel.IsActive))
+                last = c
+            else
+                tasksModel.requestActivate(c)
+        })
+        if (last)
+            tasksModel.requestActivate(last)
     }
 
     // Runs a command (used to open the app launcher menu).
