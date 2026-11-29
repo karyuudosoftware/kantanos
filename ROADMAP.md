@@ -38,6 +38,33 @@ is the owner's call; wait for the sketches before changing anything).
 
 ## Next
 
+### Harder on Linux than on Windows (agreed Nov 2026, easiest first)
+
+- [x] Sleep, screen off and lock off by default; asked once after the first login (`power-settings`).
+- [x] Windows drives left asleep by Fast Startup: plain message and one-click fix (`windows-drive`).
+- [x] Commands from internet guides: Helper "Got a command from the internet?" and the terminal
+      explain them and open the right window (`other_linux.py`); never run them.
+- [x] Gaming mice, Logitech wireless, coloured lights: Piper, Solaar, OpenRGB in Welcome → Tools.
+- [x] Office look-alike fonts (Carlito, Caladea). WordCraft (ArtCraft) stays the owner's pick.
+- [ ] Printers and scanners: an "Add a printer or scanner" window (finds it, test page, plain
+      reasons). For old printers with only a Windows driver: PostScript ones ship a .PPD inside the
+      Windows driver that CUPS can use (extract with cabextract/7z); others: Gutenprint/foo2zjs,
+      or print through the Windows VM as a last resort. A general Windows-driver converter isn't possible.
+- [ ] Remote help for family PCs: something as easy as DWService (web-based, adding PCs is easy;
+      it might charge later). Try a simplified "Let someone help me" (RustDesk with our own
+      server, one ID and code on screen) and compare with the owner.
+- [ ] Forgotten password and family access: a recovery key on a USB stick (encrypted), so a
+      trusted person can get into the PC (e.g. after a death, for taxes and bills). Possibly a
+      family password vault (Bitwarden/Vaultwarden emergency access, or KeePassXC with its key on
+      the USB). Needs design with the owner.
+- [ ] Parental controls: screen time and app limits per child account that the child can't
+      change. A live USB can reset a Linux password, so: disk encryption (a password reset from a
+      USB then can't read the drive) + firmware password + boot order locked; say so in plain words.
+- [ ] Cloud folders (Dropbox, OneDrive, Google Drive) as normal folders: Dropbox's own app,
+      OneDriver or the onedrive client, Google Drive through KDE accounts or rclone. iCloud is weak.
+- [ ] Owner to test: screen sharing in Teams for Linux and Discord on Wayland.
+- [ ] Game mods: Vortex under Wine is unreliable; the Nexus Mods App runs on Linux natively.
+
 - [x] NAS: `ujust kantan-nas-connect` (or Welcome) connects SMB shares as normal folders.
 - [ ] 7.1 sound: confirm on the receiver (Multichannel/Direct listening mode) with the
       speaker test; look at the channel layout only if that does not fix it.
