@@ -345,10 +345,32 @@ def complete(ep, messages, temperature=0.6, json_mode=True, timeout=120):
         reply = _post(ep["url"] + "/chat/completions", body,
                       {"Authorization": "Bearer " + ep["key"]} if ep.get("key") else None, timeout)
         return reply["choices"][0]["message"]["content"]
-    body = {"model": ep["model"], "messages": messages, "stream": False, "options": {"temperature": temperature}}
+    body = {"model": ep["model"], "messages": messages, "stream": True, "options": {"temperature": temperature}}
     if json_mode:
         body["format"] = "json"
-    return _post(ep["url"] + "/api/chat", body, timeout=timeout)["message"]["content"]
+    return _stream(ep["url"] + "/api/chat", body)
+
+
+def _stream(url, body, quiet=300, total=900):
+    """Ollama's answer, read as it is written: on a slow PC (no strong graphics card, little
+    memory) a reply can take minutes, so only give up when it goes silent for `quiet` seconds
+    (loading the model and reading the conversation come first) or runs past `total`."""
+    import time
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+    start, parts = time.monotonic(), []
+    with urllib.request.urlopen(req, timeout=quiet) as r:
+        for line in r:
+            if not line.strip():
+                continue
+            chunk = json.loads(line)
+            if chunk.get("error"):
+                raise OSError(chunk["error"])
+            parts.append(chunk.get("message", {}).get("content", ""))
+            if chunk.get("done"):
+                break
+            if time.monotonic() - start > total:
+                raise TimeoutError("took longer than 15 minutes")
+    return "".join(parts)
 
 
 def parse(text, notes=()):

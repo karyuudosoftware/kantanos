@@ -838,6 +838,7 @@ class Companion(QWidget):
         self.seen_now, self.looks, self.changes, self.told = set(), {}, {}, set()
         self.enrol = None
         self.hello_wait, self.last_talk, self.thinking, self.said_hello = 0, 0.0, False, False
+        self.think_started = 0.0
         self.bridge = H.Bridge()
         self.bridge.done.connect(self.on_done)
         self.bridge.progress.connect(self.on_progress)
@@ -1129,9 +1130,26 @@ class Companion(QWidget):
         ep = brain.endpoint(self.cfg, H.local_model()[0])
         if ep["kind"] == "openai":
             return ep, TEST_PRIVATE
-        if not H.ollama_up() or not H.local_ready(ep["model"]):
+        if not H.ollama_up():
+            if self.model_on_disk(ep["model"]):     # set up, just not running yet (slow start)
+                subprocess.Popen(["systemctl", "--user", "start", H.OLLAMA_UNIT], start_new_session=True,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return None, "local-starting"
+            return None, "local-missing"
+        if not H.local_ready(ep["model"]):
             return None, "local-missing"
         return ep, True
+
+    @staticmethod
+    def model_on_disk(model):
+        name, _, tag = model.partition(":")
+        return os.path.isfile(os.path.expanduser(
+            f"~/.local/share/ollama/models/manifests/registry.ollama.ai/library/{name}/{tag or 'latest'}"))
+
+    def slow_note(self, started):
+        if self.thinking and self.think_started == started:
+            self.status.setText(f"{self.char_name} is still thinking… this PC takes a little longer, "
+                                "so please give me a minute or two.")
 
     def show_ai(self):
         if self.cfg.get("provider") == "online" and self.cfg.get("online_url"):
@@ -1268,13 +1286,15 @@ class Companion(QWidget):
         if ep and not private and not self.ask_online():
             ep = None
         if not ep:
-            return self.without_ai(text, intent)
+            return self.without_ai(text, intent, private)
         self.mood("think")
         self.thinking = True
         self.status.setText(f"{self.char_name} is thinking…")
+        self.think_started = started = time.monotonic()
+        QTimer.singleShot(30000, lambda: self.slow_note(started))
         self.in_thread("chat", self.run_ai, ep, self.messages(private))
 
-    def without_ai(self, text, intent):
+    def without_ai(self, text, intent, why=None):
         if intent and intent[0] == "remember" and brain.SECRET.search(intent[1]):
             return self.answer({"reply": "I'd rather not keep passwords or numbers like that. "
                                          "A password manager is the safe place for them."}, keep=False)
@@ -1291,8 +1311,11 @@ class Companion(QWidget):
                                 "I couldn't find that in my notes. Have a look in “What I remember”."}, keep=False)
         if intent and intent[0] == "list":
             return self.answer({"reply": "Here's everything I remember."}, keep=False)
-        reply = ("I can't chat properly yet: the AI on this PC isn't set up. Open AI settings and press "
-                 "“Set up”, and then we can talk about anything.")
+        if why == "local-starting":
+            reply = "The AI on this PC is just starting up. Give it a few seconds, then ask me again."
+        else:
+            reply = ("I can't chat properly yet: the AI on this PC isn't set up. Open AI settings and press "
+                     "“Set up”, and then we can talk about anything.")
         self.answer({"reply": reply}, keep=False)
 
     def answer(self, ans, keep=True, said=""):
