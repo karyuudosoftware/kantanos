@@ -13,6 +13,7 @@ changes on the PC until it restarts.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -32,6 +33,23 @@ STAGES = {"Downloading": "Downloading the new KantanOS",
           "Deploying": "Getting the new KantanOS ready for the next start"}
 
 
+LAYERS = re.compile(r"layers needed: \d+ \(([\d.]+) ([KMG]?B)\)")
+UNITS = {"B": 1, "KB": 1e3, "MB": 1e6, "GB": 1e9}
+
+
+def received(net="/proc/net/dev"):
+    """Bytes this PC has received over the network so far (all connections but itself)."""
+    total = 0
+    try:
+        for line in open(net, encoding="utf-8").read().splitlines()[2:]:
+            name, _, nums = line.partition(":")
+            if name.strip() != "lo" and nums.split():
+                total += int(nums.split()[0])
+    except (OSError, ValueError):
+        pass
+    return total
+
+
 def size(n):
     gb = n / 1e9
     return f"{gb:.1f} GB" if gb >= 1 else f"{n / 1e6:.0f} MB"
@@ -48,6 +66,17 @@ class Reader:
         self.failed = []             # parts that went wrong, in plain words
         self.busy_elsewhere = False
         self.details = []
+        # rpm-ostree says how much it needs ("layers needed: 2 (1.7 GB)") and then nothing
+        # until it has it all: meanwhile the window counts what arrives over the network
+        self.need = 0                # bytes still to download, 0 when not in that quiet stretch
+        self.start_rx = 0
+        self.received = received
+
+    def quiet_download(self):
+        """While rpm-ostree downloads in silence: (about how much arrived, how much it needs)."""
+        if not self.need:
+            return None
+        return min(self.need, max(0, self.received() - self.start_rx)), self.need
 
     def line(self, raw):
         raw = raw.strip()
@@ -57,6 +86,7 @@ class Reader:
             rec = json.loads(raw)
         except ValueError:
             self.details.append(raw)
+            self.plain(raw)
             return
         if not isinstance(rec, dict):
             return
@@ -83,6 +113,17 @@ class Reader:
         text = rec.get("output") if isinstance(out, str) and not out.startswith("{") else msg
         if text and rec.get("level") != "DEBUG":
             self.details.append(str(text))
+            self.plain(str(text))
+
+    def plain(self, text):
+        m = LAYERS.search(text)
+        if m:
+            if not self.need:
+                self.start_rx = self.received()
+            self.need += int(float(m.group(1)) * UNITS[m.group(2)])
+            self.doing = STAGES["Downloading"]
+        elif self.need and "layers already present" not in text:
+            self.need = 0            # rpm-ostree spoke again: the download is done
 
     def bootc(self, raw):
         """bootc's own progress (passed on by uupd): how much of the new KantanOS has arrived."""
@@ -169,6 +210,20 @@ def self_test():
     assert r.percent == 50, r.percent
     assert r.failed == ["Updating your apps"], r.failed
     assert "not json at all" in r.details
+    q = Reader()
+    rx = [5_000_000_000]
+    q.received = lambda: rx[0]
+    for t in ("custom layers already present: 256", "ostree chunk layers needed: 1 (300 MB)",
+              "custom layers needed: 2 (1.7 GB)"):
+        q.line(json.dumps({"level": "INFO", "msg": "Command output", "output": t}))
+    rx[0] += 600_000_000
+    assert q.quiet_download() == (600_000_000, 2_000_000_000), q.quiet_download()
+    assert q.doing == "Downloading the new KantanOS"
+    rx[0] += 9_000_000_000
+    assert q.quiet_download() == (2_000_000_000, 2_000_000_000)
+    q.line("Staging deployment...done")
+    assert q.quiet_download() is None
+    assert received() >= 0
     import tempfile
     with tempfile.TemporaryDirectory() as d:
         local = os.path.join(d, "notes.json")
@@ -274,7 +329,12 @@ def main():
             win.adjustSize()
         head.setText(r.doing + ("…" if not r.doing.endswith("…") else ""))
         note.setText(r.detail)
-        if r.percent is not None:
+        quiet = r.quiet_download()
+        if quiet:                    # a moving bar and a growing number, so it never looks frozen
+            got, need = quiet
+            bar.setRange(0, 0)
+            note.setText(f"About {size(got)} of {size(need)} downloaded")
+        elif r.percent is not None:
             bar.setRange(0, 100)
             bar.setValue(int(r.percent))
         if len(r.details) > state["shown"]:
@@ -335,6 +395,10 @@ def main():
         proc.finished.connect(lambda code, _s: (read(), finish(code)))
         proc.errorOccurred.connect(lambda _e: finish(1))
         proc.start(UPDATE, [])
+        ticker = QTimer(win)
+        ticker.timeout.connect(lambda: r.need and refresh())
+        ticker.start(2000)
+        proc.finished.connect(ticker.stop)
 
     win.show()
     shot = os.environ.get("KANTAN_WINDOW_SHOT", "")      # tests: "picture.png:seconds"
