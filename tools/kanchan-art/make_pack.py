@@ -96,11 +96,12 @@ def main():
                                                                   Image.LANCZOS), crop[:2])
             else:
                 edited = Image.open(raw).convert("RGB").resize(base.size, Image.LANCZOS)
-            merged = on_white(base)
-            merged.paste(edited, mask=mask)              # only the face changes
-            result = merged.convert("RGBA")
-            result.putalpha(base.getchannel("A"))
-            result.save(dest)
+            # Only the face changes: every pixel outside the mask is the still picture's own,
+            # including the soft edge of her outline (mixing it with white made a faint halo
+            # that flickered on dark backgrounds when she blinked or talked)
+            edited = edited.convert("RGBA")
+            edited.putalpha(base.getchannel("A"))
+            Image.composite(edited, base, mask).save(dest)
             print(f"{name}/{frame} {time.time() - t0:.0f}s", flush=True)
         os.remove(ref)
 
