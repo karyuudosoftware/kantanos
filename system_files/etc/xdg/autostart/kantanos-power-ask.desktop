@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Sleep, screen off and lock (asked once)
+Comment=Asks each person once whether the PC should sleep, turn the screen off or lock by itself
+Exec=/usr/libexec/kantanos/power-settings --first-start
+Icon=preferences-system-power-management
+X-KDE-autostart-phase=2
+NoDisplay=true

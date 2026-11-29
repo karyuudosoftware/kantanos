@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>KantanOS</vendor>
+  <action id="org.kantanos.windows-drive">
+    <description>Fix a Windows drive that Windows didn't close properly</description>
+    <message>Fixing a Windows drive needs the PC's password.</message>
+    <!-- Only ever an NTFS partition: closes it, clears Windows' "asleep" and "not closed
+         properly" marks (ntfs-3g remove_hiberfile, ntfsfix -d). -->
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/kantanos/windows-drive</annotate>
+  </action>
+</policyconfig>

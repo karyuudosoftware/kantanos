@@ -1,4 +1,10 @@
 [
+  {"id": "2026-11-29-sleep-lock",
+   "title": "The PC stays awake unless you choose",
+   "text": "The screen no longer turns off and the PC doesn't sleep or lock by itself; a small window asks once whether you'd like any of these, and Welcome → Tools → Sleep, screen off and lock changes it later."},
+  {"id": "2026-11-29-windows-drives-guides",
+   "title": "Windows drives, internet guides and gaming mice",
+   "text": "A Windows drive that opens read-only now says why and can be fixed with one click; the Helper explains commands from internet guides (Got a command from the internet?); and Welcome → Tools has apps for gaming mice, Logitech wireless and coloured lights."},
   {"id": "2026-11-28-wakaru-tv-0-55",
    "title": "Wakaru TV: programmes play again, and categories",
    "text": "TVer programmes play in full again in Wakaru TV (they stopped after 30 seconds), and its menu has Drama, Variety, Anime, News, Sports and more; Japanese TV offers the new version the next time it opens."},

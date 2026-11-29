@@ -46,6 +46,14 @@ TOOLS = [
     ("org.gnome.World.PikaBackup", "Pika Backup", "Backups as often as every hour to the NAS or a USB drive, with older versions of every file to go back to."),
 ]
 
+# Gaming mice, keyboards and coloured lights (instead of Logitech G Hub, Razer Synapse, iCUE).
+# The parts that talk to the devices (ratbagd, OpenRGB's device rules) are already in the image.
+GADGETS = [
+    ("org.freedesktop.Piper", "Piper (gaming mouse)", "Set up a gaming mouse: what each button does, pointer speed (DPI) and its lights. Works with most Logitech, Razer, SteelSeries and Roccat mice."),
+    ("io.github.pwr_solaar.solaar", "Solaar (Logitech wireless)", "For Logitech wireless mice and keyboards: see their battery level, pair a new one to the little USB receiver, and change their settings."),
+    ("org.openrgb.OpenRGB", "OpenRGB (coloured lights)", "Change or switch off the coloured lights on your keyboard, mouse, PC case, memory and graphics card from one place, for most brands."),
+]
+
 # Welcome runs every entry without a terminal (build.sh); Claude Code, a programmer's tool,
 # opens its own terminal and waits there.
 PAUSE = 'echo; echo "Press Enter to close..."; read -r _'
@@ -192,10 +200,12 @@ doc += screen("Tools", "Disk space and system helpers", "".join([
            "nohup setsid /usr/libexec/kantanos/virus-scan --quarantine >&/dev/null"),
     action("siteblock", "Block bad sites", "KantanOS keeps this PC away from sites known for viruses, scams, tracking and adverts, in every browser. Here you can turn off one kind of blocking (for example shop and deal links), always allow a site you trust, or check why a site won't open. Changes need the PC's password.",
            "nohup setsid /usr/libexec/kantanos/site-blocker >&/dev/null"),
+    action("power", "Sleep, screen off and lock", "KantanOS keeps the screen on and the PC awake and unlocked unless you choose otherwise. Here you can have the screen turn off, the PC go to sleep, or lock itself, after a time you pick.",
+           "nohup setsid /usr/libexec/kantanos/power-settings >&/dev/null"),
     action("fixdock", "Dock or screen missing?", "Puts the dock back, and lists the screens KantanOS sees (an AV receiver on HDMI can count as a screen). To choose the main screen: System Settings → Display & Monitor.",
            task("Dock or screen missing?", "Putting the dock back", "The dock is back. These are the screens KantanOS sees:",
                 ["bash", "-c", "ujust kantan-reset-dock && ujust kantan-display-info"], show=True)),
-]) + "".join(app(*a) for a in TOOLS))
+]) + "".join(app(*a) for a in TOOLS + GADGETS))
 doc += screen("Display & Sound", "HDR and surround sound", "".join([
     action("hdr-on", "Turn HDR on", "Enables HDR and wide colour on every connected display that supports it.",
            task("Turn HDR on", "Turning HDR on", "HDR is on for every screen that supports it.", ["ujust", "kantan-hdr-on"], show=True)),

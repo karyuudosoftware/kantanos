@@ -4,6 +4,10 @@
 # command_not_found_handle in /etc/profile.d/kantanos-not-here.sh; never a real command, so
 # install scripts that look for apt-get don't mistake KantanOS for Ubuntu).
 #   not-here COMMAND [ARGS…]
+# Plain words for the whole command (updates, software sources, .deb files…) and the right
+# window, from the Helper's translator; the short message below if that can't run.
+/usr/bin/python3 /usr/share/kantanos/helper/other_linux.py --terminal "$@" 2>/dev/null
+[ $? -eq 127 ] && exit 127
 name=$1
 shift
 app=""

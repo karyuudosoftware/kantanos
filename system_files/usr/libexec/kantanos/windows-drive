@@ -1,0 +1,178 @@
+#!/usr/bin/python3
+"""KantanOS: plain words about Windows (NTFS / exFAT) drives, replacing Bazzite's NTFS notice.
+
+When a Windows drive opens, it says once per drive that files work normally there but games
+belong on a KantanOS drive. When Windows didn't close a drive properly (Windows' Fast Startup
+or hibernation leaves it "asleep"), ntfs-3g opens it read-only to keep the files safe: this
+says so and offers to fix it.
+
+  windows-drive                watch for Windows drives (a user service, quiet otherwise)
+  windows-drive --fix DEVICE   as root (pkexec): close the drive, clear Windows' "asleep" and
+                               "not closed properly" marks, so it opens normally next time
+  windows-drive --self-test    prints "ok"
+"""
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import threading
+
+SELF = "/usr/libexec/kantanos/windows-drive"
+SENDER = "KantanOS"
+STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
+                     "kantanos", "windows-drives.json")
+
+GAMES_TITLE = "Windows drive connected"
+GAMES_TEXT = ("Your files on this Windows (NTFS or exFAT) drive work normally. Only games should go "
+              "on a KantanOS drive: games installed on a Windows drive often fail to start.")
+RO_TITLE = "This Windows drive opened read-only"
+RO_TEXT = ("Windows didn't close “{name}” properly (usually Windows' Fast Startup or "
+           "hibernation), so KantanOS opened it read-only to keep your files safe. You can look at "
+           "and copy your files, but not change them.\n\nTo stop this happening, turn off Fast "
+           "Startup in Windows (Control Panel → Power Options → Choose what the power buttons do).")
+FIX_ASK = ("Fix “{name}” so it opens normally?\n\nIf Windows was left asleep on this drive, "
+           "anything still open in Windows is lost, as if the power had gone off. Files that "
+           "were saved on the drive are safe. Needs the PC's password.")
+
+
+def is_readonly(options):
+    return "ro" in options.split(",")
+
+
+def device_name(dev):
+    """The drive's label, or its size and model, for the message."""
+    try:
+        out = subprocess.run(["lsblk", "-dno", "LABEL,SIZE", dev], capture_output=True, text=True,
+                             timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        out = ""
+    parts = out.rsplit(None, 1)
+    if len(parts) == 2 and parts[0]:
+        return parts[0]
+    return f"{parts[-1]} drive" if parts else "the Windows drive"
+
+
+def fs_info(dev):
+    """(filesystem type, UUID) of a device, from lsblk (fuseblk mounts are ntfs-3g)."""
+    try:
+        out = subprocess.run(["lsblk", "-dno", "FSTYPE,UUID", dev], capture_output=True, text=True,
+                             timeout=10).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        out = []
+    if not out:                        # not in udev's list yet (or no udev): ask the drive itself
+        try:
+            out = subprocess.run(["blkid", "-o", "value", "-s", "TYPE", "-s", "UUID", dev],
+                                 capture_output=True, text=True, timeout=10).stdout.split()[::-1]
+        except (OSError, subprocess.SubprocessError):
+            out = []
+    return (out[0] if out else ""), (out[1] if len(out) > 1 else dev)
+
+
+def parse_event(line):
+    """findmnt --poll line: ACTION TARGET SOURCE FSTYPE OPTIONS (pairs format)."""
+    rec = dict(re.findall(r'(\w+)="([^"]*)"', line))
+    return {k.lower(): v.replace("\\x20", " ") for k, v in rec.items()}
+
+
+def load():
+    try:
+        return set(json.load(open(STATE, encoding="utf-8")))
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
+def save(seen):
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    with open(STATE + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(sorted(seen), f)
+    os.replace(STATE + ".tmp", STATE)
+
+
+def notify(title, text, actions=()):
+    cmd = ["notify-send", "-a", SENDER, "-i", "drive-harddisk", "-u", "critical" if actions else "normal"]
+    cmd += [f"--action={k}={v}" for k, v in actions]
+    try:
+        return subprocess.run(cmd + [title, text], capture_output=True, text=True).stdout.strip()
+    except OSError:
+        return ""
+
+
+def offer_fix(dev, target):
+    name = device_name(dev)
+    choice = notify(RO_TITLE, RO_TEXT.format(name=name), [("fix", "Fix it"), ("keep", "Keep read-only")])
+    if choice != "fix":
+        return
+    # task-window asks first, runs the root half, then the drive is opened again for the person
+    d = shlex.quote(dev)
+    script = f"pkexec {SELF} --fix {d} && udisksctl mount --no-user-interaction -b {d} >/dev/null"
+    subprocess.Popen(["/usr/libexec/kantanos/task-window", "--title", "Fix a Windows drive",
+                      "--doing", f"Fixing “{name}”",
+                      "--done", f"“{name}” is fixed and open again, and you can change files on it now.",
+                      "--failed", "It couldn't be fixed here (the PC's password wasn't given, or the drive "
+                                  "is damaged). Starting Windows and shutting it down fully also fixes it.",
+                      "--ask", FIX_ASK.format(name=name), "--", "bash", "-c", script],
+                     start_new_session=True)
+
+
+def watch():
+    seen = load()
+    proc = subprocess.Popen(["findmnt", "--poll=mount", "-P", "-n", "-t", "ntfs,ntfs3,fuseblk,exfat",
+                             "-o", "ACTION,TARGET,SOURCE,FSTYPE,OPTIONS"], stdout=subprocess.PIPE, text=True)
+    for line in proc.stdout:
+        ev = parse_event(line)
+        dev = ev.get("source", "")
+        if ev.get("action") != "mount" or not dev.startswith("/dev/"):
+            continue
+        fstype, uuid = fs_info(dev)
+        if fstype not in ("ntfs", "exfat"):
+            continue                   # some other fuse drive
+        if fstype == "ntfs" and is_readonly(ev.get("options", "")):
+            threading.Thread(target=offer_fix, args=(dev, ev.get("target")), daemon=True).start()
+        elif uuid not in seen:          # the games note once per drive, not every time
+            seen.add(uuid)
+            save(seen)
+            threading.Thread(target=notify, args=(GAMES_TITLE, GAMES_TEXT), daemon=True).start()
+
+
+def fix(dev):
+    """Root half: only ever an NTFS partition, closed first; no other changes."""
+    if not re.fullmatch(r"/dev/[A-Za-z0-9/_-]+", dev) or not os.path.exists(dev):
+        sys.exit("not a drive")
+    if fs_info(dev)[0] != "ntfs":
+        sys.exit("not a Windows (NTFS) drive")
+    subprocess.run(["umount", dev], capture_output=True)
+    if subprocess.run(["findmnt", "-S", dev], capture_output=True).returncode == 0:
+        sys.exit("the drive is still in use")
+    probe = subprocess.run(["ntfs-3g.probe", "--readwrite", dev], capture_output=True)
+    if probe.returncode == 14:          # hibernated / Fast Startup: drop Windows' saved session
+        tmp = "/run/kantanos-ntfs-fix"
+        os.makedirs(tmp, exist_ok=True)
+        if subprocess.run(["ntfs-3g", "-o", "remove_hiberfile", dev, tmp]).returncode != 0:
+            sys.exit("couldn't clear Windows' sleep mark")
+        subprocess.run(["umount", tmp], check=True)
+        os.rmdir(tmp)
+    if subprocess.run(["ntfsfix", "-d", dev]).returncode != 0:
+        sys.exit("ntfsfix failed")
+
+
+def self_test():
+    ev = parse_event('ACTION="mount" TARGET="/run/media/me/My\\x20Disk" SOURCE="/dev/sdb1" '
+                     'FSTYPE="fuseblk" OPTIONS="ro,nosuid,nodev,relatime,user_id=0"')
+    assert ev["target"] == "/run/media/me/My Disk" and ev["source"] == "/dev/sdb1", ev
+    assert is_readonly(ev["options"]) and not is_readonly("rw,nosuid,errors=ro")
+    assert "Fast Startup" in RO_TEXT and "{name}" in FIX_ASK
+    print("ok")
+
+
+def main():
+    if "--self-test" in sys.argv:
+        return self_test()
+    if "--fix" in sys.argv:
+        return fix(sys.argv[sys.argv.index("--fix") + 1])
+    watch()
+
+
+if __name__ == "__main__":
+    main()

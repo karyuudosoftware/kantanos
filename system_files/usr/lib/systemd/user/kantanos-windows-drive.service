@@ -1,0 +1,14 @@
+[Unit]
+Description=Plain words about Windows drives (read-only because Windows didn't close them)
+Documentation=file:///usr/libexec/kantanos/windows-drive
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/usr/libexec/kantanos/windows-drive
+Restart=on-failure
+RestartSec=30
+Nice=5
+
+[Install]
+WantedBy=graphical-session.target

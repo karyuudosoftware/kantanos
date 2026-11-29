@@ -453,6 +453,11 @@ screens:
         description: "KantanOS keeps this PC away from sites known for viruses, scams, tracking and adverts, in every browser. Here you can turn off one kind of blocking (for example shop and deal links), always allow a site you trust, or check why a site won't open. Changes need the PC's password."
         default: false
         script: "nohup setsid /usr/libexec/kantanos/site-blocker >&/dev/null"
+      - id: "power"
+        title: "Sleep, screen off and lock"
+        description: "KantanOS keeps the screen on and the PC awake and unlocked unless you choose otherwise. Here you can have the screen turn off, the PC go to sleep, or lock itself, after a time you pick."
+        default: false
+        script: "nohup setsid /usr/libexec/kantanos/power-settings >&/dev/null"
       - id: "fixdock"
         title: "Dock or screen missing?"
         description: "Puts the dock back, and lists the screens KantanOS sees (an AV receiver on HDMI can count as a screen). To choose the main screen: System Settings → Display & Monitor."
@@ -506,6 +511,42 @@ screens:
           - id: "remove-app"
             label: "Remove Pika Backup"
             script: "/usr/libexec/kantanos/install-window uninstall org.gnome.World.PikaBackup --name 'Pika Backup'"
+      - id: "piper"
+        title: "Piper (gaming mouse)"
+        description: "Set up a gaming mouse: what each button does, pointer speed (DPI) and its lights. Works with most Logitech, Razer, SteelSeries and Roccat mice."
+        default: false
+        status_script: "kantan-app status org.freedesktop.Piper"
+        options:
+          - id: "uninstall"
+            label: "Install Piper (gaming mouse)"
+            script: "/usr/libexec/kantanos/install-window install org.freedesktop.Piper --name 'Piper (gaming mouse)'"
+          - id: "remove-app"
+            label: "Remove Piper (gaming mouse)"
+            script: "/usr/libexec/kantanos/install-window uninstall org.freedesktop.Piper --name 'Piper (gaming mouse)'"
+      - id: "solaar"
+        title: "Solaar (Logitech wireless)"
+        description: "For Logitech wireless mice and keyboards: see their battery level, pair a new one to the little USB receiver, and change their settings."
+        default: false
+        status_script: "kantan-app status io.github.pwr_solaar.solaar"
+        options:
+          - id: "uninstall"
+            label: "Install Solaar (Logitech wireless)"
+            script: "/usr/libexec/kantanos/install-window install io.github.pwr_solaar.solaar --name 'Solaar (Logitech wireless)'"
+          - id: "remove-app"
+            label: "Remove Solaar (Logitech wireless)"
+            script: "/usr/libexec/kantanos/install-window uninstall io.github.pwr_solaar.solaar --name 'Solaar (Logitech wireless)'"
+      - id: "openrgb"
+        title: "OpenRGB (coloured lights)"
+        description: "Change or switch off the coloured lights on your keyboard, mouse, PC case, memory and graphics card from one place, for most brands."
+        default: false
+        status_script: "kantan-app status org.openrgb.OpenRGB"
+        options:
+          - id: "uninstall"
+            label: "Install OpenRGB (coloured lights)"
+            script: "/usr/libexec/kantanos/install-window install org.openrgb.OpenRGB --name 'OpenRGB (coloured lights)'"
+          - id: "remove-app"
+            label: "Remove OpenRGB (coloured lights)"
+            script: "/usr/libexec/kantanos/install-window uninstall org.openrgb.OpenRGB --name 'OpenRGB (coloured lights)'"
   - title: "Display & Sound"
     description: "HDR and surround sound"
     actions:

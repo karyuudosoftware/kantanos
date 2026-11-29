@@ -1,0 +1,16 @@
+# KantanOS: the screen stays on and the PC stays awake unless the person chooses otherwise
+# (asked once after the first login, and in Welcome → Tools → "Sleep, screen off and lock";
+# /usr/libexec/kantanos/power-settings). The battery-almost-empty safety action is unchanged.
+[AC][Display]
+DimDisplayWhenIdle=false
+TurnOffDisplayWhenIdle=false
+
+[AC][SuspendAndShutdown]
+AutoSuspendAction=0
+
+[Battery][Display]
+DimDisplayWhenIdle=false
+TurnOffDisplayWhenIdle=false
+
+[Battery][SuspendAndShutdown]
+AutoSuspendAction=0

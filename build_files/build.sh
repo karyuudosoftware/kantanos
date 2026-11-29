@@ -19,6 +19,11 @@ dnf5 -y install \
     glibc-langpack-ja langpacks-core-ja \
     rsms-inter-fonts rsms-inter-vf-fonts \
     mpv
+# Fonts the same size and shape as Microsoft Office's Calibri and Cambria (Liberation already
+# stands in for Arial, Times New Roman and Courier New), so Word files keep their layout in any
+# word processor instead of lines and pages moving.
+dnf5 -y install google-carlito-fonts google-crosextra-caladea-fonts
+fc-match Calibri | grep -q Carlito && fc-match Cambria | grep -q Caladea
 # Qt for Python: the "What would you like to do?" screen and Force Quit are written with it.
 # Installed explicitly because the base image stopped including it (Nov 2026).
 dnf5 -y install python3-pyside6
@@ -185,15 +190,16 @@ sed -i 's/^DefaultZone=.*/DefaultZone=KantanOS/' /etc/firewalld/firewalld.conf
 grep -q '^DefaultZone=KantanOS' /etc/firewalld/firewalld.conf
 firewall-offline-cmd --check-config >/dev/null
 
-# Windows-drive notice (Bazzite's NTFS/exFAT monitor): KantanOS name and plainer English.
-NTFS_NOTE=/usr/libexec/ntfs-exfat-monitor-script
-if [ -f "$NTFS_NOTE" ]; then
-    sed -i -e 's/^sender="Bazzite"/sender="KantanOS"/' \
-        -e 's/header=("Unsupported filesystem")/header=("Windows drive connected")/' \
-        -e 's/warning=("You have mounted an NTFS\/exFAT (Windows) partition\. You can use it for storing data, however running games from Windows drives will cause problems\.")/warning=("Your files on this Windows (NTFS or exFAT) drive work normally. Only games should go on a KantanOS drive: games installed on a Windows drive often fail to start.")/' \
-        "$NTFS_NOTE"
-    grep -q 'sender="KantanOS"' "$NTFS_NOTE" && grep -q "Windows drive connected" "$NTFS_NOTE"
-fi
+# Windows drives (/usr/libexec/kantanos/windows-drive) instead of Bazzite's NTFS notice: the
+# "games belong on a KantanOS drive" note once per drive, and when Windows left a drive asleep
+# (Fast Startup) and it opened read-only, a plain message that offers to fix it.
+systemctl --global mask ntfs-nag.service
+systemctl --global enable kantanos-windows-drive.service
+python3 /usr/libexec/kantanos/windows-drive --self-test | grep -qx ok
+
+# Sleep, screen off and lock: off by default (/etc/xdg/powerdevilrc, kscreenlockerrc below);
+# power-settings asks each person once after their first login.
+python3 /usr/libexec/kantanos/power-settings --self-test | grep -qx ok
 
 ### 3. Identity ---------------------------------------------------------------
 # ID stays "bazzite" so the Universal Blue tooling keeps working; the names change.
@@ -268,7 +274,13 @@ sed -i 's|^font=Noto Sans,10|font=Inter Variable,10|; s|^menuFont=Noto Sans,10|m
 
 # Lock screen and login screen use the KantanOS wallpaper too.
 LOCK_IMAGE="/usr/share/kantanos/looks/$(cat /usr/share/kantanos/looks/default)/lock.png"
+# It doesn't lock by itself unless the person chooses that (power-settings asks after the first
+# login); Win+L still locks whenever they want.
 cat > /etc/xdg/kscreenlockerrc <<EOF
+[Daemon]
+Autolock=false
+LockOnResume=false
+
 [Greeter][Wallpaper][org.kde.image][General]
 Image=${LOCK_IMAGE}
 PreviewImage=${LOCK_IMAGE}

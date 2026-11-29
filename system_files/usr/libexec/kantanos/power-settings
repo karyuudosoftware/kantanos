@@ -1,0 +1,207 @@
+#!/usr/bin/python3
+"""KantanOS: sleep, screen off and lock, in one small window with plain words.
+
+KantanOS starts with all three off (/etc/xdg/powerdevilrc, kscreenlockerrc): the screen stays
+on, the PC stays awake and it doesn't lock by itself. This asks each person once after their
+first login whether they want any of them, and opens again from Welcome → Tools.
+
+  power-settings                the window
+  power-settings --first-start  the window once per person (autostart), then never again
+  power-settings --self-test    prints "ok"
+"""
+import os
+import subprocess
+import sys
+
+TITLE = "Sleep, screen off and lock"
+ASKED = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+                     "kantanos", "power-asked")
+MINUTES = [5, 10, 15, 30, 60, 120]
+POWER = ("AC", "Battery")            # plugged in and on battery (laptops) get the same choice
+
+
+def kwrite(file, groups, key, value):
+    cmd = ["kwriteconfig6", "--file", file]
+    for g in groups:
+        cmd += ["--group", g]
+    subprocess.run(cmd + ["--key", key, str(value)], check=False)
+
+
+def kread(file, groups, key, default=""):
+    cmd = ["kreadconfig6", "--file", file]
+    for g in groups:
+        cmd += ["--group", g]
+    try:
+        out = subprocess.run(cmd + ["--key", key], capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        out = ""
+    return out or default
+
+
+def plan(screen_off, sleep, lock):
+    """The settings for a choice: screen_off / sleep are minutes or None; lock is True/False.
+    Returns [(file, groups, key, value)] (kept separate so it can be checked)."""
+    out = []
+    for p in POWER:
+        out += [("powerdevilrc", (p, "Display"), "DimDisplayWhenIdle", "false"),
+                ("powerdevilrc", (p, "Display"), "TurnOffDisplayWhenIdle", "true" if screen_off else "false"),
+                ("powerdevilrc", (p, "SuspendAndShutdown"), "AutoSuspendAction", 1 if sleep else 0)]
+        if screen_off:
+            out.append(("powerdevilrc", (p, "Display"), "TurnOffDisplayIdleTimeoutSec", screen_off * 60))
+        if sleep:
+            out.append(("powerdevilrc", (p, "SuspendAndShutdown"), "AutoSuspendIdleTimeoutSec", sleep * 60))
+    # Locking follows the first of the two to happen, and always after waking from sleep
+    lock_after = min([m for m in (screen_off, sleep) if m] or [10])
+    out += [("kscreenlockerrc", ("Daemon",), "Autolock", "true" if lock else "false"),
+            ("kscreenlockerrc", ("Daemon",), "LockOnResume", "true" if lock else "false")]
+    if lock:
+        out.append(("kscreenlockerrc", ("Daemon",), "Timeout", lock_after))
+    return out
+
+
+def apply(screen_off, sleep, lock):
+    for file, groups, key, value in plan(screen_off, sleep, lock):
+        kwrite(file, groups, key, value)
+    # Tell the running power manager and screen locker to read their settings again
+    for dest, path, method in (("org.kde.Solid.PowerManagement", "/org/kde/Solid/PowerManagement",
+                                "org.kde.Solid.PowerManagement.reparseConfiguration"),
+                               ("org.freedesktop.ScreenSaver", "/ScreenSaver", "org.kde.screensaver.configure")):
+        subprocess.run(["dbus-send", "--session", "--type=method_call", f"--dest={dest}", path, method],
+                       capture_output=True)
+
+
+def current():
+    """(screen_off minutes or None, sleep minutes or None, lock) as set now."""
+    g = ("AC", "Display")
+    off = kread("powerdevilrc", g, "TurnOffDisplayWhenIdle", "false") == "true"
+    off_min = int(kread("powerdevilrc", g, "TurnOffDisplayIdleTimeoutSec", "600")) // 60 if off else None
+    s = ("AC", "SuspendAndShutdown")
+    sleep = kread("powerdevilrc", s, "AutoSuspendAction", "0") not in ("0", "")
+    sleep_min = int(kread("powerdevilrc", s, "AutoSuspendIdleTimeoutSec", "1800")) // 60 if sleep else None
+    lock = kread("kscreenlockerrc", ("Daemon",), "Autolock", "false") == "true"
+    return off_min, sleep_min, lock
+
+
+def mark_asked():
+    os.makedirs(os.path.dirname(ASKED), exist_ok=True)
+    open(ASKED, "w").close()
+
+
+def self_test():
+    p = plan(None, None, False)
+    assert ("powerdevilrc", ("AC", "SuspendAndShutdown"), "AutoSuspendAction", 0) in p
+    assert ("kscreenlockerrc", ("Daemon",), "Autolock", "false") in p
+    assert not any(k == "Timeout" for _, _, k, _ in p)
+    p = plan(10, 30, True)
+    assert ("powerdevilrc", ("Battery", "Display"), "TurnOffDisplayIdleTimeoutSec", 600) in p
+    assert ("powerdevilrc", ("AC", "SuspendAndShutdown"), "AutoSuspendIdleTimeoutSec", 1800) in p
+    assert ("kscreenlockerrc", ("Daemon",), "Timeout", 10) in p
+    assert ("kscreenlockerrc", ("Daemon",), "Timeout", 30) in plan(None, 30, True)
+    assert ("kscreenlockerrc", ("Daemon",), "Timeout", 10) in plan(None, None, True)
+    print("ok")
+
+
+def main():
+    if "--self-test" in sys.argv:
+        return self_test()
+    first = "--first-start" in sys.argv
+    if first and os.path.exists(ASKED):
+        return
+
+    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtGui import QFont, QIcon
+    from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton,
+                                   QVBoxLayout, QWidget)
+    app = QApplication(sys.argv)
+    app.setApplicationName(TITLE)
+    app.setDesktopFileName("kantanos-power-settings")
+    win = QWidget()
+    win.setWindowTitle(TITLE)
+    win.setWindowIcon(QIcon.fromTheme("preferences-system-power-management"))
+    win.setMinimumWidth(500)
+    lay = QVBoxLayout(win)
+    lay.setContentsMargins(24, 20, 24, 20)
+    lay.setSpacing(12)
+    head = QLabel(TITLE)
+    f = QFont()
+    f.setPointSizeF(f.pointSizeF() * 1.35)
+    f.setBold(True)
+    head.setFont(f)
+    intro = QLabel("Right now the screen stays on, the PC stays awake and it never locks by itself. "
+                   "Tick anything you'd like instead. You can change this any time in "
+                   "Welcome → Tools." if first else
+                   "Choose what happens when nobody is using the PC.")
+    intro.setWordWrap(True)
+    lay.addWidget(head)
+    lay.addWidget(intro)
+
+    def row(text, default):
+        box = QCheckBox(text)
+        combo = QComboBox()
+        for m in MINUTES:
+            combo.addItem(f"{m} minutes" if m < 60 else ("1 hour" if m == 60 else f"{m // 60} hours"), m)
+        combo.setCurrentIndex(MINUTES.index(default))
+        combo.setEnabled(False)
+        box.toggled.connect(combo.setEnabled)
+        h = QHBoxLayout()
+        h.addWidget(box)
+        h.addStretch(1)
+        h.addWidget(combo)
+        lay.addLayout(h)
+        return box, combo
+
+    off_box, off_min = row("Turn the screen off when the PC isn't used for", 10)
+    sleep_box, sleep_min = row("Put the PC to sleep when it isn't used for", 30)
+    note = QLabel("Sleep saves electricity and wakes up in a few seconds with everything as you left it. "
+                  "A few PCs don't wake up properly from it: if that happens, untick it here.")
+    note.setWordWrap(True)
+    note.setStyleSheet("color: palette(placeholder-text);")
+    lay.addWidget(note)
+    lock_box = QCheckBox("Lock the PC then, and after waking up (your password gets you back in)")
+    lay.addWidget(lock_box)
+    lock_note = QLabel("Good for a laptop you take out, or a PC others can reach. Win+L locks it any time.")
+    lock_note.setWordWrap(True)
+    lock_note.setStyleSheet("color: palette(placeholder-text);")
+    lay.addWidget(lock_note)
+
+    off, sleep, lock = current()
+    for box, combo, val in ((off_box, off_min, off), (sleep_box, sleep_min, sleep)):
+        if val:
+            box.setChecked(True)
+            combo.setCurrentIndex(min(range(len(MINUTES)), key=lambda i: abs(MINUTES[i] - val)))
+    lock_box.setChecked(lock)
+
+    buttons = QHBoxLayout()
+    buttons.addStretch(1)
+    keep = QPushButton("Keep everything off" if first else "Cancel")
+    save = QPushButton(QIcon.fromTheme("dialog-ok"), "Save")
+    save.setDefault(True)
+    buttons.addWidget(keep)
+    buttons.addWidget(save)
+    lay.addSpacing(6)
+    lay.addLayout(buttons)
+
+    def done(store):
+        if store:
+            apply(off_min.currentData() if off_box.isChecked() else None,
+                  sleep_min.currentData() if sleep_box.isChecked() else None,
+                  lock_box.isChecked())
+        if first:
+            mark_asked()
+        app.quit()
+    keep.clicked.connect(lambda: done(False))
+    save.clicked.connect(lambda: done(True))
+
+    def show():
+        win.show()
+        shot = os.environ.get("KANTAN_WINDOW_SHOT", "")      # tests: "picture.png:seconds"
+        if shot:
+            path, _, secs = shot.rpartition(":")
+            QTimer.singleShot(int(float(secs) * 1000), lambda: (win.grab().save(path), app.quit()))
+    # After the first login the "What would you like to do?" screen comes first
+    QTimer.singleShot(45000 if first and not os.environ.get("KANTAN_WINDOW_SHOT") else 0, show)
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
