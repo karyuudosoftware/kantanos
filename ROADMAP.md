@@ -553,13 +553,14 @@ Steps:
       (`task-window`): HDR, 7.1, dock repair, wake details, Notepad++, and the new "Undo the
       last update"; Connect your NAS asks in windows (`nas-connect --window`). Only Install
       Claude Code (a programmer's tool) still uses a terminal.
-- [ ] **Kan-chan's drawings, next round** (waiting on the owner's new drawings):
-      - Hands down in every everyday pose (one hand raised all the time looks odd). A separate
-        waving drawing is shown only when she says hi (Helper opens, a reminder pops up), then
-        she goes back to hands down after a couple of seconds.
-      - Blinking and talking must not make her hair or face "wiggle" (seen in the doctor
-        outfit): the face patches have to line up pixel for pixel with the still drawing and
-        change only the eyes and mouth, never the hair or face outline around them.
+- [ ] **Kan-chan's drawings, next round**:
+      - Done (Nov 29): the owner's new drawings for 17 outfits (hands down), with every frame
+        made again; blinking and talking now change only the eyes or mouth, pixel for pixel the
+        same as the still picture everywhere else (no more wiggle or flickering outline).
+      - Still old drawings: everyday, plaid-jacket, blazer-brown, cap, blazer-black, winter,
+        autumn, summer.
+      - Later: a separate waving drawing shown only when she says hi (Helper opens, a reminder
+        pops up), then back to hands down after a couple of seconds.
       - Done: the Kan-chan app shows her full body, like the Helper (buttons two by two below her).
 - [ ] Idea, later: an optional **Health notebook** tied to Kan-chan. One profile per person
       (for example a parent). Explains a condition, a medicine or a word from a letter in plain

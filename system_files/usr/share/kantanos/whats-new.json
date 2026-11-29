@@ -1,4 +1,7 @@
 [
+  {"id": "2026-11-29-kanchan-drawings",
+   "title": "Kan-chan has new drawings",
+   "text": "Seventeen of Kan-chan’s outfits have new drawings with her hands down, and she no longer wiggles when she blinks or talks."},
   {"id": "2026-11-29-sleep-lock",
    "title": "The PC stays awake unless you choose",
    "text": "The screen no longer turns off and the PC doesn't sleep or lock by itself; a small window asks once whether you'd like any of these, and Welcome → Tools → Sleep, screen off and lock changes it later."},
