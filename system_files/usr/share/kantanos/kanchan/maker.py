@@ -42,6 +42,9 @@ LENGTHS = {"Short answers": "Keep answers short: one or two sentences.",
 # Voices whose licences allow family use, downloaded when chosen: Kan-chan's is Kokoro
 # (about 200 MB, shared by all Kokoro voices), the others Piper (about 60 MB each)
 VOICES = {"Young, lively (Kan-chan)": "kokoro-jf_tebukuro",
+          "Natural, cheerful (strong graphics card)": "natural-cheerful",
+          "Natural, soft and calm (strong graphics card)": "natural-soft",
+          "Natural, anime-style (strong graphics card)": "natural-anime",
           "American, woman": "en_US-hfc_female-medium", "American, man": "en_US-hfc_male-medium",
           "British, woman (Scottish)": "en_GB-alba-medium", "British, woman": "en_GB-cori-medium",
           "British, man (Northern)": "en_GB-northern_english_male-medium"}

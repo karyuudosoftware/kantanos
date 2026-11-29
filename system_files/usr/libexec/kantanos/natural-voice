@@ -1,0 +1,331 @@
+#!/usr/bin/python3
+"""KantanOS: Kan-chan's natural voice (Qwen3-TTS), for PCs with a strong NVIDIA graphics card.
+
+Her three natural voices (cheerful, soft, anime-style) were made once from written descriptions
+with Qwen3-TTS VoiceDesign (no real person's voice); the clips are in
+/usr/share/kantanos/helper/natural-voices/. On the PC, the Qwen3-TTS Base model (Apache 2.0)
+speaks any text in the chosen voice, in English or Japanese.
+
+The engine is too big for the system image (an 8 GB download, 12 GB of space with its own Python
+and PyTorch), so it downloads once into the home folder, after asking. It keeps the voice loaded on the graphics card
+while it's being used and leaves after 10 quiet minutes, so games get the memory back. If anything
+goes wrong, the Helper and Kan-chan speak with her standard voice (Kokoro) instead.
+
+  natural-voice --check                 can this PC run it? ("ok", or why not, in plain words)
+  natural-voice --install               download it (prints "STEP: …" lines; asks nothing)
+  natural-voice --remove                delete it again
+  natural-voice say --style S --out F   text on stdin; writes F (wav); exit 0 when it worked
+  natural-voice warm                    load it in the background (so the first reply is quick)
+  natural-voice serve                   keep it loaded (started by say/warm, runs in its own Python)
+  natural-voice --self-test
+"""
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+ROOT = os.path.join(os.environ.get("XDG_DATA_HOME", os.path.join(HOME, ".local", "share")),
+                    "kantanos", "helper", "natural-voice")
+VENV = os.path.join(ROOT, "venv")
+PY = os.path.join(VENV, "bin", "python")
+MODELS = os.path.join(ROOT, "models")
+READY = os.path.join(ROOT, "ready.json")
+VOICES = os.environ.get("KANTAN_NATURAL_VOICES", "/usr/share/kantanos/helper/natural-voices")
+SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "kantanos-natural-voice.sock")
+IDLE = 10 * 60
+VERSION = 1
+STYLES = ("cheerful", "soft", "anime")
+SIZE_NOTE = "about 8 GB (12 GB of space)"
+MIN_CARD_MB = 7500                       # an 8 GB card; the voice uses about 5 GB while she talks
+PYTHON = "3.12"                          # the system's Python is too new for PyTorch's helpers
+TORCH = ["torch==2.11.0", "torchaudio==2.11.0"]
+TORCH_INDEX = "https://download.pytorch.org/whl/cu128"
+PACKAGES = ["qwen-tts==0.1.1", "soundfile", "huggingface_hub"]
+MODEL = ("Qwen/Qwen3-TTS-12Hz-1.7B-Base", "fd4b254389122332181a7c3db7f27e918eec64e3")
+DEVICE = os.environ.get("KANTAN_NATURAL_DEVICE", "cuda:0")      # "cpu" only for tests
+
+
+# ---- can this PC run it? ------------------------------------------------------------------
+def card_memory_mb():
+    """The biggest NVIDIA card's memory in MB, or 0 (no NVIDIA card or driver)."""
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=15).stdout
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    sizes = [int(x) for x in re.findall(r"\d+", out)]
+    return max(sizes, default=0)
+
+
+def check():
+    """(True, "") or (False, why not in plain words)."""
+    if DEVICE == "cpu":
+        return True, ""
+    mb = card_memory_mb()
+    if not mb:
+        return False, "It needs an NVIDIA graphics card, and this PC doesn't have one."
+    if mb < MIN_CARD_MB:
+        return False, (f"It needs a graphics card with at least 8 GB of memory; this PC's has "
+                       f"{round(mb / 1024)} GB.")
+    return True, ""
+
+
+def ready():
+    try:
+        with open(READY, encoding="utf-8") as f:
+            return json.load(f).get("version") == VERSION and os.path.isfile(PY)
+    except (OSError, ValueError):
+        return False
+
+
+# ---- download it once ---------------------------------------------------------------------
+def step(text):
+    print("STEP:", text, flush=True)
+
+
+def run(cmd, env):
+    r = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    if r.returncode != 0:
+        tail = (r.stderr or r.stdout).strip().splitlines()[-3:]
+        raise RuntimeError(" ".join(tail)[-300:] or f"{os.path.basename(cmd[0])} failed")
+
+
+def install():
+    ok, why = check()
+    if not ok:
+        raise RuntimeError(why)
+    uv = shutil.which("uv")
+    if not uv:
+        raise RuntimeError("the uv installer is missing")
+    os.makedirs(ROOT, exist_ok=True)
+    env = dict(os.environ, UV_PYTHON_INSTALL_DIR=os.path.join(ROOT, "python"),
+               UV_CACHE_DIR=os.path.join(ROOT, "cache"), HF_HOME=MODELS, UV_NO_CONFIG="1")
+    try:
+        os.remove(READY)
+    except OSError:
+        pass
+    step("Getting Python ready")
+    run([uv, "venv", "--quiet", "--clear", "--managed-python", "--python", PYTHON, VENV], env)
+    step("Downloading the voice engine (about 3 GB)")
+    run([uv, "pip", "install", "--quiet", "--python", PY, *TORCH, "--index-url", TORCH_INDEX], env)
+    run([uv, "pip", "install", "--quiet", "--python", PY, *PACKAGES], env)
+    step("Downloading the voice (about 4.5 GB)")
+    run([PY, "-c", "import sys; from huggingface_hub import snapshot_download; "
+                   "snapshot_download(sys.argv[1], revision=sys.argv[2])", *MODEL], env)
+    shutil.rmtree(os.path.join(ROOT, "cache"), ignore_errors=True)
+    step("Trying it out")
+    test = os.path.join(ROOT, "test.wav")
+    if say_to_file("Hello!", "cheerful", test, wait=180) != 0:
+        raise RuntimeError("the voice didn't start")
+    os.remove(test)
+    with open(READY + ".part", "w", encoding="utf-8") as f:
+        json.dump({"version": VERSION, "time": int(time.time())}, f)
+    os.replace(READY + ".part", READY)
+    step("Ready")
+
+
+def remove():
+    stop_server()
+    shutil.rmtree(ROOT, ignore_errors=True)
+
+
+# ---- the server: runs in the engine's own Python, keeps the voice on the graphics card ------
+def model_path():
+    from huggingface_hub import snapshot_download
+    return snapshot_download(MODEL[0], revision=MODEL[1], local_files_only=True)
+
+
+def sentences(text):
+    """Short pieces generate quicker together (one batch) and never run on."""
+    parts = re.split(r"(?<=[.!?。！？])\s+|(?<=[。！？])", text.strip())
+    out = []
+    for p in (p.strip() for p in parts):
+        if not p:
+            continue
+        if out and len(out[-1]) + len(p) < 60:
+            out[-1] += " " + p
+        else:
+            out.append(p)
+    return out or [text.strip()]
+
+
+def is_japanese(text):
+    return bool(re.search(r"[぀-ヿ一-鿿]", text))
+
+
+def serve():
+    import fcntl
+    lock = open(os.path.join(ROOT, "server.lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)     # one copy on the graphics card, never two
+    except OSError:
+        return
+    import numpy
+    import torch
+    from qwen_tts import Qwen3TTSModel
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    model = Qwen3TTSModel.from_pretrained(model_path(), device_map=DEVICE, attn_implementation="sdpa",
+                                          dtype=torch.float32 if DEVICE == "cpu" else torch.bfloat16)
+    with open(os.path.join(VOICES, "voices.json"), encoding="utf-8") as f:
+        ref_text = json.load(f)["text"]
+    prompts = {}
+
+    def prompt(style):
+        style = style if style in STYLES else STYLES[0]
+        if style not in prompts:
+            prompts[style] = model.create_voice_clone_prompt(ref_audio=os.path.join(VOICES, style + ".flac"),
+                                                            ref_text=ref_text[style])
+        return prompts[style]
+
+    try:
+        os.unlink(SOCK)
+    except OSError:
+        pass
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(SOCK)
+    os.chmod(SOCK, 0o600)
+    srv.listen(8)
+    srv.settimeout(IDLE)
+    while True:
+        try:
+            conn, _ = srv.accept()
+        except socket.timeout:
+            break
+        with conn:
+            try:
+                req = json.loads(conn.makefile("rb").readline() or b"{}")
+                if req.get("warm"):
+                    prompt(req.get("style", ""))
+                    conn.sendall(b"ok")
+                    continue
+                pieces = sentences(str(req.get("text", ""))[:1200])
+                langs = ["Japanese" if is_japanese(p) else "English" for p in pieces]
+                p = prompt(req.get("style", ""))
+                wavs, rate = model.generate_voice_clone(text=pieces, language=langs, voice_clone_prompt=p * len(pieces))
+                gap = numpy.zeros(int(rate * 0.18), dtype=numpy.float32)
+                audio = numpy.concatenate([numpy.concatenate([w.astype(numpy.float32), gap]) for w in wavs])
+                pcm = (numpy.clip(audio, -1, 1) * 32767).astype("<i2").tobytes()
+                conn.sendall(json.dumps({"rate": rate}).encode() + b"\n" + pcm)
+            except Exception:  # noqa: BLE001 - one bad request never stops the voice (the caller falls back)
+                if DEVICE != "cpu":
+                    torch.cuda.empty_cache()
+    try:
+        os.unlink(SOCK)
+    except OSError:
+        pass
+
+
+# ---- talking to the server ------------------------------------------------------------------
+def ask(req, timeout):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    s.connect(SOCK)
+    s.sendall(json.dumps(req).encode() + b"\n")
+    s.shutdown(socket.SHUT_WR)
+    data = b""
+    while chunk := s.recv(1 << 16):
+        data += chunk
+    return data
+
+
+def start_server():
+    env = dict(os.environ, HF_HOME=MODELS)
+    subprocess.Popen([PY, os.path.abspath(__file__), "serve"], start_new_session=True, env=env,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def stop_server():
+    subprocess.run(["pkill", "-u", str(os.getuid()), "-f", os.path.abspath(__file__) + " serve"],
+                   capture_output=True)
+
+
+def request(req, wait=90, timeout=120):
+    """Asks the server, starting it first if it isn't running (loading takes 10-30 seconds)."""
+    try:
+        return ask(req, timeout)
+    except (FileNotFoundError, ConnectionRefusedError):
+        pass
+    start_server()
+    end = time.time() + wait
+    while time.time() < end:
+        time.sleep(0.5)
+        try:
+            return ask(req, timeout)
+        except (FileNotFoundError, ConnectionRefusedError):
+            continue
+    return b""
+
+
+def say_to_file(text, style, out, wait=90):
+    import wave
+    data = request({"text": text, "style": style}, wait=wait)
+    head, _, pcm = data.partition(b"\n")
+    try:
+        rate = int(json.loads(head)["rate"])
+    except (ValueError, KeyError, TypeError):
+        return 1
+    if not pcm:
+        return 1
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(pcm)
+    return 0
+
+
+def option(argv, flag, default=""):
+    return argv[argv.index(flag) + 1] if flag in argv and argv.index(flag) + 1 < len(argv) else default
+
+
+def self_test():
+    assert sentences("Hi! I'm Kan-chan. Tell me what's wrong, and I'll take a look today, please.") == \
+        ["Hi! I'm Kan-chan.", "Tell me what's wrong, and I'll take a look today, please."]
+    assert sentences("こんにちは！カンちゃんです。") == ["こんにちは！ カンちゃんです。"]
+    assert is_japanese("カンちゃん") and not is_japanese("Kan-chan")
+    with open(os.path.join(VOICES, "voices.json"), encoding="utf-8") as f:
+        texts = json.load(f)["text"]
+    assert all(os.path.getsize(os.path.join(VOICES, s + ".flac")) > 50000 and texts[s] for s in STYLES)
+    print("ok")
+
+
+def main():
+    args = sys.argv[1:]
+    cmd = args[0] if args else ""
+    if cmd == "--self-test":
+        return self_test()
+    if cmd == "--check":
+        ok, why = check()
+        print("ok" if ok else why)
+        return 0 if ok else 1
+    if cmd == "--install":
+        try:
+            install()
+        except Exception as e:  # noqa: BLE001 - shown in plain words by the caller
+            print("FAILED:", e, flush=True)
+            return 1
+        return 0
+    if cmd == "--remove":
+        return remove()
+    if cmd == "serve":
+        return serve()
+    if cmd == "warm":
+        if ready():
+            request({"warm": True, "style": option(args, "--style")}, wait=1)
+        return 0
+    if cmd == "say":
+        text = sys.stdin.read().strip()
+        if not text or not ready():
+            return 1
+        return say_to_file(text, option(args, "--style", STYLES[0]), option(args, "--out"))
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

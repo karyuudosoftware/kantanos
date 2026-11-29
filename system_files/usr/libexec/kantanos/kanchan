@@ -55,7 +55,7 @@ from PySide6.QtCore import Qt, QTimer  # noqa: E402
 from PySide6.QtGui import QColor, QFont, QIcon, QImage, QPainter, QPen, QPixmap  # noqa: E402
 from PySide6.QtNetwork import QLocalServer, QLocalSocket  # noqa: E402
 from PySide6.QtSvg import QSvgRenderer  # noqa: E402
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,  # noqa: E402
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox,  # noqa: E402
                                QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QRadioButton, QInputDialog, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QScrollArea,
                                QVBoxLayout, QWidget)
@@ -163,6 +163,87 @@ def check_in():
     if out == "talk":            # become her window (a child process could be cleaned up with this one)
         os.environ["KANTAN_KANCHAN_HELLO"] = text            # she carries on from her hello
         os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)])
+
+
+class VoiceChooser(QDialog):
+    """How she sounds: the natural voices (strong graphics card) or the standard ones. Try plays a
+    sample at once; a voice that isn't downloaded yet plays its sample clip."""
+
+    def __init__(self, parent, current):
+        super().__init__(parent)
+        self.setWindowTitle("Choose my voice")
+        self.chosen = current
+        self.player = None
+        self.can_natural, why = H.natural_voice("check")
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("How should I sound?"))
+        self.group = QButtonGroup(self)
+        grid = QGridLayout()
+        for row, (label, vid) in enumerate(maker.VOICES.items()):
+            r = QRadioButton(label)
+            r.setChecked(vid == current)
+            r.toggled.connect(lambda on, v=vid: on and setattr(self, "chosen", v))
+            self.group.addButton(r)
+            grid.addWidget(r, row, 0)
+            t = QPushButton(QIcon.fromTheme("media-playback-start"), "Try")
+            t.clicked.connect(lambda _=False, v=vid: self.try_voice(v))
+            grid.addWidget(t, row, 1)
+            if vid.startswith("natural-") and not self.can_natural:
+                r.setEnabled(False)
+        lay.addLayout(grid)
+        note = QLabel("The natural voices sound the most like a real person. They need a one-time download "
+                      "of about 8 GB (12 GB of space) and a strong graphics card; until the download is done I keep my current "
+                      "voice." if self.can_natural else
+                      f"The natural voices don't work on this PC. {why} The sample still plays.")
+        note.setWordWrap(True)
+        note.setStyleSheet("color: palette(placeholder-text);")
+        lay.addWidget(note)
+        self.state = QLabel()
+        self.state.setWordWrap(True)
+        lay.addWidget(self.state)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+        self.job = None
+        self.timer = QTimer(self, interval=300, timeout=self.check_job)
+        self.finished.connect(lambda _: self.stop())
+
+    def stop(self):
+        if self.player and self.player.poll() is None:
+            self.player.terminate()
+
+    def play(self, path):
+        self.stop()
+        self.player = subprocess.Popen(["pw-play", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def try_voice(self, vid):
+        v = H.Voice(vid)
+        if not v.ready():
+            sample = os.path.join(H.NATURAL_SAMPLES, v.style + ".flac") if v.natural else ""
+            if sample and os.path.isfile(sample):
+                self.state.setText("")
+                return self.play(sample)
+            return self.state.setText(f"This voice downloads when you choose it ({v.download_note}).")
+        self.state.setText("Getting ready to talk…")
+
+        def work():
+            try:
+                self.job = ("ok", v.synthesize("Hi! This is how I'd sound. Do you like it?")[0])
+            except Exception as e:  # noqa: BLE001 - shown in plain words
+                self.job = ("error", str(e))
+        self.job = None
+        threading.Thread(target=work, daemon=True).start()
+        self.timer.start()
+
+    def check_job(self):
+        if not self.job:
+            return
+        self.timer.stop()
+        kind, value = self.job
+        self.state.setText("" if kind == "ok" else f"That voice couldn't play ({value[:80]}).")
+        if kind == "ok":
+            self.play(value)
 
 
 class CharacterMaker(QDialog):
@@ -782,6 +863,8 @@ class Companion(QWidget):
         self.side = None
         self.setWindowTitle(self.char_name)
         self.voice = H.Voice(self.cfg.get("voice") or info.get("voice", H.DEFAULT_VOICE))
+        if self.cfg.get("kanchan_voice", True):
+            self.voice.warm()
         self.ears = H.Ears()
 
         outer = QHBoxLayout(self)
@@ -809,7 +892,18 @@ class Companion(QWidget):
         self.talk.toggled.connect(self.voice_toggled)
         switches = QGridLayout()
         switches.setHorizontalSpacing(14)
-        switches.addWidget(self.talk, 0, 0)
+        talk_row = QHBoxLayout()
+        talk_row.setSpacing(4)
+        talk_row.addWidget(self.talk)
+        voice_btn = QPushButton("Voice…")
+        voice_btn.setFlat(True)
+        voice_btn.setStyleSheet("color: palette(link);")
+        voice_btn.setCursor(Qt.PointingHandCursor)
+        voice_btn.setToolTip("Choose how I sound. With a strong graphics card I can sound much more natural.")
+        voice_btn.clicked.connect(self.choose_voice)
+        talk_row.addWidget(voice_btn)
+        talk_row.addStretch()
+        switches.addLayout(talk_row, 0, 0)
         self.hello_daily = QCheckBox("Say hello each day")
         self.hello_daily.setToolTip("Once a day when you log in I'll pop up with a short hello, and a reminder "
                                     "if one of your plans is today or tomorrow.")
@@ -1393,6 +1487,34 @@ class Companion(QWidget):
         H.save(self.cfg)
         set_check_in(on)
 
+    def choose_voice(self):
+        d = VoiceChooser(self, self.voice.name)
+        if d.exec() != QDialog.Accepted or d.chosen == self.voice.name:
+            return
+        v = H.Voice(d.chosen)
+        if v.ready():
+            return self.voice_switched(v)
+        if QMessageBox.question(self, TITLE, f"This voice needs a one-time download of {v.download_note}. "
+                                "Download it now? I'll keep my current voice until it's ready.",
+                                QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return
+        self.status.setText("Downloading my new voice…")
+        step = lambda text: self.bridge.done.emit("voice-step", ("ok", text))  # noqa: E731
+
+        def work():
+            v.download(step)
+            return v
+        self.in_thread("voice-switch", work)
+
+    def voice_switched(self, v):
+        self.voice.stop()
+        self.voice = v
+        self.cfg["voice"] = v.name
+        H.save(self.cfg)
+        v.warm()
+        self.status.setText("")
+        self.say("This is my new voice. How do I sound?", force=True)
+
     def voice_toggled(self, on):
         self.cfg["kanchan_voice"] = on
         H.save(self.cfg)
@@ -1865,6 +1987,13 @@ class Companion(QWidget):
             self.status.setText("" if kind == "ok" else f"My voice didn't download ({value}).")
             if kind != "ok":
                 self.talk.setChecked(False)
+        elif name == "voice-step":
+            self.status.setText(f"My new voice: {value}…")
+        elif name == "voice-switch":
+            if kind == "ok":
+                self.voice_switched(value)
+            else:
+                self.status.setText(f"My new voice didn't download ({value}). I'll keep this one.")
         elif name == "voice-synth" and kind == "ok":
             path, self.levels = value
             self.level_i = 0

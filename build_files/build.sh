@@ -91,6 +91,11 @@ pip3 install --prefix=/usr --only-binary=:all: --root-user-action=ignore --no-ca
     kokoro-onnx==0.4.7 misaki==0.7.4 jaconv==0.5.0
 python3 -c "from kokoro_onnx import Kokoro; import misaki, jaconv"
 echo こんにちは | mecab | grep -q コンニチハ
+# ...and her natural voice (Qwen3-TTS, PCs with a strong NVIDIA card): an 8 GB download (12 GB of space), so it downloads
+# into the home folder when chosen (natural-voice). uv brings its own Python 3.12 for PyTorch.
+dnf5 -y install uv
+uv --version
+python3 /usr/libexec/kantanos/natural-voice --self-test
 # ...and its ears: whisper.cpp speech recognition (CPU build bundled in the Python module;
 # the speech model downloads on first use, after asking)
 dnf5 -y install python3-pywhispercpp

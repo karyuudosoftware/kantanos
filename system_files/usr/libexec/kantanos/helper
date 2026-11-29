@@ -54,6 +54,8 @@ KOKORO_FILES = {"kokoro-v1.0.fp16.onnx": "c1610a859f3bdea01107e73e50100685af38ff
                 "voices-v1.0.bin": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d"}
 KOKORO_PACE = 1.12                  # a little quicker than normal: lively
 DEFAULT_VOICE = "kokoro-jf_tebukuro"
+NATURAL_VOICE = "/usr/libexec/kantanos/natural-voice"     # Qwen3-TTS, PCs with a strong graphics card
+NATURAL_SAMPLES = "/usr/share/kantanos/helper/natural-voices"   # her natural voices, as clips
 # Speech recognition (whisper.cpp "small", multilingual, compressed): English and Japanese
 STT_MODEL = "ggml-small-q5_1.bin"
 STT_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/" + STT_MODEL
@@ -523,16 +525,38 @@ class Avatar(QWidget):
         p.drawPixmap(QRectF(target.x() + (target.width() - w) / 2, target.y(), w, h), pm, QRectF(pm.rect()))
 
 
+def natural_voice(what):
+    """"ready": is the natural voice downloaded? "check": (can this PC run it?, why not)."""
+    if what == "ready":
+        try:
+            with open(os.path.join(DATA, "natural-voice", "ready.json"), encoding="utf-8") as f:
+                return bool(json.load(f).get("version"))
+        except (OSError, ValueError):
+            return False
+    try:
+        r = subprocess.run([NATURAL_VOICE, "--check"], capture_output=True, text=True, timeout=30)
+        return r.returncode == 0, r.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return False, "The natural voice isn't available."
+
+
 class Voice:
-    """Speech on this PC. Two engines: Kokoro (Kan-chan's voice, ids like "kokoro-jf_tebukuro")
-    and Piper (the other voices, ids like "en_US-hfc_female-medium"). The voice files download
-    once into the home folder, after asking."""
+    """Speech on this PC. Three engines: the natural voice (Qwen3-TTS, PCs with a strong NVIDIA
+    graphics card, ids like "natural-cheerful"; see /usr/libexec/kantanos/natural-voice), Kokoro
+    (Kan-chan's standard voice, ids like "kokoro-jf_tebukuro") and Piper (the other voices, ids
+    like "en_US-hfc_female-medium"). The voice files download once into the home folder, after
+    asking. When the natural voice can't speak (graphics card busy, not set up), Kokoro does."""
 
     def __init__(self, name):
         self.name = name
         self.dir = os.path.join(DATA, "voices")
+        self.natural = name.startswith("natural-")
         self.kokoro = name.startswith("kokoro-")
-        if self.kokoro:
+        if self.natural:
+            self.style = name.split("-", 1)[1]
+            self.files = []
+            self.fallback = Voice(DEFAULT_VOICE)
+        elif self.kokoro:
             self.style = name.split("-", 1)[1]
             self.files = [os.path.join(self.dir, f) for f in KOKORO_FILES]
         else:
@@ -543,6 +567,8 @@ class Voice:
     @property
     def download_note(self):
         """For the "Download it now?" question."""
+        if self.natural:
+            return "about 8 GB, using 12 GB of space (the natural voice: it needs a strong graphics card)"
         if self.kokoro:
             return "about 200 MB (from the Kokoro voice library)"
         return "about 60 MB (from the Piper voice library)"
@@ -550,13 +576,30 @@ class Voice:
     @property
     def japanese(self):
         """Can this voice read Japanese? (Kokoro's Japanese voices also speak English.)"""
-        return self.kokoro and self.style[:1] == "j"
+        return self.natural or (self.kokoro and self.style[:1] == "j")
 
     def ready(self):
+        if self.natural:
+            return natural_voice("ready") and self.fallback.ready()
         return all(os.path.isfile(f) for f in self.files)
 
-    def download(self):
+    def download(self, progress=None):
+        """progress(text) is called with each step of a long download (natural voice)."""
         os.makedirs(self.dir, exist_ok=True)
+        if self.natural:
+            self.fallback.download()                 # her standard voice, for when this one can't speak
+            if natural_voice("ready"):
+                return
+            p = subprocess.Popen([NATURAL_VOICE, "--install"], stdout=subprocess.PIPE, text=True)
+            failed = ""
+            for line in p.stdout:
+                if line.startswith("STEP:") and progress:
+                    progress(line[5:].strip())
+                elif line.startswith("FAILED:"):
+                    failed = line[7:].strip()
+            if p.wait() != 0:
+                raise OSError(failed or "the natural voice didn't install")
+            return
         if self.kokoro:
             for fname, digest in KOKORO_FILES.items():
                 path = os.path.join(self.dir, fname)
@@ -606,7 +649,16 @@ class Voice:
     def synthesize(self, text):
         """Returns (wav path, loudness per 40 ms) for the mouth to follow."""
         out = os.path.join(tempfile.gettempdir(), f"kantanos-helper-{os.getuid()}.wav")
-        if self.kokoro:
+        if self.natural:
+            text = re.sub(r"(?<!\w)Kan-?chan(?!\w)", "Kan-chan", text, flags=re.I)
+            try:
+                ok = subprocess.run([NATURAL_VOICE, "say", "--style", self.style, "--out", out], input=text,
+                                    text=True, capture_output=True, timeout=240).returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                ok = False
+            if not ok:
+                self.fallback.kokoro_wav(text, out)
+        elif self.kokoro:
             self.kokoro_wav(text, out)
         else:
             subprocess.run([sys.executable, "-m", "piper", "-m", self.model, "-f", out],
@@ -636,6 +688,12 @@ class Voice:
     def stop(self):
         if self.player and self.player.poll() is None:
             self.player.terminate()
+
+    def warm(self):
+        """The natural voice takes 10-30 seconds to load: start loading it now, quietly."""
+        if self.natural and natural_voice("ready"):
+            subprocess.Popen([NATURAL_VOICE, "warm", "--style", self.style], start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 _ja_reader = None
@@ -838,6 +896,7 @@ class Helper(QWidget):
         self.char_name = info.get("name", "Helper")
         self.greeting = info.get("greeting", "")
         self.voice = Voice(self.cfg.get("voice") or info.get("voice", DEFAULT_VOICE))
+        self.voice.warm()
         self.avatar = Avatar(pack, "helper", full=True) if pack else None
         # her own column on the left, the whole height of the top half; everything else beside her
         outer = QHBoxLayout()
