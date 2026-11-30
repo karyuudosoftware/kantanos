@@ -1,4 +1,7 @@
 [
+  {"id": "2026-11-29-wakaru-tv-0-56",
+   "title": "Wakaru TV keeps translating",
+   "text": "When Wakaru TV's DeepL translation runs out, a free Microsoft Translator key (Settings → Translation) takes over, and lines it has already translated are kept so they cost nothing again; Japanese TV offers the new version the next time it opens."},
   {"id": "2026-11-29-kanchan-drawings",
    "title": "Kan-chan has new drawings",
    "text": "Seventeen of Kan-chan’s outfits have new drawings with her hands down, and she no longer wiggles when she blinks or talks."},
