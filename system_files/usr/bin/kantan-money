@@ -1,0 +1,602 @@
+#!/usr/bin/python3
+"""KantanOS Money: what is in the bank, what is owed on the cards, and how the month's food
+budget and savings are going. A small widget shows the same on the desktop.
+
+  kantan-money                 the window
+  kantan-money FILE...         add statement files (also: drop them on the window)
+  kantan-money --summary       what the desktop widget shows, as JSON
+  kantan-money --self-test
+
+Everything stays on this PC in the person's own folder; nothing is sent anywhere and no bank
+password is asked for. Balances and spending come from statement files downloaded from the
+bank's website (OFX/QFX or CSV) or are typed in. The sums are in
+/usr/share/kantanos/money/ledger.py.
+"""
+import datetime
+import json
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, "/usr/share/kantanos/money")
+import ledger as L  # noqa: E402
+
+TITLE = "Money"
+WIDGET = "org.kantanos.money"
+HOW = ("<b>How to get a statement file</b><br>"
+       "1. Sign in to your bank's website in the web browser, as you always do.<br>"
+       "2. Open the account or card and look for <i>Download</i>, <i>Export</i> or "
+       "<i>Download transactions</i>.<br>"
+       "3. Choose <i>Quicken</i>, <i>Money</i>, <i>OFX</i> or <i>QFX</i> if the bank offers it "
+       "(it includes the balance), otherwise <i>CSV</i> or <i>Spreadsheet</i>.<br>"
+       "4. Drop the downloaded file on this window, or press <i>Add a statement file</i>.")
+PRIVATE = "Everything here stays on this PC, in your own folder. Nothing is sent anywhere."
+MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
+          "October", "November", "December"]
+
+
+def month_name(m):
+    return f"{MONTHS[int(m[5:7]) - 1]} {m[:4]}"
+
+
+def nice_day(d):
+    if not d:
+        return ""
+    return f"{MONTHS[int(d[5:7]) - 1][:3]} {int(d[8:10])}"
+
+
+def desktop_script(js):
+    out = subprocess.run(["busctl", "--user", "call", "org.kde.plasmashell", "/PlasmaShell",
+                          "org.kde.PlasmaShell", "evaluateScript", "s", js],
+                         capture_output=True, text=True, timeout=20).stdout.strip()
+    return out[3:-1] if out.startswith('s "') else out
+
+
+def widget_on_desktop():
+    js = ('var n = 0; var ds = desktops(); for (var i = 0; i < ds.length; i++) '
+          '{ n += ds[i].widgets("%s").length; } print(n);' % WIDGET)
+    try:
+        return desktop_script(js).strip()[:1] in ("1", "2", "3")
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def set_widget(on):
+    """The Money widget sits on the desktop (top right) or leaves it."""
+    if on:
+        js = ('var d = desktopForScreen(0) || desktops()[0]; var g = screenGeometry(0); '
+              'if (d.widgets("%s").length == 0) { d.addWidget("%s", g.width - 380, 70, 320, 360); }'
+              % (WIDGET, WIDGET))
+    else:
+        js = ('var ds = desktops(); for (var i = 0; i < ds.length; i++) { var w = ds[i].widgets("%s"); '
+              'for (var j = 0; j < w.length; j++) { w[j].remove(); } }' % WIDGET)
+    try:
+        desktop_script(js)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def main():
+    if "--summary" in sys.argv:
+        print(json.dumps(L.widget(L.load()), ensure_ascii=False))
+        return
+    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtGui import QColor, QIcon
+    from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox,
+                                   QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
+                                   QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QScrollArea,
+                                   QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+
+    app = QApplication(sys.argv[:1])
+    app.setApplicationName("kantan-money")
+    app.setDesktopFileName("kantanos-money")
+    app.setWindowIcon(QIcon.fromTheme("wallet-open"))
+    GOOD, BAD, SOFT = "#2e9e5b", "#d2553f", "#3d8fd1"
+
+    def title(text, size=1.15):
+        lab = QLabel(text)
+        f = lab.font()
+        f.setPointSizeF(f.pointSizeF() * size)
+        f.setBold(True)
+        lab.setFont(f)
+        return lab
+
+    def note(text):
+        lab = QLabel(text)
+        lab.setWordWrap(True)
+        lab.setStyleSheet("color: palette(placeholder-text)")
+        return lab
+
+    def money_edit(value=None, hint="0.00"):
+        e = QLineEdit("" if value is None else f"{value / 100:.2f}")
+        e.setPlaceholderText(hint)
+        e.setMaximumWidth(160)
+        return e
+
+    def bar(done, goal, colour):
+        b = QProgressBar()
+        b.setRange(0, 1000)
+        b.setValue(int(1000 * min(1.0, max(0.0, done / goal))) if goal else 0)
+        b.setTextVisible(False)
+        b.setFixedHeight(14)
+        b.setStyleSheet("QProgressBar { border: none; border-radius: 7px; background: palette(mid); } "
+                        "QProgressBar::chunk { border-radius: 7px; background: %s; }" % colour)
+        return b
+
+    def card():
+        f = QFrame()
+        f.setObjectName("card")
+        f.setStyleSheet("#card { background: palette(base); border: 1px solid palette(mid); border-radius: 10px; }")
+        return f
+
+    class Window(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.setWindowTitle(TITLE)
+            self.setAcceptDrops(True)
+            self.resize(1040, 760)
+            self.book = L.load()
+            self.month = L.today()[:7]
+            self.picked = None                   # a group clicked in "Where the money went"
+            outer = QVBoxLayout(self)
+            top = QHBoxLayout()
+            top.addWidget(title(TITLE, 1.5))
+            top.addStretch()
+            self.months = QComboBox()
+            self.months.currentIndexChanged.connect(self.month_changed)
+            top.addWidget(self.months)
+            add = QPushButton(QIcon.fromTheme("document-import"), "Add a statement file")
+            add.setDefault(True)
+            add.clicked.connect(self.pick_files)
+            top.addWidget(add)
+            acc = QPushButton(QIcon.fromTheme("list-add"), "Add an account")
+            acc.clicked.connect(lambda: self.edit_account(None))
+            top.addWidget(acc)
+            outer.addLayout(top)
+            self.scroll = QScrollArea()
+            self.scroll.setWidgetResizable(True)
+            self.scroll.setFrameShape(QFrame.NoFrame)
+            outer.addWidget(self.scroll, 1)
+            foot = QHBoxLayout()
+            self.on_desktop = QCheckBox("Show on my desktop")
+            self.on_desktop.setChecked(widget_on_desktop())
+            self.on_desktop.toggled.connect(set_widget)
+            foot.addWidget(self.on_desktop)
+            foot.addWidget(note(PRIVATE), 1)
+            outer.addLayout(foot)
+            self.fill()
+
+        # ---- drawing ------------------------------------------------------------------
+        def store(self):
+            L.save(self.book)
+            self.fill()
+
+        def month_changed(self, i):
+            if i >= 0 and self.months.itemData(i) != self.month:
+                self.month, self.picked = self.months.itemData(i), None
+                self.fill()
+
+        def fill(self):
+            self.months.blockSignals(True)
+            self.months.clear()
+            for m in L.months(self.book):
+                self.months.addItem(month_name(m), m)
+            self.months.setCurrentIndex(max(0, self.months.findData(self.month)))
+            self.months.blockSignals(False)
+            self.page = QWidget()
+            self.body = QVBoxLayout(self.page)
+            self.scroll.setWidget(self.page)         # (the old page is thrown away)
+            s = L.summary(self.book, self.month)
+            if not s["accounts"]:
+                self.body.addWidget(self.welcome())
+                self.body.addStretch()
+                return
+            row = QHBoxLayout()
+            row.addWidget(self.accounts_card(s), 3)
+            row.addWidget(self.budget_card(s), 4)
+            self.body.addLayout(row)
+            self.body.addWidget(self.spending_card(s))
+            self.body.addWidget(self.lines_card(s), 1)
+
+        def welcome(self):
+            c = card()
+            v = QVBoxLayout(c)
+            v.setContentsMargins(24, 20, 24, 20)
+            v.addWidget(title("See your money in one place"))
+            v.addWidget(note("Add your bank accounts and credit cards to see what you have, what you owe, and how "
+                             "this month's food budget and savings are going."))
+            how = QLabel(HOW)
+            how.setWordWrap(True)
+            v.addWidget(how)
+            v.addWidget(note("No statement file? Press “Add an account” and type the balance in yourself."))
+            return c
+
+        def accounts_card(self, s):
+            c = card()
+            g = QGridLayout(c)
+            g.setContentsMargins(18, 14, 18, 14)
+            g.addWidget(title("Accounts and cards"), 0, 0, 1, 3)
+            r = 1
+            for a in s["accounts"]:
+                name = QLabel(a["name"])
+                kind = note(L.KINDS[a["kind"]] + (f' · as of {nice_day(a["as_of"])}' if a["as_of"] else ""))
+                owed = a["kind"] == "card"
+                bal = a["balance"]
+                amount = QLabel("type it in" if bal is None else L.show(-bal if owed else bal) + (" owed" if owed and bal else ""))
+                amount.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                f = amount.font()
+                f.setBold(True)
+                amount.setFont(f)
+                if owed and bal:
+                    amount.setStyleSheet(f"color: {BAD}")
+                change = QPushButton("Change")
+                change.setFlat(True)
+                change.clicked.connect(lambda _=False, aid=a["id"]: self.edit_account(aid))
+                g.addWidget(name, r, 0)
+                g.addWidget(amount, r, 1)
+                g.addWidget(change, r, 2, 2, 1)
+                g.addWidget(kind, r + 1, 0, 1, 2)
+                r += 2
+            if any(a["kind"] == "card" for a in s["accounts"]):
+                line = QFrame()
+                line.setFrameShape(QFrame.HLine)
+                g.addWidget(line, r, 0, 1, 3)
+                g.addWidget(QLabel("After paying the cards"), r + 1, 0)
+                left = title(L.show(s["after_cards"]))
+                left.setAlignment(Qt.AlignRight)
+                g.addWidget(left, r + 1, 1)
+                r += 2
+            g.setRowStretch(r, 1)
+            g.setColumnStretch(0, 1)
+            return c
+
+        def budget_card(self, s):
+            c = card()
+            v = QVBoxLayout(c)
+            v.setContentsMargins(18, 14, 18, 14)
+            head = QHBoxLayout()
+            head.addWidget(title(f"Budget for {month_name(s['month'])}"))
+            head.addStretch()
+            change = QPushButton("Set budget" if not (s["food_budget"] or s["savings_goal"]) else "Change")
+            change.clicked.connect(self.edit_budget)
+            head.addWidget(change)
+            v.addLayout(head)
+            if s["food_budget"]:
+                over = s["food_left"] < 0
+                v.addWidget(QLabel(f"<b>Food</b> &nbsp; {L.show(s['food'])} of {L.show(s['food_budget'])}"))
+                v.addWidget(bar(s["food"], s["food_budget"], BAD if over else GOOD))
+                words = (f"{L.show(-s['food_left'])} over this month's food budget." if over else
+                         f"{L.show(s['food_left'])} left" + (f" for {s['days_left']} days: about "
+                         f"{L.show(s['food_per_day'])} a day." if s["days_left"] else "."))
+                v.addWidget(note(words))
+            else:
+                v.addWidget(note("Set how much you want to spend on food each month to see how much is left."))
+            v.addSpacing(8)
+            if s["savings_goal"]:
+                v.addWidget(QLabel(f"<b>Savings</b> &nbsp; {L.show(max(0, s['saved']))} of {L.show(s['savings_goal'])}"))
+                v.addWidget(bar(s["saved"], s["savings_goal"], SOFT))
+                short = s["savings_goal"] - s["saved"]
+                v.addWidget(note("You reached this month's savings goal." if short <= 0 else
+                                 f"{L.show(short)} to go to reach this month's goal."))
+            else:
+                v.addWidget(note("Set how much you want to put aside each month to follow your savings."))
+            v.addStretch()
+            return c
+
+        def spending_card(self, s):
+            c = card()
+            g = QGridLayout(c)
+            g.setContentsMargins(18, 14, 18, 14)
+            g.addWidget(title("Where the money went"), 0, 0, 1, 2)
+            total = QLabel(f"Spent {L.show(s['spent_total'])}" + (f" · came in {L.show(s['income'])}" if s["income"] else ""))
+            total.setAlignment(Qt.AlignRight)
+            g.addWidget(total, 0, 2, 1, 2)
+            if not s["spent"]:
+                g.addWidget(note("Nothing spent in this month yet. Add a statement file to fill this in."), 1, 0, 1, 4)
+            top = max(s["spent"].values() or [1])
+            for r, (group, amount) in enumerate(s["spent"].items(), 1):
+                name = QPushButton(group)
+                name.setFlat(True)
+                name.setCheckable(True)
+                name.setChecked(group == self.picked)
+                name.setStyleSheet("text-align: left; padding: 3px 6px;")
+                name.clicked.connect(lambda _=False, grp=group: self.pick(grp))
+                g.addWidget(name, r, 0)
+                g.addWidget(bar(max(0, amount), top, GOOD if group in L.FOOD else SOFT), r, 1, 1, 2)
+                money = QLabel(L.show(amount))
+                money.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                g.addWidget(money, r, 3)
+            g.setColumnStretch(1, 1)
+            g.setColumnMinimumWidth(0, 170)
+            return c
+
+        def pick(self, group):
+            self.picked = None if self.picked == group else group
+            self.fill()
+
+        def lines_card(self, s):
+            c = card()
+            v = QVBoxLayout(c)
+            v.setContentsMargins(18, 14, 18, 14)
+            head = QHBoxLayout()
+            head.addWidget(title(self.picked or "Everything this month"))
+            head.addStretch()
+            if self.picked:
+                every = QPushButton("Show everything")
+                every.clicked.connect(lambda: self.pick(self.picked))
+                head.addWidget(every)
+            by_hand = QPushButton(QIcon.fromTheme("list-add"), "Add a line by hand")
+            by_hand.clicked.connect(self.add_line)
+            head.addWidget(by_hand)
+            v.addLayout(head)
+            names = {a["id"]: a["name"] for a in self.book["accounts"]}
+            rows = [r for r in self.book["rows"] if r["date"][:7] == s["month"]
+                    and (not self.picked or r["group"] == self.picked)]
+            rows.sort(key=lambda r: r["date"], reverse=True)
+            t = QTableWidget(len(rows), 5)
+            t.setHorizontalHeaderLabels(["Day", "What", "Account", "Amount", "Group"])
+            t.verticalHeader().hide()
+            t.setEditTriggers(QTableWidget.NoEditTriggers)
+            t.setSelectionMode(QTableWidget.NoSelection)
+            t.setAlternatingRowColors(True)
+            t.setMinimumHeight(260)
+            for i, r in enumerate(rows):
+                t.setItem(i, 0, QTableWidgetItem(nice_day(r["date"])))
+                t.setItem(i, 1, QTableWidgetItem(r["desc"]))
+                t.setItem(i, 2, QTableWidgetItem(names.get(r["account"], "")))
+                amount = QTableWidgetItem(L.show(r["amount"], sign=True))
+                amount.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if r["amount"] > 0:
+                    amount.setForeground(QColor(GOOD))
+                t.setItem(i, 3, amount)
+                box = QComboBox()
+                box.addItems(L.GROUPS)
+                box.setCurrentText(r["group"])
+                box.wheelEvent = lambda e: e.ignore()     # scrolling the list mustn't change groups
+                box.activated.connect(lambda _i, rid=r["id"], b=box: self.regroup(rid, b.currentText()))
+                t.setCellWidget(i, 4, box)
+            hh = t.horizontalHeader()
+            hh.setSectionResizeMode(1, QHeaderView.Stretch)
+            for col in (0, 2, 3, 4):
+                hh.setSectionResizeMode(col, QHeaderView.ResizeToContents)
+            v.addWidget(t)
+            v.addWidget(note("Wrong group? Choose the right one and the same shop follows from now on."))
+            return c
+
+        def regroup(self, row_id, group):
+            L.set_group(self.book, row_id, group)
+            QTimer.singleShot(0, self.store)
+
+        # ---- changing things ----------------------------------------------------------
+        def ask(self, heading, form_rows, buttons=QDialogButtonBox.Save | QDialogButtonBox.Cancel, extra=None):
+            d = QDialog(self)
+            d.setWindowTitle(heading)
+            v = QVBoxLayout(d)
+            v.addWidget(title(heading))
+            form = QFormLayout()
+            for label, w in form_rows:
+                form.addRow(label, w) if label else form.addRow(w)
+            v.addLayout(form)
+            box = QDialogButtonBox(buttons)
+            if extra:
+                box.addButton(extra, QDialogButtonBox.DestructiveRole)
+            box.accepted.connect(d.accept)
+            box.rejected.connect(d.reject)
+            v.addWidget(box)
+            return d, box
+
+        def edit_budget(self):
+            b = self.book["budget"]
+            food, savings = money_edit(b["food"] or None), money_edit(b["savings"] or None)
+            out = QCheckBox("Count restaurants, cafés and take-away as food")
+            out.setChecked(b.get("eating_out_counts", True))
+            d, _ = self.ask("Budget for each month", [("Food:", food), (None, out), ("Put aside for savings:", savings),
+                            (None, note("Leave a box empty to not follow it."))])
+            if d.exec():
+                b["food"], b["savings"] = max(0, L.cents(food.text()) or 0), max(0, L.cents(savings.text()) or 0)
+                b["eating_out_counts"] = out.isChecked()
+                self.store()
+
+        def edit_account(self, acc_id):
+            acc = next((a for a in self.book["accounts"] if a["id"] == acc_id), None)
+            name = QLineEdit(acc["name"] if acc else "")
+            name.setPlaceholderText("For example: Chequing, Visa")
+            kind = QComboBox()
+            for k, words in L.KINDS.items():
+                kind.addItem(words, k)
+            if acc:
+                kind.setCurrentIndex(kind.findData(acc["kind"]))
+            bal = acc.get("balance") if acc else None
+            balance = money_edit(None if bal is None else abs(bal) if acc["kind"] == "card" else bal)
+            hint = note("")
+            def words():
+                hint.setText("How much is owed on the card today." if kind.currentData() == "card"
+                             else "How much is in the account today.")
+            kind.currentIndexChanged.connect(words)
+            words()
+            d, box = self.ask("Change account" if acc else "Add an account",
+                              [("Name:", name), ("Kind:", kind), ("Balance:", balance), (None, hint)],
+                              extra="Remove this account" if acc else None)
+            removed = []
+            if acc:
+                box.buttons()[-1].clicked.connect(lambda: (removed.append(1), d.reject()))
+            if d.exec():
+                value = L.cents(balance.text())
+                k = kind.currentData()
+                if value is not None and k == "card":
+                    value = -abs(value)
+                if acc:
+                    changed = value != acc.get("balance")
+                    acc.update(name=name.text().strip() or acc["name"], kind=k, balance=value)
+                    if changed:
+                        acc["as_of"] = L.today() if value is not None else None
+                else:
+                    L.add_account(self.book, name.text(), k, value)
+                self.store()
+            elif removed and QMessageBox.question(
+                    self, TITLE, f"Remove “{acc['name']}” and everything listed under it from Money?\n\n"
+                    "This only removes it from this window. Nothing changes at your bank.") == QMessageBox.Yes:
+                L.remove_account(self.book, acc_id)
+                self.store()
+
+        def add_line(self):
+            if not self.book["accounts"]:
+                return
+            when = QDateEdit(datetime.date.today())
+            when.setCalendarPopup(True)
+            what = QLineEdit()
+            what.setPlaceholderText("For example: Farmers' market")
+            amount = money_edit()
+            came_in = QCheckBox("This is money that came in")
+            account = QComboBox()
+            for a in self.book["accounts"]:
+                account.addItem(a["name"], a["id"])
+            group = QComboBox()
+            group.addItems(L.GROUPS)
+            group.setCurrentText(self.picked or "Groceries")
+            d, _ = self.ask("Add a line by hand", [("Day:", when), ("What:", what), ("Amount:", amount),
+                            (None, came_in), ("Account:", account), ("Group:", group)])
+            value = None
+            if d.exec():
+                value = L.cents(amount.text())
+            if value:
+                value = abs(value) if came_in.isChecked() else -abs(value)
+                acc = next(a for a in self.book["accounts"] if a["id"] == account.currentData())
+                L.add_rows(self.book, acc, [{"date": when.date().toString("yyyy-MM-dd"), "amount": value, "ref": "",
+                                             "desc": what.text().strip() or group.currentText(),
+                                             "group": group.currentText()}])
+                self.store()
+
+        # ---- statement files ----------------------------------------------------------
+        def dragEnterEvent(self, e):
+            if e.mimeData().hasUrls():
+                e.acceptProposedAction()
+
+        def dropEvent(self, e):
+            self.add_files([u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()])
+
+        def pick_files(self):
+            start = os.path.expanduser("~/Downloads")
+            files, _ = QFileDialog.getOpenFileNames(self, "Add a statement file", start,
+                                                    "Statement files (*.ofx *.qfx *.qbo *.csv *.txt);;All files (*)")
+            self.add_files(files)
+
+        def add_files(self, files):
+            added = 0
+            for path in files:
+                try:
+                    found = L.read_statement(path)
+                except OSError:
+                    found = []
+                found = [f for f in found if f["rows"] or f["balance"] is not None]
+                if not found:
+                    QMessageBox.information(self, TITLE, f"“{os.path.basename(path)}” isn't a statement file "
+                                            "Money can read.\n\nOn your bank's website, choose Quicken, Money, OFX, "
+                                            "QFX or CSV when you download.")
+                    continue
+                for f in found:
+                    n = self.take(os.path.basename(path), f)
+                    if n is None:
+                        break
+                    added += n
+            if files:
+                newest = max([r["date"][:7] for r in self.book["rows"]] or [self.month])
+                if added and not any(r["date"][:7] == self.month for r in self.book["rows"]):
+                    self.month = newest
+                self.store()
+
+        def take(self, filename, f, test=None):
+            """Asks which account a statement belongs to, then adds it. Returns how many new
+            lines, or None when the person pressed Cancel."""
+            rows = f["rows"]
+            span = ""
+            if rows:
+                days = sorted(r["date"] for r in rows)
+                span = f", {nice_day(days[0])} to {nice_day(days[-1])}"
+            which = QComboBox()
+            match = None
+            for a in self.book["accounts"]:
+                which.addItem(a["name"], a["id"])
+                if f["number"] and a.get("number") == f["number"] or (match is None and a["kind"] == f["kind"] and not f["number"]):
+                    match = a["id"]
+            which.addItem("A new account…", "")
+            which.setCurrentIndex(which.findData(match or ""))
+            name = QLineEdit(L.KINDS[f["kind"]] + (f" …{f['number']}" if f["number"] else ""))
+            kind = QComboBox()
+            for k, words in L.KINDS.items():
+                kind.addItem(words, k)
+            kind.setCurrentIndex(kind.findData(f["kind"]))
+            bal = f["balance"]
+            balance = money_edit(None if bal is None else abs(bal) if f["kind"] == "card" else bal, "leave empty if unsure")
+            flip = QCheckBox("The amounts are the wrong way round (money spent shows as money coming in)")
+            sample = QLabel()
+            sample.setTextFormat(Qt.RichText)
+            def preview():
+                sign = -1 if flip.isChecked() else 1
+                lines = [f"<tr><td>{nice_day(r['date'])}&nbsp;&nbsp;</td><td>{r['desc'][:44]}&nbsp;&nbsp;</td>"
+                         f"<td align=right><font color='{GOOD if sign * r['amount'] > 0 else BAD}'>"
+                         f"{'came in' if sign * r['amount'] > 0 else 'spent'} {L.show(abs(r['amount']))}</font></td></tr>"
+                         for r in rows[:6]]
+                sample.setText("<table>" + "".join(lines) + "</table>" + (f"<br>…and {len(rows) - 6} more" if len(rows) > 6 else ""))
+            flip.toggled.connect(preview)
+            preview()
+            def new_only():
+                new = which.currentData() == ""
+                name.setEnabled(new)
+                kind.setEnabled(new)
+            which.currentIndexChanged.connect(new_only)
+            new_only()
+            d, _ = self.ask(f"{filename}: {len(rows)} lines{span}",
+                            [("This belongs to:", which), ("Name of the new account:", name), ("Kind:", kind),
+                             ("Balance now:", balance), (None, sample), (None, flip)],
+                            QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            if test:
+                test(d)
+            elif not d.exec():
+                return None
+            acc = next((a for a in self.book["accounts"] if a["id"] == which.currentData()), None)
+            if acc is None:
+                acc = L.add_account(self.book, name.text(), kind.currentData())
+            if f["number"]:
+                acc["number"] = f["number"]
+            if flip.isChecked():
+                rows = [dict(r, amount=-r["amount"]) for r in rows]
+            value = L.cents(balance.text())
+            if value is not None and acc["kind"] == "card":
+                value = -abs(value)
+            return L.add_rows(self.book, acc, rows, value, f["as_of"] if value == f["balance"] else None)
+
+    files = [a for a in sys.argv[1:] if not a.startswith("--")]
+    if "--self-test" in sys.argv:
+        import tempfile
+        L.self_test()
+        with tempfile.TemporaryDirectory() as tmp:
+            L.BOOK = os.path.join(tmp, "book.json")
+            w = Window()
+            sample = os.path.join(tmp, "s.csv")
+            with open(sample, "w", encoding="utf-8") as fh:
+                fh.write("Date,Description,Amount\n2026-11-02,COSTCO WHOLESALE,182.33\n2026-11-04,NETFLIX.COM,20.99\n"
+                         "2026-11-06,UBER EATS,31.50\n2026-11-12,PAYMENT - THANK YOU,-500.00\n2026-11-13,METRO,9.00\n")
+            got = L.read_statement(sample)
+            assert w.take("s.csv", got[0], test=lambda d: None) == 5
+            assert w.book["accounts"][0]["kind"] == "card"
+            w.book["budget"]["food"] = 40000
+            w.month = "2026-11"
+            w.store()
+            assert L.load()["rows"][0]["group"] == "Groceries"
+            assert L.widget(L.load(), on="2026-11-20")["food"]["main"] == "$177.17 left"
+        print("ok")
+        return
+    w = Window()
+    w.show()
+    if files:
+        QTimer.singleShot(200, lambda: w.add_files(files))
+    shot = os.environ.get("KANTAN_WINDOW_SHOT", "")           # tests: "picture.png:seconds"
+    if shot:
+        path, _, secs = shot.rpartition(":")
+        QTimer.singleShot(int(float(secs) * 1000), lambda: (w.grab().save(path), app.quit()))
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

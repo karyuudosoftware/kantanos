@@ -418,6 +418,11 @@ screens:
         description: "Keep the family's recipes in one place: type them in, bring them from a website, or take them from a photo of a cookbook page. Change how many a recipe serves, then cook from big step-by-step pages with timers, read aloud if you like."
         default: false
         script: "nohup setsid kantan-recipes >&/dev/null"
+      - id: "money"
+        title: "Money: balances and budget"
+        description: "See what is in your bank accounts and what you owe on your credit cards, and follow this month's food budget and savings. It reads the statement files you download from your bank's website (or you type the numbers in), and a small widget can show it all on your desktop. Everything stays on this PC: no bank password is asked for and nothing is sent anywhere."
+        default: false
+        script: "nohup setsid kantan-money >&/dev/null"
       - id: "access"
         title: "Make the PC easier to see and hear"
         description: "Screen reader (reads the screen out loud), everything bigger, bigger text and mouse pointer, a magnifier. Kan-chan can also read your email out loud and remind you about appointments."

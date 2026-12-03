@@ -38,6 +38,22 @@ is the owner's call; wait for the sketches before changing anything).
 
 ## Next
 
+### Money (bank and card balances, budget)
+
+- [x] **Money app + desktop widget, stage 1** (Dec 2026): `kantan-money` reads statement files
+      (OFX/QFX, and CSV from any bank by working the columns out) or typed-in balances; sorts
+      spending into groups (corrections are remembered per shop); monthly food budget and
+      savings goal; `org.kantanos.money` widget on the desktop with an eye to hide the numbers.
+      Everything stays in the person's own folder (0700), nothing sent anywhere. Not yet tried
+      with a real bank download.
+- [ ] **Stage 2: automatic link with SimpleFIN Bridge** (about US$15 a year per person; the big
+      Canadian banks and most cards are on its list, Wealthsimple / PC Financial / Rogers Bank /
+      Neo are not). The person signs in to the bank on SimpleFIN's website and pastes a one-time
+      setup token into Money; the read-only access address goes in KWallet, never in a file.
+      Refresh a few times a day; statement files stay as the fallback.
+- [ ] Later: Kan-chan can answer "how much is left for food?" (from the same summary, on this
+      PC only); a note when the food budget is nearly used up; yearly view; other currencies.
+
 ### Harder on Linux than on Windows (agreed Nov 2026, easiest first)
 
 - [x] Sleep, screen off and lock off by default; asked once after the first login (`power-settings`).

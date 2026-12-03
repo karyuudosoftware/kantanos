@@ -1,0 +1,14 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [ { "Name": "KantanOS (built with Claude)" } ],
+        "Category": "Utilities",
+        "Description": "Your bank and credit card balances, and how this month's food budget and savings are going (from the Money app; nothing leaves this PC)",
+        "Icon": "wallet-open",
+        "Id": "org.kantanos.money",
+        "License": "GPL-2.0-or-later",
+        "Name": "KantanOS Money",
+        "Version": "1.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

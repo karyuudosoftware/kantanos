@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Money
+Name[ja]=家計
+Comment=See your bank and credit card balances and follow this month's food budget and savings
+Exec=kantan-money %F
+Icon=wallet-open
+Categories=Office;Finance;
+MimeType=application/x-ofx;application/vnd.intu.qfx;
+Keywords=money;bank;balance;credit card;budget;savings;food;spending;statement;

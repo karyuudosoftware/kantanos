@@ -186,6 +186,8 @@ doc += screen("Tools", "Disk space and system helpers", "".join([
            "nohup setsid kantan-pictures >&/dev/null"),
     action("recipes", "Recipe book", "Keep the family's recipes in one place: type them in, bring them from a website, or take them from a photo of a cookbook page. Change how many a recipe serves, then cook from big step-by-step pages with timers, read aloud if you like.",
            "nohup setsid kantan-recipes >&/dev/null"),
+    action("money", "Money: balances and budget", "See what is in your bank accounts and what you owe on your credit cards, and follow this month's food budget and savings. It reads the statement files you download from your bank's website (or you type the numbers in), and a small widget can show it all on your desktop. Everything stays on this PC: no bank password is asked for and nothing is sent anywhere.",
+           "nohup setsid kantan-money >&/dev/null"),
     action("access", "Make the PC easier to see and hear", "Screen reader (reads the screen out loud), everything bigger, bigger text and mouse pointer, a magnifier. Kan-chan can also read your email out loud and remind you about appointments.",
            "nohup setsid /usr/libexec/kantanos/accessibility >&/dev/null"),
     action("claudecode", "Install Claude Code", "Claude's coding assistant for the terminal, from Anthropic's official installer. Needs a Claude account. It goes into your home folder, so updates to KantanOS don't affect it.",

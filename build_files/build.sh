@@ -200,6 +200,8 @@ python3 /usr/libexec/kantanos/windows-drive --self-test | grep -qx ok
 # Sleep, screen off and lock: off by default (/etc/xdg/powerdevilrc, kscreenlockerrc below);
 # power-settings asks each person once after their first login.
 python3 /usr/libexec/kantanos/power-settings --self-test | grep -qx ok
+# Money (bank and card balances, food budget, savings): the sums and the statement readers
+python3 /usr/share/kantanos/money/ledger.py --self-test | grep -qx ok
 
 ### 3. Identity ---------------------------------------------------------------
 # ID stays "bazzite" so the Universal Blue tooling keeps working; the names change.
