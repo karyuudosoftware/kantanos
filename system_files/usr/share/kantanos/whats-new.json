@@ -1,4 +1,7 @@
 [
+  {"id": "2026-12-05-kanchan-weather-town",
+   "title": "Kan-chan asks which town for the weather",
+   "text": "She no longer guesses a town for the weather: she asks once, remembers it, and a town with its region (like \"Springfield, Ohio\") now finds the right place."},
   {"id": "2026-12-03-money",
    "title": "Money: balances and budget on your desktop",
    "text": "The new Money app shows your bank and credit card balances and how this month’s food budget and savings are going, from the statement files you download from your bank, with a widget for the desktop; everything stays on this PC."},

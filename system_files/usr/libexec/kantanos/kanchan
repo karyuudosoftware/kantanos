@@ -829,6 +829,7 @@ class Companion(QWidget):
         super().__init__()
         self.cfg = H.load()
         self.me = H.load_me()
+        self.ask_town = False         # she just asked "which town?": the next short answer is the town
         self.mem = brain.Memory(os.environ.get("KANTAN_KANCHAN_DB", brain.DB))
         self.people = vision.People(self.mem.db)
         self.acts = brain.Activity(self.mem.db)
@@ -1325,6 +1326,8 @@ class Companion(QWidget):
         for pid in self.told:                 # she's had the chance to mention it now
             self.changes.pop(pid, None)
         self.told = set()
+        if said:
+            ans = self.weather_place(ans, said)
         reply = ans.get("reply") or "Hmm, I'm not sure what to say. Could you put it another way?"
         self.bubble(reply, False)
         if keep:
@@ -1347,7 +1350,7 @@ class Companion(QWidget):
         if ans.get("helper"):
             self.helper_card(said)
         if ans.get("lookup"):
-            self.lookup_card(ans["lookup"], said)
+            self.lookup_card(ans["lookup"], said, mine=ans.get("my_town", False))
         if ans.get("recipe"):          # they said yes: the Recipe book writes it out, shown for checking
             self.small(f"Opening the Recipe book for: {ans['recipe']}")
             subprocess.Popen(["kantan-recipes", "--write", ans["recipe"]], start_new_session=True)
@@ -1394,7 +1397,33 @@ class Companion(QWidget):
         h.addStretch()
         self.results_lay.addWidget(row)
 
-    def lookup_card(self, look, said):
+    def weather_place(self, ans, said):
+        """A weather look-up never goes to a town the AI guessed: the town the person named, else
+        the one saved here, else she asks which town (once) and keeps the answer."""
+        ja = H.has_japanese(said)
+        check = "ちょっと調べてみるね。" if ja else "Let me check that online for you."
+        asked, self.ask_town = self.ask_town, False
+        look = ans.get("lookup")
+        told = brain.town_from(said) if asked else ""
+        if told:                                   # the answer to "which town?"
+            self.cfg["kanchan_town"] = told
+            H.save(self.cfg)
+            self.small(f"Weather town: {told}")
+            return {**ans, "reply": check, "lookup": {"kind": "weather", "query": told}, "my_town": True}
+        if not look or look["kind"] != "weather":
+            return ans
+        town, named = brain.weather_town(look["query"], said, self.mem.all(), self.cfg.get("kanchan_town", ""))
+        if town is None:
+            self.ask_town = True
+            return {**ans, "lookup": None, "reply": "どの町の天気を調べようか？覚えておくね。" if ja else
+                    "Which town should I check the weather for? I'll remember it for next time."}
+        return {**ans, "lookup": {"kind": "weather", "query": town}, "my_town": not named}
+
+    def change_town(self):
+        self.ask_town = True
+        self.answer({"reply": "Which town should I use for the weather?"}, keep=True)
+
+    def lookup_card(self, look, said, mine=False):
         """She'd like to look something up: show exactly what would go online, and ask."""
         query = H.redact(look["query"])
         where = {"weather": "the Open-Meteo weather service", "facts": "Wikipedia",
@@ -1410,10 +1439,21 @@ class Companion(QWidget):
         no = QPushButton("No thanks")
         h.addWidget(yes)
         h.addWidget(no)
+        other = QPushButton("Another town…")       # only when her saved town was used
+        h.addWidget(other)
+        other.setVisible(mine)
+
+        def change():
+            for b in (yes, no, other):
+                b.hide()
+            label.setText(f"Not looked up: “{query}”")
+            self.change_town()
+        other.clicked.connect(change)
 
         def go():
             yes.hide()
             no.hide()
+            other.hide()
             label.setText(f"🔎 Looking up “{query}” on {where}…")
             self.mood("think")
             self.thinking = True
@@ -1423,6 +1463,7 @@ class Companion(QWidget):
         def skip():
             yes.hide()
             no.hide()
+            other.hide()
             label.setText(f"Not looked up: “{query}”")
             self.answer({"reply": "Okay, no problem!"}, keep=True)
         yes.clicked.connect(go)
@@ -2074,6 +2115,24 @@ def self_test():
     assert brain.parse('{"reply": "Hi", "forget": [1, 99]}', m.all())["forget"] == [1]
     assert brain.parse('{"reply": "x", "lookup": {"kind": "weather", "query": "Osaka"}}')["lookup"]["query"] == "Osaka"
     assert brain.parse('{"reply": "x", "lookup": {"kind": "shell", "query": "ls"}}')["lookup"] is None
+    # weather: a town the AI guessed is never looked up
+    wt = brain.weather_town
+    assert wt("New York", "What's the weather going to be tomorrow?", [], "") == (None, False)
+    assert wt("New York", "What's the weather going to be tomorrow?", [], "Springfield, Ohio") == ("Springfield, Ohio", False)
+    assert wt("Osaka", "what's the weather in Osaka at the weekend", [], "Springfield") == ("Osaka", True)
+    assert wt("New York", "will it rain in NYC in the morning?", [], "Springfield") == ("New York", True)
+    assert wt("London", "is it cold in the morning?", [], "Springfield") == ("Springfield", False)
+    assert wt("Paris", "is it raining in here or what", [], "") == (None, False)
+    assert wt("here", "what's the weather here?", [], "") == (None, False) and wt("here", "rain here?", [], "Bath") == ("Bath", False)
+    assert wt("Kyoto", "weather tomorrow?", [{"text": "Lives in Kyoto"}], "") == ("Kyoto", True)
+    assert wt("大阪", "大阪の明日の天気は？", [], "Springfield") == ("大阪", True)
+    assert brain.town_from("I'm in Springfield, Ohio.") == "Springfield, Ohio" and brain.town_from("Osaka") == "Osaka"
+    assert brain.town_from("大阪です") == "大阪" and brain.town_from("why do you want to know?") == ""
+    assert brain.town_from("in Bath") == "Bath" and brain.town_from("never mind, tell me a long story about dragons please") == ""
+    ps = [{"name": "Springfield", "admin1": "Illinois", "country": "United States"},
+          {"name": "Springfield", "admin1": "Ohio", "country": "United States"}]
+    assert brain.pick_place(ps, ["ohio"])["admin1"] == "Ohio" and brain.pick_place(ps, [])["admin1"] == "Illinois"
+    assert brain.pick_place(ps, ["mars"])["admin1"] == "Illinois" and brain.pick_place([], ["x"]) is None
     assert brain.parse('{"reply": "x", "recipe": " lasagne  for 4 "}')["recipe"] == "lasagne for 4"
     assert brain.parse('{"reply": "x", "recipe": ["rm"]}')["recipe"] is None
     assert not brain.keep_note("Votes for the Green party", "I vote Green")

@@ -537,7 +537,11 @@ Steps:
 - [ ] Bigger AI model trial (not urgent): run the Kan-chan fairness test (`tools/kanchan-fairness`)
       with a 30B-class model split between the graphics card and the PC's memory (for example
       a "mixture of experts" model such as Qwen3 30B-A3B) and compare with Gemma 3 12B. Swap only
-      if it is clearly better and still quick to answer. Not AirLLM (reads the model from the
+      if it is clearly better and still quick to answer. **Candidate (Dec 2026):** Qwen4-35B-A3B,
+      reported as Apache 2.0 and in Ollama (details from blogs, not yet checked on the official
+      pages). Ollama's default download is ~36 GB, too big for a 16 GB card: use a 4-bit build
+      (~20 GB). Check first that it can look at pictures (Kan-chan and the photo apps need that).
+      Only the 4080 PC could run it; Kan-chan's own model would need retraining on it. Not AirLLM (reads the model from the
       drive for every word: far too slow for anything a person waits on).
 - [ ] **What's new** screen: after an update that matters, a window opens once and says in plain
       words what changed, what it means for you, and what (if anything) you need to do, for
