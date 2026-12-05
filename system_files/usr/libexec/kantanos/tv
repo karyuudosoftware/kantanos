@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""KantanIPTV: live TV like a cable box, for the remote, keyboard or mouse.
+"""KantanIPTV: live TV like a cable box, for the remote, keyboard, mouse or a game controller.
 
   Up / Down, Page Up / Down, CH+ / CH-   next / previous channel (in the list you picked it from)
   0-9                                     type a channel number
@@ -10,9 +10,13 @@
   F                                       favourite channel
   /, S, Search                            find a channel or show: "star trek*", "*news*" (* = anything, ? = one letter)
   Esc / Back                              close; press twice to leave
+  H, F1                                   Controls: every button for remote, keyboard, mouse and controller
   Mouse: click for what's on, right-click for the guide, wheel to change channel, double-click for full screen.
   In the guide: click the country (left or right half) for the other countries you chose; the
-  wheel over the left side scrolls the categories; Recordings and Settings are at the bottom.
+  wheel over the left side scrolls the categories; Recordings, Settings and Controls are at the bottom.
+  Controller (Xbox and alike, gamepad.py): d-pad/left stick = arrows, A = OK, B = Back, X = record,
+  Y = favorite, LB/RB = channel down/up, View = search, Menu = recordings and settings.
+  The hints on screen follow whatever was used last: remote, keyboard, mouse or controller.
 
 Channels and sorting: /usr/share/kantanos/tv/lineup.py. Guide: guide.py. Recordings: recorder.py
 and the kantanos-tv-recorder user service.
@@ -45,6 +49,58 @@ COUNTRY_NAMES = {"US": "United States", "CA": "Canada", "GB": "United Kingdom", 
                  "PH": "Philippines", "NL": "Netherlands", "SE": "Sweden", "NO": "Norway", "DK": "Denmark",
                  "PT": "Portugal", "PL": "Poland", "TW": "Taiwan", "CN": "China", "HK": "Hong Kong"}
 BG = "rgba(12,16,24,215)"
+
+# The hints on screen follow whatever was used last (TV.kind).
+HINTS = {
+    "info": {
+        "remote": "OK: guide · CH+/CH−: channel · Record: record · Back: close",
+        "keyboard": "Enter: guide · ↑↓: channel · R: record · F: favorite · H: all keys",
+        "mouse": "Right-click: guide · Wheel: channel · Double-click: full screen",
+        "controller": "A: guide · ↑↓ or LB/RB: channel · X: record · Y: favorite · B: close",
+    },
+    "guide": {
+        "remote": "Up and down to choose, OK to watch. Right goes into the guide, where OK on a later programme "
+                  "records it; Back closes. Recordings, settings and Controls are at the bottom of the list "
+                  "on the left (or the Menu button).",
+        "keyboard": "Up and down to choose, Enter to watch. Right goes into the guide; R records; F adds a "
+                    "favorite; / searches; Esc closes. Recordings and settings: M. Every key: H.",
+        "mouse": "Click to choose, double-click to watch; right-click a programme to record it. The wheel "
+                 "scrolls. Recordings, settings and Controls are at the bottom of the list on the left.",
+        "controller": "D-pad or left stick to choose, A to watch. Right goes into the guide; X records; "
+                      "Y adds a favorite; View searches; B closes. Recordings and settings: the Menu button.",
+    },
+    "record": {
+        "remote": "press Record (or OK on a programme that hasn't started)",
+        "keyboard": "press R (or Enter on a programme that hasn't started)",
+        "mouse": "right-click a programme",
+        "controller": "press X (or A on a programme that hasn't started)",
+    },
+}
+KINDS = (("remote", "TV remote"), ("keyboard", "Keyboard"), ("mouse", "Mouse"), ("controller", "Controller"))
+CONTROLS = [    # what, remote, keyboard, mouse, controller
+    ("What's on now", "OK", "Enter", "Click", "A"),
+    ("Channel guide", "Right, Guide, or OK twice", "Right or G", "Right-click", "Right, or A twice"),
+    ("Next / previous channel", "CH+ / CH−, Up / Down", "Up / Down, Page Up / Down", "Wheel", "Up / Down, RB / LB"),
+    ("Type a channel number", "0–9", "0–9", "", ""),
+    ("The channel you watched before", "Left", "Left or L", "", "Left"),
+    ("Record", "Record", "R", "Right-click a programme in the guide", "X"),
+    ("Favorite channel", "", "F", "", "Y"),
+    ("Find a channel or show", "Search", "/ or S", "Search, in the guide", "View"),
+    ("Recordings and settings", "Menu", "M", "Bottom of the guide list", "Menu"),
+    ("Full screen", "", "F11", "Double-click", ""),
+    ("Close / go back (twice to leave)", "Back", "Esc", "", "B"),
+    ("Pause a recording", "OK or Play", "Space or Enter", "", "A"),
+    ("This page", "", "H or F1", "Controls, in the guide", "Controls, in the guide"),
+]
+# controller buttons -> the keys the app already knows (letters without text, so nothing gets typed)
+PAD_KEYS = {"up": Qt.Key.Key_Up, "down": Qt.Key.Key_Down, "left": Qt.Key.Key_Left, "right": Qt.Key.Key_Right,
+            "a": Qt.Key.Key_Return, "b": Qt.Key.Key_Escape, "x": Qt.Key.Key_MediaRecord, "y": Qt.Key.Key_F,
+            "lb": Qt.Key.Key_PageDown, "rb": Qt.Key.Key_PageUp, "view": Qt.Key.Key_Search, "menu": Qt.Key.Key_Menu}
+REMOTE_KEYS = {Qt.Key.Key_Select, Qt.Key.Key_Back, Qt.Key.Key_ChannelUp, Qt.Key.Key_ChannelDown, Qt.Key.Key_Guide,
+               Qt.Key.Key_Info, Qt.Key.Key_Menu, Qt.Key.Key_MediaRecord, Qt.Key.Key_MediaTogglePlayPause,
+               Qt.Key.Key_MediaPlay, Qt.Key.Key_MediaPause, Qt.Key.Key_MediaStop, Qt.Key.Key_Search}
+BOTH_KEYS = {Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Left, Qt.Key.Key_Right} | \
+            {getattr(Qt.Key, f"Key_{n}") for n in range(10)}      # remotes and keyboards both have these
 ACCENT = QColor(80, 160, 255)
 
 
@@ -126,7 +182,7 @@ class InfoBar(QFrame):
         self.next = big(QLabel(), 1.1)
         self.next.setStyleSheet("color: #d0d8e4;")
         self.badges = big(QLabel(), 1.2, True)
-        self.hint = QLabel("OK: guide · R: record · F: favourite")
+        self.hint = QLabel()
         self.hint.setStyleSheet("color: #8090a8;")
         g.addWidget(self.num, 0, 0, 2, 1, Qt.AlignmentFlag.AlignTop)
         g.addWidget(self.name, 0, 1)
@@ -167,6 +223,7 @@ class InfoBar(QFrame):
             self.times.setText("")
             self.bar.hide()
         self.next.setText(f"Next: {clock(nxt['start'])}  {nxt['title']}" if nxt else "")
+        self.hint.setText(self.parent().hint("info"))
 
 
 # ---- the guide ------------------------------------------------------------------------------
@@ -251,7 +308,8 @@ class Guide(QWidget):
         sh = [("country", None, 0), ("🔍 Search…", {"search": True}, 0),
               ("★ Favourites", {"fav": True}, 0), ("Recently watched", {"recent": True}, 0),
               ("All channels", {"country": self.country}, 0)]
-        tail = [("⏺ Recordings", {"panel": "recordings"}, 0), ("⚙ Settings (countries, folder)", {"panel": "settings"}, 0)]
+        tail = [("⏺ Recordings", {"panel": "recordings"}, 0), ("⚙ Settings (countries, folder)", {"panel": "settings"}, 0),
+                ("🎮 Controls", {"panel": "controls"}, 0)]
         for t, label, subs, n in lu.shelves(self.country):
             sh.append((f"{label}  ({n})", {"country": self.country, "topic": t}, 0))
             if len(subs) > 1 or (subs and subs[0][1] < n):
@@ -261,9 +319,11 @@ class Guide(QWidget):
         self.shelf = min(self.shelf, len(self.shelves) - 1) if self.shelf else 4
 
     def open_panel(self, f):
-        """Recordings or Settings, from the guide's left pane."""
+        """Recordings, Settings or Controls, from the guide's left pane."""
         self.hide()
-        if f["panel"] == "settings":
+        if f["panel"] == "controls":
+            self.tv.open_controls()
+        elif f["panel"] == "settings":
             self.tv.open_settings()
         else:
             self.tv.open_menu()
@@ -436,9 +496,7 @@ class Guide(QWidget):
             p.drawText(dr.adjusted(0, int(fm.height() * 2.8), 0, 0), Qt.TextFlag.TextWordWrap, pr["descr"][:400])
         else:
             p.setPen(QColor(150, 165, 185))
-            p.drawText(dr, Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap,
-                       "Up and down to choose, OK to watch. Right goes into the guide; R records; F adds a "
-                       "favourite; / searches; Esc closes. Recordings and settings: the Menu key or M.")
+            p.drawText(dr, Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap, self.tv.hint("guide"))
 
     # keys and mouse -----------------------------------------------------------------------
     def keyPressEvent(self, e):
@@ -672,8 +730,8 @@ class Recordings(Panel):
         self.note.setText(f"Recordings are saved in {folder}. The PC stays awake while it records, but it can't "
                           "wake itself up: leave it on (the screen can be off) when something is due."
                           if self.list.count() else
-                          "Nothing recorded yet. In the guide, choose a programme and press R (or OK on a "
-                          "programme that hasn't started) to record it.")
+                          f"Nothing recorded yet. In the guide, choose a programme and {self.tv.hint('record')} "
+                          "to record it.")
 
     def chosen(self, li):
         kind, it, state = li.data(Qt.ItemDataRole.UserRole)
@@ -693,6 +751,61 @@ class Recordings(Panel):
             m.addAction("Remove from the list", lambda: (recorder.forget(it["id"], delete_file=True), self.fill()))
         rect = self.list.visualItemRect(li)
         show_menu(m, self.list.mapToGlobal(rect.center()))
+
+
+class Controls(Panel):
+    """Every button, for the remote, keyboard, mouse and controller side by side."""
+
+    def __init__(self, tv):
+        super().__init__(tv, "Controls")
+        self.table = QLabel()
+        self.table.setTextFormat(Qt.TextFormat.RichText)
+        self.table.setWordWrap(True)
+        self.table.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
+        scroll.setWidget(self.table)
+        self.scroll = scroll
+        row = QHBoxLayout()
+        close = QPushButton(QIcon.fromTheme("window-close"), "Back to TV")
+        close.clicked.connect(self.close_panel)
+        row.addStretch()
+        row.addWidget(close)
+        self.lay.addWidget(scroll, 1)
+        self.lay.addLayout(row)
+
+    def fill(self):
+        kind = self.tv.kind
+        cell = "padding: 9px 18px; border-bottom: 1px solid rgba(255,255,255,30);"
+        head = "".join(f"<th style='{cell} text-align: left; color: {'#50a0ff' if k == kind else '#aab8cc'};'>"
+                       f"{n}{'  (you)' if k == kind else ''}</th>" for k, n in KINDS)
+        rows = []
+        for what, *how in CONTROLS:
+            tds = "".join(f"<td style='{cell} color: {'white' if k == kind else '#c0c8d4'};"
+                          f"{' font-weight: bold;' if k == kind else ''}'>{h or '–'}</td>"
+                          for (k, _n), h in zip(KINDS, how))
+            rows.append(f"<tr><td style='{cell} color: #aab8cc;'>{what}</td>{tds}</tr>")
+        self.table.setText(f"<table cellspacing='0' width='100%'><tr><th style='{cell}'></th>{head}</tr>"
+                           + "".join(rows) + "</table>")
+
+    def open(self):
+        self.fill()
+        self.setGeometry(self.tv.rect())
+        self.show()
+        self.raise_()
+        self.setFocus()
+
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown):
+            bar = self.scroll.verticalScrollBar()
+            step = bar.pageStep() if e.key() in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown) else bar.singleStep() * 4
+            bar.setValue(bar.value() + (-step if e.key() in (Qt.Key.Key_Up, Qt.Key.Key_PageUp) else step))
+        elif e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Select, Qt.Key.Key_H, Qt.Key.Key_F1):
+            self.close_panel()
+        else:
+            super().keyPressEvent(e)
 
 
 class Search(Panel):
@@ -1024,6 +1137,18 @@ class TV(QWidget):
         self.search.hide()
         self.settings = Settings(self)
         self.settings.hide()
+        self.controls = Controls(self)
+        self.controls.hide()
+        self.kind = "keyboard" if os.name == "nt" else "remote"    # until something is pressed
+        self.pad_sent = (None, 0.0)
+        self.key_seen = (None, 0.0)
+        QApplication.instance().installEventFilter(self)
+        try:
+            from gamepad import Gamepad
+            self.pad = Gamepad(self)
+            self.pad.pressed.connect(self.pad_pressed)
+        except Exception as ex:       # no controller support is never a reason not to watch TV
+            print("controllers:", ex, file=sys.stderr)
         self.info_timer = QTimer(self, singleShot=True, interval=6000, timeout=self.info.hide)
         self.msg_timer = QTimer(self, singleShot=True, timeout=self.msg.hide)
         self.num_timer = QTimer(self, singleShot=True, interval=2200, timeout=self.commit_number)
@@ -1068,7 +1193,7 @@ class TV(QWidget):
         w = min(r.width() - 80, 1500)
         self.info.setGeometry((r.width() - w) // 2, r.height() - 300, w, 260)
         self.guide.setGeometry(r)
-        for p in (self.recordings, self.settings, self.search):
+        for p in (self.recordings, self.settings, self.search, self.controls):
             if p.isVisible():
                 p.setGeometry(r)
         self.numbox.adjustSize()
@@ -1367,7 +1492,8 @@ class TV(QWidget):
     def keyPressEvent(self, e):
         k = e.key()
         if self.file_mode:
-            if k == Qt.Key.Key_Space or k == Qt.Key.Key_MediaTogglePlayPause:
+            if k in (Qt.Key.Key_Space, Qt.Key.Key_MediaTogglePlayPause, Qt.Key.Key_Return, Qt.Key.Key_Enter,
+                     Qt.Key.Key_Select, Qt.Key.Key_MediaPlay, Qt.Key.Key_MediaPause):
                 self.video.command("cycle", "pause")
             elif k == Qt.Key.Key_Left:
                 self.video.command("seek", "-10")
@@ -1418,6 +1544,66 @@ class TV(QWidget):
                 self.say("Press Back again to leave KantanIPTV", 3000)
         elif k == Qt.Key.Key_F11:
             self.showNormal() if self.isFullScreen() else self.showFullScreen()
+        elif k in (Qt.Key.Key_H, Qt.Key.Key_F1, Qt.Key.Key_Help):
+            self.open_controls()
+
+    # remote, keyboard, mouse or controller: the hints follow what was used last ----------------
+    def hint(self, where):
+        return HINTS[where][self.kind]
+
+    def set_kind(self, kind):
+        if kind == self.kind:
+            return
+        self.kind = kind
+        if self.info.isVisible():
+            self.info.hint.setText(self.hint("info"))
+        if self.guide.isVisible():
+            self.guide.update()
+        if self.recordings.isVisible():
+            self.recordings.fill()
+        if self.controls.isVisible():
+            self.controls.fill()
+
+    def eventFilter(self, obj, e):
+        t = e.type()
+        if t == QEvent.Type.KeyPress and not getattr(self, "_pad_sending", False):
+            k = e.key()
+            last, when = self.pad_sent
+            if k == last and time.monotonic() - when < 0.25:
+                return True             # the same press, copied to keys by Steam: the controller already did it
+            self.key_seen = (k, time.monotonic())
+            if k in REMOTE_KEYS:
+                self.set_kind("remote")
+            elif k not in BOTH_KEYS:
+                self.set_kind("keyboard")
+            elif self.kind not in ("remote", "keyboard"):
+                self.set_kind("keyboard" if os.name == "nt" else "remote")
+        elif t in (QEvent.Type.MouseButtonPress, QEvent.Type.Wheel) and obj.isWidgetType() and obj.window() is self:
+            self.set_kind("mouse")
+        return False
+
+    def pad_pressed(self, name):
+        if not (self.isActiveWindow() or QApplication.activePopupWidget()):
+            return                      # a game or another window has the controller
+        self.set_kind("controller")
+        k = PAD_KEYS[name]
+        last, when = self.key_seen
+        if k == last and time.monotonic() - when < 0.25:
+            return
+        self.pad_sent = (k, time.monotonic())
+        target = QApplication.activePopupWidget() or QApplication.focusWidget() or self
+        from PySide6.QtGui import QKeyEvent
+        self._pad_sending = True
+        try:
+            for typ in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+                QApplication.sendEvent(target, QKeyEvent(typ, k, Qt.KeyboardModifier.NoModifier, ""))
+        finally:
+            self._pad_sending = False
+
+    def open_controls(self):
+        self.guide.hide()
+        self.info.hide()
+        self.controls.open()
 
     def open_guide(self):
         if not self.lu or not self.lu.channels:
@@ -1476,6 +1662,8 @@ def self_test():
     host.is_broken = lambda c: False
     host.toggle_fav = lambda c: host.favs.add(c["key"])
     host.digit = host.open_menu = lambda *a: None
+    host.kind = "controller"
+    host.hint = lambda where: HINTS[where][host.kind]
     g = Guide(host)
     g.resize(1280, 720)
     picked = []
@@ -1533,10 +1721,16 @@ def self_test():
     g.focus_left = True
     key(Qt.Key.Key_Return)
     assert opened == ["settings"], opened
-    for cls in (Recordings, Settings):
+    for cls in (Recordings, Settings, Controls):
         p = cls(host)
         p.resize(1280, 720)
+        if cls is Controls:
+            p.fill()
+            assert "Controller  (you)" in p.table.text() and p.table.text().count("<tr>") == len(CONTROLS) + 1
         p.grab()
+    assert all(len(row) == 1 + len(KINDS) for row in CONTROLS)
+    assert all(set(h) == {k for k, _n in KINDS} for h in HINTS.values())
+    assert set(PAD_KEYS) == {"up", "down", "left", "right", "a", "b", "x", "y", "lb", "rb", "view", "menu"}
     recorder.add(lu.channels[1], "Weather Hour", now + 1200, now + 3000)
     r = Recordings(host)
     r.fill()

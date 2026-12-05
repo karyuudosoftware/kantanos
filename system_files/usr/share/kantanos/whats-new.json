@@ -1,4 +1,7 @@
 [
+  {"id": "2026-12-05-kantaniptv-controls",
+   "title": "KantanIPTV works with a game controller",
+   "text": "An Xbox-style controller now changes channels and opens the guide, the hints at the bottom match whatever you last used (remote, keyboard, mouse or controller), and Controls in the guide lists every button."},
   {"id": "2026-12-05-kantaniptv",
    "title": "Watch TV is now KantanIPTV",
    "text": "The TV app has a new name, KantanIPTV; your channels, favorites and recordings stay just as they were."},
