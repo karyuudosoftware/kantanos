@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""KantanOS Watch TV: live TV like a cable box, for the remote, keyboard or mouse.
+"""KantanIPTV: live TV like a cable box, for the remote, keyboard or mouse.
 
   Up / Down, Page Up / Down, CH+ / CH-   next / previous channel (in the list you picked it from)
   0-9                                     type a channel number
@@ -23,7 +23,7 @@ import sys
 import threading
 import time
 
-sys.path.insert(0, os.environ.get("KANTANOS_TV_LIB", "/usr/share/kantanos/tv"))  # WatchTV.exe sets this
+sys.path.insert(0, os.environ.get("KANTANOS_TV_LIB", "/usr/share/kantanos/tv"))  # KantanIPTV.exe sets this
 import guide  # noqa: E402
 import lineup  # noqa: E402
 import recorder  # noqa: E402
@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame, QGr
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QPushButton,
                                QScrollArea, QVBoxLayout, QWidget)
 
-TITLE = "Watch TV"
+TITLE = "KantanIPTV"
 FAVS = os.path.join(lineup.DATA, "favourites.json")
 STATE = os.path.join(lineup.DATA, "state.json")
 BROKEN = os.path.join(lineup.DATA, "not-working.json")
@@ -815,7 +815,7 @@ class Settings(Panel):
     countries_loaded = Signal(list)
 
     def __init__(self, tv):
-        super().__init__(tv, "Watch TV settings")
+        super().__init__(tv, "KantanIPTV settings")
         area = QScrollArea()
         area.setWidgetResizable(True)
         area.setStyleSheet("QScrollArea { background: transparent; border: none; } QScrollArea > QWidget > QWidget "
@@ -957,7 +957,7 @@ class Settings(Panel):
         self.p_m3u.setText(p.get("m3u", ""))
         self.p_xml.setText(p.get("xmltv", ""))
         self.folder.setText(cfg.get("record_dir") or lineup.DEFAULTS["record_dir"])
-        self.head.setText("Welcome to Watch TV: which countries?" if first else "Watch TV settings")
+        self.head.setText("Welcome to KantanIPTV: which countries?" if first else "KantanIPTV settings")
         self.status.setText("Pick the countries whose channels you'd like, then press Save." if first else "")
         self.setGeometry(self.tv.rect())
         self.show()
@@ -996,7 +996,7 @@ class TV(QWidget):
     def __init__(self, windowed=False):
         super().__init__()
         self.setWindowTitle(TITLE)
-        icon = os.environ.get("KANTANOS_TV_ICON")      # Windows has no icon theme; WatchTV.exe sets this
+        icon = os.environ.get("KANTANOS_TV_ICON")      # Windows has no icon theme; KantanIPTV.exe sets this
         self.setWindowIcon(QIcon(icon) if icon else QIcon.fromTheme("tv"))
         self.setStyleSheet("TV { background: black; }")
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -1322,7 +1322,7 @@ class TV(QWidget):
 
     def ensure_recorder(self):
         import subprocess
-        if os.name == "nt":             # Windows: no systemd; the recorder is WatchTV.exe --recorder
+        if os.name == "nt":             # Windows: no systemd; the recorder is KantanIPTV.exe --recorder
             recorder.ensure_windows_service()
             return
         subprocess.Popen(["systemctl", "--user", "start", "kantanos-tv-recorder.service"],
@@ -1415,7 +1415,7 @@ class TV(QWidget):
                 self.close()
             else:
                 self.back_armed = time.time()
-                self.say("Press Back again to leave Watch TV", 3000)
+                self.say("Press Back again to leave KantanIPTV", 3000)
         elif k == Qt.Key.Key_F11:
             self.showNormal() if self.isFullScreen() else self.showFullScreen()
 

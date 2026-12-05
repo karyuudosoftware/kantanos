@@ -1,4 +1,4 @@
-"""KantanOS Watch TV: recordings (PVR).
+"""KantanIPTV: recordings (PVR).
 
 The TV app writes what to record to schedule.json (one-off recordings and "every episode"
 rules). The recorder service (kantanos-tv-recorder, running whenever someone is signed in)
@@ -19,7 +19,7 @@ import lineup
 SCHEDULE = os.path.join(lineup.DATA, "schedule.json")
 STATUS = os.path.join(lineup.DATA, "status.json")
 BEFORE, AFTER = 60, 180            # start a minute early, run three minutes over
-FFMPEG = os.environ.get("KANTANOS_TV_FFMPEG", "ffmpeg")    # WatchTV.exe points this at its own copy
+FFMPEG = os.environ.get("KANTANOS_TV_FFMPEG", "ffmpeg")    # KantanIPTV.exe points this at its own copy
 
 if os.name == "nt":
     _DETACH = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
@@ -36,9 +36,10 @@ def _interrupt(p):
         p.send_signal(signal.SIGINT)
 
 
-# ---- Windows: the recorder runs as "WatchTV.exe --recorder" instead of a systemd service ---
+# ---- Windows: the recorder runs as "KantanIPTV.exe --recorder" instead of a systemd service ---
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-RUN_NAME = "Watch TV recorder"
+RUN_NAME = "KantanIPTV recorder"
+OLD_RUN_NAME = "Watch TV recorder"          # before the rename
 LOCK = os.path.join(lineup.DATA, "recorder.lock")
 
 
@@ -57,6 +58,10 @@ def ensure_windows_service():
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
             winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, line)
+            try:
+                winreg.DeleteValue(k, OLD_RUN_NAME)
+            except OSError:
+                pass
     except OSError:
         pass
     if not windows_recorder_running():
@@ -254,7 +259,7 @@ class Service:
             out = out[:-3] + f" (part {len(files) + 1}).ts"
         secs = max(30, int(it["stop"] + AFTER - time.time()))
         cmd = [FFMPEG, "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
-               "-user_agent", s.get("ua") or "Mozilla/5.0 (X11; Linux x86_64) KantanOS-TV"]
+               "-user_agent", s.get("ua") or "Mozilla/5.0 (X11; Linux x86_64) KantanIPTV"]
         if s.get("ref"):
             cmd += ["-headers", f"Referer: {s['ref']}\r\n"]
         cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_on_network_error", "1",

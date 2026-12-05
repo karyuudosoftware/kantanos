@@ -95,7 +95,7 @@ A USB 2 stick is too slow for this OS; use USB 3 or, better, an SSD.
 - Mode chooser (`/usr/libexec/kantanos/modes`, Python + QML): a full-screen "What would you
   like to do?" overlay after login and from the Modes dock icon. Tiles are `*.mode` files in
   `/usr/share/kantanos/modes` (Desktop, Game Mode = Steam Big Picture, Retro Games = Boxshelf
-  and Flathub emulators set up on first use by `/usr/libexec/kantanos/retro`; Watch TV =
+  and Flathub emulators set up on first use by `/usr/libexec/kantanos/retro`; KantanIPTV =
   `/usr/libexec/kantanos/tv`; no Kodi) plus the
   user's own web shortcuts in `~/.config/kantanos/modes`. Arrow keys, Enter, Esc, or mouse.
 - Looks: seven colour styles from one table in `tools/looks.py` (Light is the default; Sakura,

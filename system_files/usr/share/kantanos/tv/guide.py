@@ -1,4 +1,4 @@
-"""KantanOS Watch TV: the programme guide (EPG).
+"""KantanIPTV: the programme guide (EPG).
 
 XMLTV guides (Pluto TV and Plex from i.mjh.nz, the family's own provider's guide) are read into
 a small SQLite file, keeping only channels in the lineup and from 3 hours ago to 3 days ahead.

@@ -15,7 +15,7 @@ _lib = None
 def lib():
     global _lib
     if _lib is None:
-        if os.name == "nt":            # WatchTV.exe ships libmpv-2.dll next to itself
+        if os.name == "nt":            # KantanIPTV.exe ships libmpv-2.dll next to itself
             name = os.environ.get("KANTANOS_TV_LIBMPV") or "libmpv-2.dll"
         else:
             name = ctypes.util.find_library("mpv") or "libmpv.so.2"
@@ -137,8 +137,8 @@ class MpvWidget(QOpenGLWidget):
         if os.name == "nt":
             # Windows: the graphics card's decoder (d3d11va/nvdec copy-back) gave garbled
             # pictures on the owner's PC; TV-quality video is easy work for the processor.
-            # WATCHTV_HWDEC=auto-copy-safe brings the card back.
-            opts["hwdec"] = os.environ.get("WATCHTV_HWDEC", "no")
+            # KANTANIPTV_HWDEC=auto-copy-safe brings the card back.
+            opts["hwdec"] = os.environ.get("KANTANIPTV_HWDEC", "no")
         opts.update(options or {})
         for k, v in opts.items():
             self.m.mpv_set_option_string(self.h, k.encode(), str(v).encode())
@@ -205,7 +205,7 @@ class MpvWidget(QOpenGLWidget):
         self.m.mpv_observe_property(self.h, uid, name.encode(), fmt)
 
     def play(self, url, user_agent=None, referrer=None, start=None):
-        self.set("user-agent", user_agent or "Mozilla/5.0 (X11; Linux x86_64) KantanOS-TV")
+        self.set("user-agent", user_agent or "Mozilla/5.0 (X11; Linux x86_64) KantanIPTV")
         self.set("referrer", referrer or "")
         opts = f"start={start}" if start else ""
         if opts:
