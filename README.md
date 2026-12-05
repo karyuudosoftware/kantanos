@@ -1,7 +1,8 @@
 # KantanOS (簡単)
 
-A family desktop OS built on [Universal Blue / Bazzite](https://bazzite.gg) (Fedora atomic, KDE Plasma).
-Built with Claude.
+Kantan is the Japanese word for easy or simple. That is the basis of KantanOS; to provide a simple and easy to use interface for those who have hesitated making the jump to Linux. KantanOS features an integrated AI assistant named Kan-chan who can explain unexpected faults with programs in plain English without the tech jargon. Kan-chan can also offer to fix these issues on your behalf helping you get back to work in a snap. 
+
+This Linux desktop OS is built on [Universal Blue / Bazzite](https://bazzite.gg) (Fedora atomic, KDE Plasma) using Claude code.
 
 ## Layout
 
