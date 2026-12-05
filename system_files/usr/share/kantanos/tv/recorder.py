@@ -19,6 +19,84 @@ import lineup
 SCHEDULE = os.path.join(lineup.DATA, "schedule.json")
 STATUS = os.path.join(lineup.DATA, "status.json")
 BEFORE, AFTER = 60, 180            # start a minute early, run three minutes over
+FFMPEG = os.environ.get("KANTANOS_TV_FFMPEG", "ffmpeg")    # WatchTV.exe points this at its own copy
+
+if os.name == "nt":
+    _DETACH = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
+else:
+    _DETACH = {"start_new_session": True}
+
+
+def _interrupt(p):
+    """Asks ffmpeg to stop. Windows has no SIGINT for a windowless process; a .ts file
+    is still playable when ffmpeg is simply ended."""
+    if os.name == "nt":
+        p.terminate()
+    else:
+        p.send_signal(signal.SIGINT)
+
+
+# ---- Windows: the recorder runs as "WatchTV.exe --recorder" instead of a systemd service ---
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_NAME = "Watch TV recorder"
+LOCK = os.path.join(lineup.DATA, "recorder.lock")
+
+
+def _recorder_command():
+    base = json.loads(os.environ.get("KANTANOS_TV_LAUNCH", "null") or "null") or [sys.executable]
+    return base + ["--recorder"]
+
+
+def ensure_windows_service():
+    """Starts the recorder now (if it isn't running) and at every sign-in from now on,
+    like the systemd user service does on KantanOS."""
+    import subprocess as sp
+    import winreg
+    cmd = _recorder_command()
+    line = " ".join(f'"{c}"' for c in cmd)
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+            winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, line)
+    except OSError:
+        pass
+    if not windows_recorder_running():
+        sp.Popen(cmd, stdout=sp.DEVNULL, stderr=sp.DEVNULL, stdin=sp.DEVNULL,
+                 creationflags=sp.CREATE_NO_WINDOW | sp.DETACHED_PROCESS | sp.CREATE_NEW_PROCESS_GROUP,
+                 close_fds=True)
+
+
+def windows_recorder_running():
+    """True when another process holds the recorder lock."""
+    import msvcrt
+    os.makedirs(lineup.DATA, exist_ok=True)
+    try:
+        f = open(LOCK, "a+b")
+    except OSError:
+        return True
+    try:
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        f.close()
+        return True
+    f.seek(0)
+    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+    f.close()
+    return False
+
+
+def _hold_windows_lock():
+    """Only one recorder at a time; the lock is held until the process ends."""
+    import msvcrt
+    os.makedirs(lineup.DATA, exist_ok=True)
+    f = open(LOCK, "a+b")
+    try:
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        f.close()
+        return None
+    return f
 
 
 def _load(path, default):
@@ -175,14 +253,14 @@ class Service:
         if files:                                  # restarted after a drop: a new part, nothing overwritten
             out = out[:-3] + f" (part {len(files) + 1}).ts"
         secs = max(30, int(it["stop"] + AFTER - time.time()))
-        cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+        cmd = [FFMPEG, "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
                "-user_agent", s.get("ua") or "Mozilla/5.0 (X11; Linux x86_64) KantanOS-TV"]
         if s.get("ref"):
             cmd += ["-headers", f"Referer: {s['ref']}\r\n"]
         cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_on_network_error", "1",
                 "-reconnect_delay_max", "10", "-i", s["url"], "-t", str(secs),
                 "-map", "0:v:0?", "-map", "0:a?", "-c", "copy", "-f", "mpegts", out]
-        p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True)
+        p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, **_DETACH)
         self.running[it["id"]] = (p, it)
         self.set_state(it["id"], state="recording", files=files + [out], tries=tries, started=time.time())
         self.log("recording", it["title"], "->", out)
@@ -192,7 +270,7 @@ class Service:
         for item_id, (p, it) in list(self.running.items()):
             now_it = ids.get(item_id)
             if now_it is None or now_it.get("cancelled"):       # stopped from the TV app
-                p.send_signal(signal.SIGINT)
+                _interrupt(p)
                 try:
                     p.wait(10)
                 except subprocess.TimeoutExpired:
@@ -218,6 +296,15 @@ class Service:
 
     def update_inhibit(self):
         """Keeps the PC from going to sleep while anything is being recorded."""
+        if os.name == "nt":            # same thread every tick, so the request stays in force
+            import ctypes
+            ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+            want = bool(self.running)
+            if want != bool(self.inhibit):
+                ctypes.windll.kernel32.SetThreadExecutionState(
+                    ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if want else 0))
+                self.inhibit = want
+            return
         if self.running and not self.inhibit:
             self.inhibit = subprocess.Popen(["systemd-inhibit", "--what=sleep:idle", "--who=KantanOS TV",
                                              "--why=Recording a TV programme", "--mode=block", "sleep", "infinity"],
@@ -244,6 +331,10 @@ class Service:
         self.update_inhibit()
 
     def run(self):
+        if os.name == "nt":
+            self._lock = _hold_windows_lock()
+            if self._lock is None:
+                return                     # another recorder is already running
         signal.signal(signal.SIGTERM, lambda *a: self.shutdown())
         self.log("KantanOS TV recorder ready")
         while True:
@@ -255,9 +346,9 @@ class Service:
 
     def shutdown(self):
         for item_id, (p, _it) in self.running.items():
-            p.send_signal(signal.SIGINT)
+            _interrupt(p)
             self.set_state(item_id, state="done", stopped_early=True)
-        if self.inhibit:
+        if self.inhibit and os.name != "nt":
             self.inhibit.terminate()
         sys.exit(0)
 

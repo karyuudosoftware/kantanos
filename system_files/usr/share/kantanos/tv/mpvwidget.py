@@ -3,8 +3,9 @@ that draws the video, so the guide and info bar can sit on top of the picture.""
 import ctypes
 import ctypes.util
 import locale
+import os
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QOpenGLContext
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
@@ -14,7 +15,10 @@ _lib = None
 def lib():
     global _lib
     if _lib is None:
-        name = ctypes.util.find_library("mpv") or "libmpv.so.2"
+        if os.name == "nt":            # WatchTV.exe ships libmpv-2.dll next to itself
+            name = os.environ.get("KANTANOS_TV_LIBMPV") or "libmpv-2.dll"
+        else:
+            name = ctypes.util.find_library("mpv") or "libmpv.so.2"
         _lib = ctypes.CDLL(name)
         _lib.mpv_create.restype = ctypes.c_void_p
         _lib.mpv_initialize.argtypes = [ctypes.c_void_p]
@@ -139,7 +143,10 @@ class MpvWidget(QOpenGLWidget):
         self._observed = {}
         self._wake_cb = WAKEUP(lambda _d: self.wakeup.emit())
         self._update_cb = UPDATE(lambda _d: self.redraw.emit())
-        self.wakeup.connect(self._events)
+        # Queued: libmpv may call the wakeup callback straight away from inside
+        # mpv_set_wakeup_callback, and no mpv function may be called from the callback itself
+        # (on Windows it locks up). Reading the events a moment later is always safe.
+        self.wakeup.connect(self._events, Qt.ConnectionType.QueuedConnection)
         self.redraw.connect(self.update)
         self.m.mpv_set_wakeup_callback(self.h, self._wake_cb, None)
 

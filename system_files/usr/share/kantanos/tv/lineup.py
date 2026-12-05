@@ -25,9 +25,15 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 HOME = os.path.expanduser("~")
-CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.join(HOME, ".cache")), "kantanos", "tv")
-DATA = os.path.join(os.environ.get("XDG_DATA_HOME", os.path.join(HOME, ".local", "share")), "kantanos", "tv")
-CONFIG = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config")), "kantanos", "tv.json")
+if os.name == "nt":                 # the standalone Windows build (WatchTV.exe)
+    _LOCAL = os.path.join(os.environ.get("LOCALAPPDATA", HOME), "WatchTV")
+    CACHE = os.path.join(_LOCAL, "cache")
+    DATA = os.path.join(_LOCAL, "data")
+    CONFIG = os.path.join(_LOCAL, "tv.json")
+else:
+    CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.join(HOME, ".cache")), "kantanos", "tv")
+    DATA = os.path.join(os.environ.get("XDG_DATA_HOME", os.path.join(HOME, ".local", "share")), "kantanos", "tv")
+    CONFIG = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config")), "kantanos", "tv.json")
 UA = "KantanOS-TV/1.0"
 IPTV_ORG = "https://iptv-org.github.io/api/"
 
