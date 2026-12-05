@@ -134,6 +134,11 @@ class MpvWidget(QOpenGLWidget):
                 "input-default-bindings": "no", "osc": "no", "terminal": "no", "cache": "yes",
                 "demuxer-max-bytes": "64MiB", "network-timeout": "15", "deinterlace": "auto",
                 "audio-client-name": "KantanOS TV", "ytdl": "no"}
+        if os.name == "nt":
+            # Windows: the graphics card's decoder (d3d11va/nvdec copy-back) gave garbled
+            # pictures on the owner's PC; TV-quality video is easy work for the processor.
+            # WATCHTV_HWDEC=auto-copy-safe brings the card back.
+            opts["hwdec"] = os.environ.get("WATCHTV_HWDEC", "no")
         opts.update(options or {})
         for k, v in opts.items():
             self.m.mpv_set_option_string(self.h, k.encode(), str(v).encode())
