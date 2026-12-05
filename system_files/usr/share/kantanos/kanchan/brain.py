@@ -427,12 +427,53 @@ def _get(url, timeout=15):
         return json.loads(r.read())
 
 
+def pick_place(results, hints):
+    """The first result that fits what came after the comma ("Milton, Ontario"), else the first one."""
+    for g in results:
+        about = " ".join(str(g.get(k) or "") for k in ("admin1", "admin2", "country", "country_code")).lower()
+        if all(h in about for h in hints):
+            return g
+    return results[0] if results else None
+
+
+NOT_PLACES = {"the", "a", "an", "my", "our", "this", "that", "general", "celsius", "fahrenheit", "advance", "case"}
+
+
+def weather_town(query, said, notes, town):
+    """Which town a weather look-up is for: (town, named). The AI's own pick is kept only when the
+    person named a place just now or it is in the notes; otherwise it is a guess, and the saved
+    town is used. (None, False) = no town known: ask, never guess."""
+    first = query.split(",")[0].strip().lower()
+    heard = (said or "").lower()
+    if first in ("here", "home", "ここ", ""):
+        return (town, False) if town else (None, False)
+    if (first in heard or any(first in str(n.get("text", "")).lower() for n in notes)):
+        return query, True
+    m = re.search(r"\b(?:in|at|near|around)\s+([a-z][\w'-]*)", re.sub(
+        r"\b(?:in|at)\s+(?:the\s+)?(?:morning|afternoon|evening|night|weekend|week|moment|\d\w*|an?\s+\w+)\b", " ", heard))
+    if m and m.group(1) not in NOT_PLACES and not re.search(r"\b(?:in|at|near|around)\s+(?:here|town|my|our)\b", heard):
+        return query, True                     # "in NYC": a place was named, just not in the AI's words
+    return (town, False) if town else (None, False)
+
+
+def town_from(said):
+    """The town in a short answer to "which town?" ("I'm in Osaka." -> "Osaka"); '' if it isn't one."""
+    t = re.sub(r"(?i)^\s*(?:i\s+live|i'?m|i\s+am|we\s+live|we'?re|it'?s)?\s*(?:in|near|at)?\s+", " ", " " + (said or ""))
+    t = re.sub(r"(?:に住んでいます|に住んでる|です|だよ)[。.!！]*\s*$", "", t).strip(" .!?。！？")
+    if not t or len(t) > 40 or len(t.split()) > 5 or re.search(r"[?？\d@/\\]", said or ""):
+        return ""
+    return t
+
+
 def _weather(place, lang):
-    geo = _get("https://geocoding-api.open-meteo.com/v1/search?" +
-               urllib.parse.urlencode({"name": place, "count": 1, "language": lang}))
-    if not geo.get("results"):
+    parts = [p.strip() for p in place.split(",") if p.strip()]
+    if not parts:
         return None
-    g = geo["results"][0]
+    geo = _get("https://geocoding-api.open-meteo.com/v1/search?" +
+               urllib.parse.urlencode({"name": parts[0], "count": 10, "language": lang}))
+    g = pick_place(geo.get("results") or [], [p.lower() for p in parts[1:]])
+    if not g:
+        return None
     where = ", ".join(x for x in (g.get("name"), g.get("admin1"), g.get("country")) if x)
     w = _get("https://api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode({
         "latitude": g["latitude"], "longitude": g["longitude"], "timezone": "auto", "forecast_days": 3,

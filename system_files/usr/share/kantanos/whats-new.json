@@ -1,4 +1,7 @@
 [
+  {"id": "2026-12-05-kanchan-weather-town",
+   "title": "Kan-chan asks which town for the weather",
+   "text": "She no longer guesses a town for the weather: she asks once, remembers it, and a town with its region (like \"Springfield, Ohio\") now finds the right place."},
   {"id": "2026-12-05-kantaniptv-controls",
    "title": "KantanIPTV works with a game controller",
    "text": "An Xbox-style controller now changes channels and opens the guide, the hints at the bottom match whatever you last used (remote, keyboard, mouse or controller), and Controls in the guide lists every button."},
