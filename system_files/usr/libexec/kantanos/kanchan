@@ -127,7 +127,7 @@ def set_buddy(on):
     """Kan-chan sits on the desktop (bottom right, above the dock) or leaves it."""
     if on:
         js = ('var d = desktopForScreen(0) || desktops()[0]; var g = screenGeometry(0); '
-              'if (d.widgets("%s").length == 0) { d.addWidget("%s", g.width - 300, g.height - 470, 220, 300); }'
+              'if (d.widgets("%s").length == 0) { d.addWidget("%s", g.width - 300, g.height - 620, 220, 450); }'
               % (BUDDY, BUDDY))
     else:
         js = ('var ds = desktops(); for (var i = 0; i < ds.length; i++) { var ws = ds[i].widgets("%s"); '

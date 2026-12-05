@@ -1,4 +1,7 @@
 [
+  {"id": "2026-12-05-kanchan-desktop-full",
+   "title": "Kan-chan stands on the desktop, head to shoes",
+   "text": "With \"Sit on my desktop\" ticked you now see all of her, not just the top half; if she is already there, untick and tick the box once to give her the taller space."},
   {"id": "2026-12-05-kanchan-weather-town",
    "title": "Kan-chan asks which town for the weather",
    "text": "She no longer guesses a town for the weather: she asks once, remembers it, and a town with its region (like \"Springfield, Ohio\") now finds the right place."},
