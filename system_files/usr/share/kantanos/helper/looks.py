@@ -130,6 +130,23 @@ def current(pack, context="", now=None, weather=None):
     return os.path.dirname(first[0]) if first else pack
 
 
+def full_length(folder):
+    """A look's head-to-shoes picture, for the desktop buddy: {"size": [w, h], "at": {frame: [x, y]}}
+    (full/idle.png, with the small face pictures of faces.json put on it); None if it has none."""
+    import struct
+    try:
+        with open(os.path.join(folder, "full", "idle.png"), "rb") as f:
+            head = f.read(24)
+        with open(os.path.join(folder, "full", "faces.json"), encoding="utf-8") as f:
+            at = json.load(f)
+        w, h = struct.unpack(">II", head[16:24])
+        at = {k: [int(v[0]), int(v[1])] for k, v in at.items()
+              if os.path.isfile(os.path.join(folder, "full", k + ".png"))}
+        return {"size": [w, h], "at": at} if head[1:4] == b"PNG" and w and h else None
+    except (OSError, ValueError, TypeError, IndexError, struct.error):
+        return None
+
+
 def self_test():
     import tempfile
     tmp = tempfile.mkdtemp()
@@ -157,6 +174,15 @@ def self_test():
     assert picks == {"suit", "blazer"}, picks
     assert name(now=day(16), weather="clear") == name(now=day(16), weather="clear")     # same all day
     assert name(now=day(21), weather="clear") == "everyday"                             # Saturday
+    import struct
+    full = os.path.join(tmp, "looks", "suit", "full")
+    assert full_length(os.path.dirname(full)) is None
+    os.makedirs(full)
+    for f in ("idle.png", "blink.png"):
+        with open(os.path.join(full, f), "wb") as out:
+            out.write(bytes([137]) + b"PNG" + bytes(12) + struct.pack(">II", 420, 900))
+    json.dump({"blink": [146, 76], "happy": [139, 40]}, open(os.path.join(full, "faces.json"), "w"))
+    assert full_length(os.path.dirname(full)) == {"size": [420, 900], "at": {"blink": [146, 76]}}   # no happy.png
     return True
 
 
@@ -168,3 +194,6 @@ if __name__ == "__main__":
         d = current(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else "")
         print(d)
         print("\n".join(sorted(os.listdir(d))) if d and os.path.isdir(d) else "")
+        whole = full_length(d) if d else None
+        if whole:                                  # last line: her full-length picture
+            print("#full " + json.dumps(whole))

@@ -19,6 +19,7 @@ PlasmoidItem {
     property bool ownPicture: false     // a single picture (idle.png only): no blinking or moods
     property bool png: false            // frames are PNG drawings (outfits in looks/<name>/)
     property string frame: "idle"
+    property var whole: null            // head to shoes: {size: [w, h], at: {frame: [x, y]}} (full/ in the look)
     property string bubble: ""
     property string lastSaid: ""
 
@@ -31,7 +32,7 @@ PlasmoidItem {
         Layout.minimumWidth: Kirigami.Units.gridUnit * 6
         Layout.minimumHeight: Kirigami.Units.gridUnit * 8
         Layout.preferredWidth: Kirigami.Units.gridUnit * 11
-        Layout.preferredHeight: Kirigami.Units.gridUnit * 15
+        Layout.preferredHeight: Kirigami.Units.gridUnit * (root.whole ? 22 : 15)
 
         Rectangle {
             id: speech
@@ -61,12 +62,26 @@ PlasmoidItem {
             anchors.bottomMargin: sway.value
             width: parent.width
             height: parent.height - (speech.visible ? speech.height + Kirigami.Units.smallSpacing : 0)
-            source: root.ownPicture ? root.pack + "idle.png" : root.pack + root.frame + (root.png ? ".png" : ".svg")
+            source: root.whole ? root.pack + "full/idle.png"
+                  : root.ownPicture ? root.pack + "idle.png" : root.pack + root.frame + (root.png ? ".png" : ".svg")
+            verticalAlignment: Image.AlignBottom
             mipmap: true
             sourceSize.width: width * 2
             sourceSize.height: height * 2
             fillMode: Image.PreserveAspectFit
             smooth: true
+            Image {     // all of her: only the eyes and mouth change, as a small picture on top
+                readonly property var at: root.whole ? root.whole.at[root.frame] : undefined
+                readonly property real k: root.whole ? face.paintedHeight / root.whole.size[1] : 1
+                visible: at !== undefined
+                source: visible ? root.pack + "full/" + root.frame + ".png" : ""
+                x: (face.width - face.paintedWidth) / 2 + (at ? at[0] * k : 0)
+                y: face.height - face.paintedHeight + (at ? at[1] * k : 0)
+                width: implicitWidth * k
+                height: implicitHeight * k
+                mipmap: true
+                smooth: true
+            }
             QtObject { id: sway; property real value: 0 }
             SequentialAnimation {
                 running: true
@@ -133,6 +148,11 @@ PlasmoidItem {
             disconnectSource(source)
             if (source === root.packCmd) {
                 var lines = (data.stdout || "").split("\n").filter(l => l.trim() !== "")
+                var whole = null
+                if (lines.length > 0 && lines[lines.length - 1].indexOf("#full ") === 0) {
+                    try { whole = JSON.parse(lines.pop().substring(6)) } catch (e) { whole = null }
+                }
+                root.whole = whole
                 if (lines.length > 0) {
                     root.pack = "file://" + lines[0] + "/"
                     root.png = lines.indexOf("idle.png") >= 0 && lines.indexOf("idle.svg") < 0
