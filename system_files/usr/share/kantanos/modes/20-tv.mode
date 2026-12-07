@@ -1,7 +1,7 @@
-# Watch TV: the KantanOS TV app (/usr/libexec/kantanos/tv), not Kodi.
+# KantanIPTV: the KantanOS TV app (/usr/libexec/kantanos/tv), not Kodi.
 [Mode]
-Name=Watch TV
-Name[ja]=テレビを見る
+Name=KantanIPTV
+Name[ja]=KantanIPTV
 Comment=Live TV by country, with a guide and recordings
 Comment[ja]=国別のライブテレビ、番組表と録画
 Icon=tv

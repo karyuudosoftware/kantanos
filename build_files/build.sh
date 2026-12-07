@@ -163,7 +163,7 @@ grep -q '^DefaultModule kantanos-piper$' /etc/speech-dispatcher/speechd.conf
 dnf5 -y install tesseract tesseract-langpack-eng tesseract-langpack-jpn poppler-utils
 tesseract --list-langs | grep -qx jpn
 
-# Watch TV: libmpv draws the picture inside the TV app; ffmpeg (already in Bazzite) records.
+# KantanIPTV: libmpv draws the picture inside the TV app; ffmpeg (already in Bazzite) records.
 dnf5 -y install mpv-libs
 # The recorder runs for everyone who signs in, idle until something is due.
 systemctl --global enable kantanos-tv-recorder.service

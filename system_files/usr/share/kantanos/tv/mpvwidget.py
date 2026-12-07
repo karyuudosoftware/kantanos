@@ -3,8 +3,9 @@ that draws the video, so the guide and info bar can sit on top of the picture.""
 import ctypes
 import ctypes.util
 import locale
+import os
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QOpenGLContext
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
@@ -14,7 +15,10 @@ _lib = None
 def lib():
     global _lib
     if _lib is None:
-        name = ctypes.util.find_library("mpv") or "libmpv.so.2"
+        if os.name == "nt":            # KantanIPTV.exe ships libmpv-2.dll next to itself
+            name = os.environ.get("KANTANOS_TV_LIBMPV") or "libmpv-2.dll"
+        else:
+            name = ctypes.util.find_library("mpv") or "libmpv.so.2"
         _lib = ctypes.CDLL(name)
         _lib.mpv_create.restype = ctypes.c_void_p
         _lib.mpv_initialize.argtypes = [ctypes.c_void_p]
@@ -130,6 +134,11 @@ class MpvWidget(QOpenGLWidget):
                 "input-default-bindings": "no", "osc": "no", "terminal": "no", "cache": "yes",
                 "demuxer-max-bytes": "64MiB", "network-timeout": "15", "deinterlace": "auto",
                 "audio-client-name": "KantanOS TV", "ytdl": "no"}
+        if os.name == "nt":
+            # Windows: the graphics card's decoder (d3d11va/nvdec copy-back) gave garbled
+            # pictures on the owner's PC; TV-quality video is easy work for the processor.
+            # KANTANIPTV_HWDEC=auto-copy-safe brings the card back.
+            opts["hwdec"] = os.environ.get("KANTANIPTV_HWDEC", "no")
         opts.update(options or {})
         for k, v in opts.items():
             self.m.mpv_set_option_string(self.h, k.encode(), str(v).encode())
@@ -139,7 +148,10 @@ class MpvWidget(QOpenGLWidget):
         self._observed = {}
         self._wake_cb = WAKEUP(lambda _d: self.wakeup.emit())
         self._update_cb = UPDATE(lambda _d: self.redraw.emit())
-        self.wakeup.connect(self._events)
+        # Queued: libmpv may call the wakeup callback straight away from inside
+        # mpv_set_wakeup_callback, and no mpv function may be called from the callback itself
+        # (on Windows it locks up). Reading the events a moment later is always safe.
+        self.wakeup.connect(self._events, Qt.ConnectionType.QueuedConnection)
         self.redraw.connect(self.update)
         self.m.mpv_set_wakeup_callback(self.h, self._wake_cb, None)
 
@@ -193,7 +205,7 @@ class MpvWidget(QOpenGLWidget):
         self.m.mpv_observe_property(self.h, uid, name.encode(), fmt)
 
     def play(self, url, user_agent=None, referrer=None, start=None):
-        self.set("user-agent", user_agent or "Mozilla/5.0 (X11; Linux x86_64) KantanOS-TV")
+        self.set("user-agent", user_agent or "Mozilla/5.0 (X11; Linux x86_64) KantanIPTV")
         self.set("referrer", referrer or "")
         opts = f"start={start}" if start else ""
         if opts:
