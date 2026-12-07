@@ -15,9 +15,14 @@ Environment=OLLAMA_VULKAN=1
 # Unload the model after 10 idle minutes so games get the video memory back
 Environment=OLLAMA_KEEP_ALIVE=10m
 # One memory size for every app (Helper, Kan-chan, Letters and documents, Picture helper):
-# a request asking for a different size makes Ollama reload the whole model
+# a request asking for a different size makes Ollama reload the whole model. ollama-serve
+# lowers it to 4096 on PCs with 12 GB of memory or less (kantanai.py does the same).
 Environment=OLLAMA_CONTEXT_LENGTH=16384
-ExecStart=/usr/bin/ollama serve
+ExecStart=/usr/libexec/kantanos/ollama-serve
+# Never more than about two-thirds of the PC's memory: if the AI runs short, only it stops
+# (and Kan-chan says so), instead of the whole PC freezing
+MemoryHigh=60%
+MemoryMax=67%
 Restart=on-failure
 
 [Install]

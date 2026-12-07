@@ -1987,7 +1987,7 @@ class Companion(QWidget):
                 self.answer(value)
             else:
                 self.mood("worried")
-                self.status.setText(f"The AI didn't answer ({value[:120]}).")
+                self.status.setText(H.ai_trouble(value))
             return
         if name == "eye-open":
             if kind == "ok" and value:
@@ -2034,7 +2034,7 @@ class Companion(QWidget):
             else:
                 self.thinking = False
                 self.mood("worried")
-                self.status.setText(f"The AI didn't answer ({value[:120]}).")
+                self.status.setText(H.ai_trouble(value))
         elif name == "stt":
             self.talk_btn.setEnabled(True)
             self.status.setText("")
