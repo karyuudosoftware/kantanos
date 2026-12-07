@@ -24,6 +24,21 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    # Two editions from the same code, differing only in the NVIDIA driver (the Bazzite base):
+    # the normal one (NVIDIA's open driver: GTX 16xx / RTX and newer, AMD, Intel) and one for
+    # GTX 900/1000-era cards (NVIDIA's 580 driver). PCs move to the right one by themselves
+    # (system_files/usr/libexec/kantanos/graphics-edition).
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - edition: normal
+            base: ghcr.io/ublue-os/bazzite-nvidia-open
+            suffix: ""
+          - edition: nvidia-legacy
+            base: ghcr.io/ublue-os/bazzite-nvidia
+            suffix: "-nvidia-legacy"
+    name: build (${{ matrix.edition }})
     steps:
       - uses: actions/checkout@v4
 
@@ -37,17 +52,24 @@ jobs:
       - name: Work out the image address
         run: |
           . tools/registry.conf
-          echo "KANTAN_IMAGE=${KANTAN_IMAGE:-ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/kantanos}" >> "$GITHUB_ENV"
+          echo "KANTAN_IMAGE=${KANTAN_IMAGE:-ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/kantanos}${{ matrix.suffix }}" >> "$GITHUB_ENV"
           echo "KANTAN_VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
           echo "KANTAN_BUILD=$(date -u +%Y%m%d)" >> "$GITHUB_ENV"
 
       - name: Build the image
         run: |
           sudo podman build \
+            --build-arg BASE_IMAGE="${{ matrix.base }}" \
             --build-arg KANTAN_VERSION="$KANTAN_VERSION" \
             --build-arg KANTAN_BUILD="$KANTAN_BUILD" \
             --build-arg KANTAN_IMAGE="$KANTAN_IMAGE" \
             -t "$KANTAN_IMAGE:latest" -f Containerfile .
+
+      # The image checks (tools/verify-image.sh). Reported in the log only: a failed check does
+      # not stop publishing, so read this step's output before calling a build verified.
+      - name: Check the image (report only)
+        continue-on-error: true
+        run: sudo bash tools/verify-image.sh "$KANTAN_IMAGE:latest"
 
       - name: Log in to the registry
         run: echo "${{ secrets.GITHUB_TOKEN }}" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin

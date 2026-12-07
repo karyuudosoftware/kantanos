@@ -1,4 +1,7 @@
 [
+  {"id": "2026-12-07-older-nvidia",
+   "title": "Older NVIDIA graphics cards work",
+   "text": "PCs with a GTX 900 or GTX 1000 series card (or a GTX 750 or Titan V) now get the NVIDIA driver that supports them: KantanOS notices the card by itself and moves to the edition made for it, then restarts once."},
   {"id": "2026-12-05-kanchan-desktop-full",
    "title": "Kan-chan stands on the desktop, head to shoes",
    "text": "With \"Sit on my desktop\" ticked you now see all of her, not just the top half; if she is already there, untick and tick the box once to give her the taller space."},

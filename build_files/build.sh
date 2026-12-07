@@ -233,14 +233,20 @@ if [ -n "$KANTAN_IMAGE" ]; then
     jq --arg ref "ostree-image-signed:docker://${KANTAN_IMAGE}"        --arg name "${KANTAN_IMAGE##*/}" --arg vendor "$(cut -d/ -f2 <<<"$KANTAN_IMAGE")"        '."image-ref" = $ref | ."image-name" = $name | ."image-vendor" = $vendor | ."image-tag" = "latest" | ."image-branch" = "latest"'        "$INFO" > /tmp/info.json
     install -m 0644 /tmp/info.json "$INFO"
     if [ -f /etc/pki/containers/kantanos.pub ]; then
-        jq --arg repo "$KANTAN_IMAGE" '.transports.docker[$repo] = [{
-              "type": "sigstoreSigned",
-              "keyPath": "/etc/pki/containers/kantanos.pub",
-              "signedIdentity": {"type": "matchRepository"}
-            }]' /etc/containers/policy.json > /tmp/policy.json
-        install -m 0644 /tmp/policy.json /etc/containers/policy.json
-        printf 'docker:\n  %s:\n    use-sigstore-attachments: true\n' "$KANTAN_IMAGE" \
-            > /etc/containers/registries.d/kantanos.yaml
+        # Both editions (normal and older-NVIDIA, see /usr/libexec/kantanos/graphics-edition)
+        # are trusted, so a PC can move between them; each is still checked against the key.
+        KANTAN_NORMAL="${KANTAN_IMAGE%-nvidia-legacy}"
+        echo 'docker:' > /etc/containers/registries.d/kantanos.yaml
+        for repo in "$KANTAN_NORMAL" "$KANTAN_NORMAL-nvidia-legacy"; do
+            jq --arg repo "$repo" '.transports.docker[$repo] = [{
+                  "type": "sigstoreSigned",
+                  "keyPath": "/etc/pki/containers/kantanos.pub",
+                  "signedIdentity": {"type": "matchRepository"}
+                }]' /etc/containers/policy.json > /tmp/policy.json
+            install -m 0644 /tmp/policy.json /etc/containers/policy.json
+            printf '  %s:\n    use-sigstore-attachments: true\n' "$repo" \
+                >> /etc/containers/registries.d/kantanos.yaml
+        done
     fi
 fi
 # The menu's update entry (Bazzite Updater, with its console of raw output) opens KantanOS
@@ -411,6 +417,7 @@ systemctl enable kantanos-drive-label.service
 # On a screen whose best picture is bigger than 1080p, the first picture is 1080p (the person can
 # pick 4K in Display settings). Stops a black login screen on older PCs with 4K TVs.
 systemctl enable kantanos-safe-picture.service
+systemctl enable kantanos-graphics-edition.service
 
 # Starter apps (browser, viewers, media player) are installed on first boot.
 systemctl enable kantanos-flatpak-setup.service

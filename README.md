@@ -8,7 +8,7 @@ This Linux desktop OS is built on [Universal Blue / Bazzite](https://bazzite.gg)
 
 | Path | What it is |
 |---|---|
-| `Containerfile` | The image definition. Base: `bazzite-nvidia-open:stable` |
+| `Containerfile` | The image definition. Base: `bazzite-nvidia-open:stable`; the older-NVIDIA edition (GTX 900/1000) is built on `bazzite-nvidia:stable` (see `usr/libexec/kantanos/graphics-edition`) |
 | `build_files/build.sh` | Runs inside the base image: packages, identity, desktop defaults, boot splash |
 | `system_files/` | Copied onto `/` in the image (theme, layout, wallpaper, icons, welcome app, services) |
 | `branding/` | Logo, icon and wallpaper sources (SVG) |

@@ -1,0 +1,243 @@
+#!/usr/bin/python3
+"""KantanOS graphics edition: the right NVIDIA driver for the PC's graphics card.
+
+KantanOS comes in two editions that are the same in every way except the NVIDIA driver:
+
+  ghcr.io/.../kantanos                  NVIDIA's open driver: GTX 16xx, RTX 20xx and newer
+                                        (and every PC with AMD or Intel graphics)
+  ghcr.io/.../kantanos-nvidia-legacy    NVIDIA's 580 driver: GTX 745/750, GTX 900 and 1000
+                                        series, Titan V (Maxwell, Pascal, Volta)
+
+NVIDIA's open driver does not work on the older cards, and on a PC whose only graphics card
+is one of them the screen stays black. The installer is the same for every PC, so at every
+start (in the background, no screen needed) this looks at the graphics cards and, when the
+other edition is the right one, moves the PC to it:
+
+  - an older NVIDIA card and no newer one, on the normal edition: switch, then restart
+    straight away (the screen is most likely black) unless someone is signed in on the
+    screen, in which case the change waits for the next restart;
+  - a newer NVIDIA card, on the older-NVIDIA edition (the drive was moved to another PC, or
+    the card was replaced): switch for the next restart, without restarting.
+  - anything else (no NVIDIA card, or one older than the GTX 900 series): nothing changes.
+
+Updates then keep coming from the edition's own address.
+
+  graphics-edition             check and switch if needed (root, kantanos-graphics-edition.service)
+  graphics-edition --status    show the cards and what it would do
+  graphics-edition --self-test
+"""
+import glob
+import json
+import os
+import subprocess
+import sys
+
+LEGACY_SUFFIX = "-nvidia-legacy"
+OS_RELEASE = "/usr/lib/os-release"
+PCI = "/sys/bus/pci/devices"
+NVIDIA = 0x10de
+# NVIDIA PCI device IDs: Maxwell starts at 0x1340 (GM108), Turing at 0x1e00 (TU102).
+# Below 0x1340 (Kepler and older) neither driver supports the card.
+LEGACY_FIRST, MODERN_FIRST = 0x1340, 0x1e00
+
+
+def log(text):
+    print(text, flush=True)
+
+
+def read_os_release(path=OS_RELEASE):
+    values = {}
+    try:
+        for line in open(path, encoding="utf-8"):
+            if "=" in line:
+                key, _, value = line.strip().partition("=")
+                values[key] = value.strip().strip('"')
+    except OSError:
+        pass
+    return values
+
+
+def nvidia_cards(pci=PCI):
+    """PCI device IDs of the NVIDIA graphics cards (display class 0x03)."""
+    cards = []
+    for dev in sorted(glob.glob(os.path.join(pci, "*"))):
+        try:
+            vendor = int(open(os.path.join(dev, "vendor")).read(), 16)
+            klass = int(open(os.path.join(dev, "class")).read(), 16)
+            device = int(open(os.path.join(dev, "device")).read(), 16)
+        except (OSError, ValueError):
+            continue
+        if vendor == NVIDIA and klass >> 16 == 0x03:
+            cards.append(device)
+    return cards
+
+
+def kind(device):
+    if device >= MODERN_FIRST:
+        return "modern"
+    if device >= LEGACY_FIRST:
+        return "legacy"
+    return "too-old"
+
+
+def addresses(image):
+    """(normal edition address, older-NVIDIA edition address) from this image's address."""
+    base = image[:-len(LEGACY_SUFFIX)] if image.endswith(LEGACY_SUFFIX) else image
+    return base, base + LEGACY_SUFFIX
+
+
+def decide(image, cards):
+    """Which address this PC should update from, or None to leave it as it is."""
+    if not image:
+        return None
+    normal, legacy = addresses(image)
+    kinds = {kind(c) for c in cards}
+    if "modern" in kinds:
+        want = normal
+    elif "legacy" in kinds:
+        want = legacy
+    else:
+        return None
+    return None if want == image else want
+
+
+def bootc_status():
+    try:
+        out = subprocess.run(["bootc", "status", "--json"], capture_output=True, text=True,
+                             timeout=120, check=True).stdout
+        return json.loads(out)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+
+
+def staged_image(status):
+    """Address of an update or switch already waiting for the next restart, or ''."""
+    try:
+        ref = status["status"]["staged"]["image"]["image"]["image"]
+    except (KeyError, TypeError):
+        return ""
+    return _strip_tag(ref) if ref else ""
+
+
+def _strip_tag(ref):
+    ref = ref.split("@")[0]
+    last = ref.rsplit("/", 1)[-1]
+    return ref.rsplit(":", 1)[0] if ":" in last else ref
+
+
+def someone_on_screen():
+    """True when a person is signed in to a graphical session (don't restart under them)."""
+    try:
+        out = subprocess.run(["loginctl", "list-sessions", "--json=short"], capture_output=True,
+                             text=True, timeout=30, check=True).stdout
+        sessions = json.loads(out)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+    for s in sessions:
+        sid = s.get("session")
+        try:
+            info = subprocess.run(["loginctl", "show-session", str(sid), "-p", "Type", "-p", "Class",
+                                   "-p", "Active"], capture_output=True, text=True, timeout=30).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if ("Type=wayland" in info or "Type=x11" in info) and "Class=user" in info:
+            return True
+    return False
+
+
+def run():
+    image = read_os_release().get("KANTAN_IMAGE", "")
+    cards = nvidia_cards()
+    want = decide(image, cards)
+    if not want:
+        log("graphics edition: nothing to change (%s; cards %s)"
+            % (image or "no update address", ", ".join("%04x" % c for c in cards) or "no NVIDIA"))
+        return 0
+    if staged_image(bootc_status()) == want:
+        log("graphics edition: the switch to %s is already waiting for the next restart" % want)
+    else:
+        log("graphics edition: this PC's NVIDIA card needs %s; switching" % want)
+        r = subprocess.run(["bootc", "switch", "--enforce-container-sigpolicy", want + ":latest"])
+        if r.returncode != 0:
+            log("graphics edition: the switch didn't work (no internet yet?); trying again later")
+            return 1
+    going_legacy = want.endswith(LEGACY_SUFFIX)
+    if going_legacy and not someone_on_screen():
+        log("graphics edition: restarting into the edition with the right driver")
+        subprocess.run(["systemctl", "reboot"])
+    else:
+        log("graphics edition: the right driver arrives with the next restart")
+    return 0
+
+
+def status():
+    rel = read_os_release()
+    image = rel.get("KANTAN_IMAGE", "")
+    cards = nvidia_cards()
+    log("edition address: %s" % (image or "(none in this build)"))
+    for c in cards:
+        log("NVIDIA card %04x: %s" % (c, {"modern": "open driver (GTX 16xx / RTX and newer)",
+                                         "legacy": "580 driver (GTX 900 / 1000 era)",
+                                         "too-old": "older than the GTX 900 series: neither driver"}[kind(c)]))
+    if not cards:
+        log("no NVIDIA graphics card")
+    want = decide(image, cards)
+    log("would switch to: %s" % want if want else "would change nothing")
+    return 0
+
+
+def self_test():
+    import tempfile
+    ok = True
+
+    def expect(name, got, wanted):
+        nonlocal ok
+        if got != wanted:
+            ok = False
+            log("FAIL %s: got %r, wanted %r" % (name, got, wanted))
+
+    N, L = "ghcr.io/x/kantanos", "ghcr.io/x/kantanos-nvidia-legacy"
+    expect("addresses from normal", addresses(N), (N, L))
+    expect("addresses from legacy", addresses(L), (N, L))
+    expect("GTX 980 kind", kind(0x13c0), "legacy")
+    expect("GTX 1080 kind", kind(0x1b80), "legacy")
+    expect("GTX 750 Ti kind", kind(0x1380), "legacy")
+    expect("Titan V kind", kind(0x1d81), "legacy")
+    expect("RTX 2080 kind", kind(0x1e82), "modern")
+    expect("GTX 1650 kind", kind(0x1f82), "modern")
+    expect("RTX 4080 kind", kind(0x2704), "modern")
+    expect("GTX 780 kind", kind(0x1004), "too-old")
+    expect("GTX 980 on normal", decide(N, [0x13c0]), L)
+    expect("GTX 980 on legacy", decide(L, [0x13c0]), None)
+    expect("RTX 4080 on normal", decide(N, [0x2704]), None)
+    expect("RTX 4080 on legacy", decide(L, [0x2704]), N)
+    expect("old + new card on normal", decide(N, [0x13c0, 0x2704]), None)
+    expect("no NVIDIA on normal", decide(N, []), None)
+    expect("no NVIDIA on legacy", decide(L, []), None)
+    expect("Kepler only", decide(N, [0x1004]), None)
+    expect("no address", decide("", [0x13c0]), None)
+    expect("tag stripped", _strip_tag(L + ":latest"), L)
+    expect("digest stripped", _strip_tag(L + "@sha256:abc"), L)
+    expect("registry port kept", _strip_tag("localhost:5000/kantanos"), "localhost:5000/kantanos")
+    expect("staged read", staged_image({"status": {"staged": {"image": {"image": {"image": L + ":latest"}}}}}), L)
+    expect("nothing staged", staged_image({"status": {"staged": None}}), "")
+    with tempfile.TemporaryDirectory() as root:
+        for name, vendor, klass, device in (("0000-01-00.0", "0x10de", "0x030000", "0x13c0"),
+                                            ("0000-01-00.1", "0x10de", "0x040300", "0x0fbb"),
+                                            ("0000-00-02.0", "0x8086", "0x030000", "0x1912")):
+            d = os.path.join(root, name)
+            os.makedirs(d)
+            for f, v in (("vendor", vendor), ("class", klass), ("device", device)):
+                open(os.path.join(d, f), "w").write(v + "\n")
+        expect("cards from sysfs", nvidia_cards(root), [0x13c0])
+    log("ok" if ok else "self-test failed")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    arg = sys.argv[1] if len(sys.argv) > 1 else ""
+    if arg == "--status":
+        sys.exit(status())
+    if arg == "--self-test":
+        sys.exit(self_test())
+    sys.exit(run())

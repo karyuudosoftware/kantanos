@@ -9,3 +9,4 @@ uupd.service
 fwupd-refresh.service
 systemd-coredump@*
 kantanos-windows-*
+kantanos-graphics-edition.service

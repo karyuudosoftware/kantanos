@@ -140,6 +140,7 @@ check "Windows drive notice says KantanOS"  "grep -q ^SENDER.*KantanOS /usr/libe
 check ".exe and .msi open with kantan-windows" "grep -q x-msi=kantanos-windows-program.desktop /etc/xdg/mimeapps.list && grep -q x-ms-dos-executable=kantanos-windows-program.desktop /etc/xdg/mimeapps.list"
 check "32-bit Windows programs allowed (SELinux)" "matchpathcon /usr/lib64/wine-wow64/wine/i386-windows/ntdll.dll | grep -q textrel_shlib_t"
 check "daily update timer enabled"    "systemctl is-enabled uupd.timer"
+check "graphics edition switch on + self-test" "systemctl is-enabled kantanos-graphics-edition.service && test -x /usr/libexec/kantanos/graphics-edition && python3 /usr/libexec/kantanos/graphics-edition --self-test | grep -q ok"
 check "update recipes parse"                "just --justfile /usr/share/ublue-os/justfile --list | grep -q kantan-undo-update"
 . /usr/lib/os-release
 if [ -n "$KANTAN_IMAGE" ]; then
@@ -148,6 +149,13 @@ check "image knows its update address"      "grep -q \"docker://$KANTAN_IMAGE\" 
 check "signing public key present"          "grep -q \"BEGIN PUBLIC KEY\" /etc/pki/containers/kantanos.pub"
 check "only signed updates are accepted"    "jq -e --arg r \"$KANTAN_IMAGE\" \".transports.docker[\\\$r][0].type == \\\"sigstoreSigned\\\"\" /etc/containers/policy.json"
 check "signatures are looked up"            "grep -q \"$KANTAN_IMAGE\" /etc/containers/registries.d/kantanos.yaml"
+N=${KANTAN_IMAGE%-nvidia-legacy}
+check "both editions trusted (normal + older NVIDIA)" "for r in $N $N-nvidia-legacy; do jq -e --arg r \$r \".transports.docker[\\\$r][0].type == \\\"sigstoreSigned\\\"\" /etc/containers/policy.json && grep -q \"  \$r:\" /etc/containers/registries.d/kantanos.yaml || exit 1; done"
+if [ "$KANTAN_IMAGE" != "$N" ]; then
+check "older-NVIDIA edition has the NVIDIA 580 driver" "modinfo -k $K -F license nvidia | grep -q -x NVIDIA && modinfo -k $K -F version nvidia | grep -q ^580"
+else
+check "normal edition has the NVIDIA open driver" "modinfo -k $K -F license nvidia | grep -q -x \"Dual MIT/GPL\""
+fi
 else
 echo "NOTE  no update address in this build (tools/registry.conf is empty)"
 fi
