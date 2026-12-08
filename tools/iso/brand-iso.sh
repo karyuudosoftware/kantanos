@@ -3,11 +3,13 @@
 #   - images/product.img: the installer's own way to rebrand itself (its start-up code applies
 #     it automatically). Its .buildstamp names the product "KantanOS" with KantanOS's version,
 #     instead of the Fedora release number ("KANTANOS 45 INSTALLATION").
+#   - a checksum inside the ISO (implantisomd5), so the boot menu's "Test this media" entry
+#     can check the stick instead of stopping with "Media check failed".
 #   - the boot menus ("Install KantanOS 45" -> "Install KantanOS"): BIOS (boot/grub2/grub.cfg),
 #     UEFI from the disc (EFI/BOOT/grub.cfg) and UEFI from a USB stick (the copy inside
 #     images/efiboot.img, which is also the disc's hidden EFI partition).
 # The boot setup is replayed from the original, so the result starts exactly like it.
-# Usage: brand-iso.sh <in.iso> <out.iso> <version>     (root, needs xorriso, mtools, cpio)
+# Usage: brand-iso.sh <in.iso> <out.iso> <version>     (root, needs xorriso, mtools, cpio, isomd5sum)
 set -euo pipefail
 IN=${1:?in.iso}
 OUT=${2:?out.iso}
@@ -62,4 +64,7 @@ read -r start size < <(xorriso -indev "$OUT" -report_system_area plain 2>/dev/nu
 dd if="$OUT" of="$W/part2.img" bs=512 skip="$start" count="$size" status=none
 ! mtype -i "$W/part2.img" ::/EFI/BOOT/grub.cfg | grep -q "KantanOS [0-9]"
 mtype -i "$W/part2.img" ::/EFI/BOOT/grub.cfg | grep -q "Install KantanOS'"
+# 5. the checksum for "Test this media" (last: any later change to the ISO would break it)
+implantisomd5 --force "$OUT" >/dev/null
+checkisomd5 "$OUT" >/dev/null
 echo "branded: $OUT"

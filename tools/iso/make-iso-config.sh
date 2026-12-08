@@ -8,6 +8,12 @@
 set -euo pipefail
 OUT=${1:?usage: make-iso-config.sh <output.toml>}
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+# The logo's text needs these fonts; without them rsvg-convert quietly draws boxes instead.
+for font in "Noto Sans CJK JP" "Inter"; do
+    fc-list ":family=$font" | grep -q . || {
+        echo "make-iso-config: font '$font' is missing (dnf5 install google-noto-sans-cjk-fonts rsms-inter-fonts)" >&2
+        exit 1; }
+done
 LOGO=$(mktemp --suffix=.png)
 # Logo in the default look's colours (tools/looks.py writes branding/default/).
 rsvg-convert -w 220 "$ROOT/branding/default/kantanos-logo-stacked-on-dark.svg" -o "$LOGO"
