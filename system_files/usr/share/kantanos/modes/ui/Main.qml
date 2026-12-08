@@ -47,17 +47,24 @@ Window {
         backend.findSite(q)
     }
     readonly property bool blocked: backend.busy !== "" || message !== "" || adding
+    property bool launching: false       // a tile's opening effect is playing
+    property int launched: -1            // that tile, hidden while its card flies
 
     function clampCurrent() { if (current >= tileCount) current = tileCount - 1; if (current < 0) current = 0 }
     function open(index) {
-        if (blocked) return
+        if (blocked || launching) return
         if (index === backend.modes.length) {
             adding = true; suggestion = null; making = false
             askField.text = ""; nameField.text = ""; addressField.text = ""
             sites = []; findNote = ""; finding = false
             backend.prepareAdd(); askField.forceActiveFocus()
         }
-        else backend.activate(index)
+        else {
+            var mode = backend.modes[index]
+            // the opening effect, unless the app must be downloaded first (that shows its own progress)
+            if (!mode.flatpak || mode.installed) launchCard.play(index)
+            backend.activate(index)
+        }
     }
     function iconFor(mode) { return mode.iconFile !== "" ? mode.iconFile : look.icons + "/" + mode.icon + ".svg" }
 
@@ -93,7 +100,7 @@ Window {
         anchors.fill: parent
         focus: !root.adding
         Keys.onPressed: (event) => {
-            if (root.blocked) return
+            if (root.blocked || root.launching) return
             if (event.key === Qt.Key_Right) { root.current = (root.current + 1) % root.tileCount; event.accepted = true }
             else if (event.key === Qt.Key_Left) { root.current = (root.current + root.tileCount - 1) % root.tileCount; event.accepted = true }
             else if (event.key === Qt.Key_Down) { if (root.current + root.columns < root.tileCount) root.current += root.columns; event.accepted = true }
@@ -155,6 +162,7 @@ Window {
     Column {
         anchors.centerIn: parent
         spacing: 46 * root.u
+        opacity: launchCard.pageOpacity
 
         Image {
             anchors.horizontalCenter: parent.horizontalCenter
@@ -178,6 +186,7 @@ Window {
             spacing: root.gap
 
             Repeater {
+                id: tiles
                 model: root.tileCount
                 delegate: Item {
                     id: tile
@@ -187,6 +196,7 @@ Window {
                     readonly property bool selected: root.current === index
                     width: root.tileWidth
                     height: 270 * root.u
+                    opacity: root.launched === index ? 0 : 1
 
                     Rectangle {
                         id: glass
@@ -237,7 +247,7 @@ Window {
                     MouseArea {
                         anchors.fill: parent
                         hoverEnabled: true
-                        enabled: !root.blocked
+                        enabled: !root.blocked && !root.launching
                         onEntered: root.current = tile.index
                         onClicked: root.open(tile.index)
                     }
@@ -262,6 +272,137 @@ Window {
             color: root.ink; opacity: 0.5
             font.pixelSize: 16 * root.u
         }
+    }
+
+    // A tile's opening effect: the tile presses in, turns over like a card and grows to fill
+    // the screen with the app's name on its back. It starts together with the app, so it fills
+    // the wait for the app's window; with animations off in System Settings it is a quick fade.
+    Flipable {
+        id: launchCard
+        z: 50
+        visible: false
+        property int index: -1
+        readonly property var mode: index >= 0 && index < backend.modes.length ? backend.modes[index] : null
+        readonly property real k: Math.min(1.5, backend.motion)        // 0 = no motion
+        property real angle: 0
+        property real press: 1
+        property real pageOpacity: 1
+        property real round: 30 * root.u
+        scale: press
+
+        function play(i) {
+            var t = tiles.itemAt(i)
+            if (!t) return
+            var p = t.mapToItem(root.contentItem, 0, 0)
+            index = i
+            x = p.x; y = p.y; width = t.width; height = t.height
+            angle = 0; press = 1.06; round = 30 * root.u; pageOpacity = 1; opacity = 1
+            root.launched = i
+            root.launching = true
+            visible = true
+            if (k > 0) motion.start(); else fade.start()
+        }
+        function reset() {
+            motion.stop(); fade.stop()
+            visible = false; pageOpacity = 1
+            root.launched = -1; root.launching = false
+        }
+
+        transform: Rotation {
+            origin.x: launchCard.width / 2; origin.y: launchCard.height / 2
+            axis { x: 0; y: 1; z: 0 }
+            angle: launchCard.angle
+        }
+
+        front: Rectangle {
+            anchors.fill: parent
+            radius: launchCard.round
+            color: look.TILE_SELECTED
+            border.width: 3 * root.u; border.color: look.ACCENT_HEX
+            Rectangle { anchors.fill: parent; radius: parent.radius; color: "black"
+                        opacity: Math.max(0, (1.06 - launchCard.press) * 1.2) }   // darker while pushed in
+            Column {
+                anchors.centerIn: parent
+                width: parent.width - 36 * root.u
+                spacing: 14 * root.u
+                Image {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    source: launchCard.mode ? root.iconFor(launchCard.mode) : ""
+                    width: 96 * root.u; height: 96 * root.u
+                    sourceSize.width: 192; sourceSize.height: 192
+                    fillMode: Image.PreserveAspectFit
+                }
+                Text {
+                    width: parent.width; horizontalAlignment: Text.AlignHCenter
+                    text: launchCard.mode ? launchCard.mode.name : ""
+                    color: root.ink; font.pixelSize: 25 * root.u; font.weight: Font.DemiBold
+                    elide: Text.ElideRight
+                }
+            }
+        }
+        back: Rectangle {
+            anchors.fill: parent
+            radius: launchCard.round
+            color: Qt.alpha(look.DIALOG, 1)        // solid: it ends up covering the whole screen
+            border.width: 3 * root.u; border.color: look.ACCENT_HEX
+            Rectangle { anchors.fill: parent; radius: parent.radius; color: look.TILE_SELECTED }
+            Rectangle { anchors.fill: parent; radius: parent.radius; color: look.ACCENT_HEX; opacity: 0.18 }
+            Column {
+                anchors.centerIn: parent
+                width: parent.width - 60 * root.u
+                spacing: 30 * root.u
+                // sized from the card, so the icon and name grow with it
+                Image {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    source: launchCard.mode ? root.iconFor(launchCard.mode) : ""
+                    width: launchCard.height * 0.22; height: width
+                    sourceSize.width: 512; sourceSize.height: 512
+                    fillMode: Image.PreserveAspectFit
+                }
+                Text {
+                    width: parent.width; horizontalAlignment: Text.AlignHCenter
+                    text: launchCard.mode ? launchCard.mode.name : ""
+                    color: root.ink
+                    font.pixelSize: Math.max(20 * root.u, launchCard.height * 0.09)
+                    font.weight: Font.DemiBold
+                    wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight
+                }
+            }
+        }
+
+        SequentialAnimation {
+            id: motion
+            // 1. pushed in, like a button
+            NumberAnimation { target: launchCard; property: "press"; to: 0.9; duration: 110 * launchCard.k; easing.type: Easing.OutQuad }
+            NumberAnimation { target: launchCard; property: "press"; to: 0.96; duration: 90 * launchCard.k; easing.type: Easing.OutQuad }
+            // 2 and 3. turns over while it grows to fill the screen; the rest of the page fades away
+            ParallelAnimation {
+                NumberAnimation { target: launchCard; property: "angle"; to: 180; duration: 620 * launchCard.k; easing.type: Easing.InOutCubic }
+                NumberAnimation { target: launchCard; property: "press"; to: 1; duration: 620 * launchCard.k; easing.type: Easing.OutCubic }
+                NumberAnimation { target: launchCard; properties: "x,y"; to: 0; duration: 700 * launchCard.k; easing.type: Easing.InOutCubic }
+                NumberAnimation { target: launchCard; property: "width"; to: root.width; duration: 700 * launchCard.k; easing.type: Easing.InOutCubic }
+                NumberAnimation { target: launchCard; property: "height"; to: root.height; duration: 700 * launchCard.k; easing.type: Easing.InOutCubic }
+                NumberAnimation { target: launchCard; property: "round"; to: 0; duration: 700 * launchCard.k; easing.type: Easing.InCubic }
+                NumberAnimation { target: launchCard; property: "pageOpacity"; to: 0; duration: 400 * launchCard.k }
+            }
+        }
+        // animations off: the card is simply there, full screen, showing the name
+        SequentialAnimation {
+            id: fade
+            ScriptAction { script: { launchCard.angle = 180; launchCard.press = 1; launchCard.round = 0
+                                     launchCard.x = 0; launchCard.y = 0
+                                     launchCard.width = root.width; launchCard.height = root.height
+                                     launchCard.opacity = 0 } }
+            ParallelAnimation {
+                NumberAnimation { target: launchCard; property: "opacity"; to: 1; duration: 150 }
+                NumberAnimation { target: launchCard; property: "pageOpacity"; to: 0; duration: 150 }
+            }
+        }
+    }
+    Connections {        // a download or an error after all: put the page back
+        target: backend
+        function onBusyChanged() { if (backend.busy !== "") launchCard.reset() }
+        function onFailed(text) { launchCard.reset() }
     }
 
     // Bottom left: "show at startup" switch

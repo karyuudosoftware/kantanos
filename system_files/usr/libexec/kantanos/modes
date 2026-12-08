@@ -283,6 +283,16 @@ def load_modes():
     return sorted(modes, key=lambda m: (m["order"], m["name"].lower()))
 
 
+def motion_factor():
+    """KDE's animation speed (System Settings > Animation speed): 1 normal, 0 = animations off."""
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        parser.read(os.path.expanduser("~/.config/kdeglobals"), encoding="utf-8")
+        return max(0.0, min(4.0, parser.getfloat("KDE", "AnimationDurationFactor", fallback=1.0)))
+    except (configparser.Error, ValueError):
+        return 1.0
+
+
 def read_show_at_login():
     parser = configparser.ConfigParser()
     try:
@@ -351,6 +361,13 @@ class Backend(QObject):
         # Recolours the desktop behind the chooser too (wallpaper, colours, icons).
         QProcess.startDetached("kantan-look", ["set", look_id])
 
+    @Property(float, constant=True)
+    def motion(self):
+        """Animation speed for the tile opening effect: 0 = just a quick fade."""
+        if os.environ.get("KANTAN_MOTION"):                 # test switch
+            return float(os.environ["KANTAN_MOTION"])
+        return motion_factor()
+
     @Property(bool, constant=True)
     def isRoot(self):
         return os.geteuid() == 0 or os.environ.get("KANTAN_TEST_ROOT") == "1"   # test switch
@@ -378,7 +395,8 @@ class Backend(QObject):
             # Leave the chooser up briefly so the app's window appears over it, not over a bare desktop.
             QTimer.singleShot(2500, self._app.quit)
         else:
-            self._app.quit()
+            # Nothing to start (the Desktop tile): give the tile's opening effect time to play
+            QTimer.singleShot(int(1000 * min(1.5, self.motion)) if self.motion else 200, self._app.quit)
 
     @Slot(int)
     def activate(self, index):

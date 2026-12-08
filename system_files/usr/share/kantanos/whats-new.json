@@ -1,4 +1,7 @@
 [
+  {"id": "2026-12-08-tile-opening",
+   "title": "Tiles open with a little flourish",
+   "text": "Picking a tile on the start screen now presses it in, turns it over and grows it to fill the screen with the app's name while the app opens; with animations turned off in System Settings it is just a quick fade."},
   {"id": "2026-12-07-older-nvidia",
    "title": "Older NVIDIA graphics cards work",
    "text": "PCs with a GTX 900 or GTX 1000 series card (or a GTX 750 or Titan V) now get the NVIDIA driver that supports them: KantanOS notices the card by itself and moves to the edition made for it, then restarts once."},
