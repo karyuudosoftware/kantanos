@@ -1,0 +1,120 @@
+#!/usr/bin/bash
+# KantanOS desktop check, at every sign-in: the top bar and the dock are always there.
+#
+#  1. A brand-new account gets the KantanOS look and layout. KDE's first-start wizard (Plasma
+#     Setup, which makes the account when the installer didn't) gives the new account KDE's own
+#     global theme, so its first desktop came up with KDE's standard bottom panel instead of the
+#     KantanOS top bar and dock (seen 2026-12-08).
+#  2. If the top bar (with the KantanOS menu) or the KantanOS Dock is missing, it is put back,
+#     whatever theme the person picked: without them there is no way to open anything.
+#
+#   desktop-check           the check (autostart, as the signed-in person)
+#   desktop-check --status  what it sees, changing nothing
+set -u
+MARK="$HOME/.config/kantanos/desktop-checked"
+log() { echo "desktop-check: $*"; }
+
+# Also works from SSH or a text console: borrow the desktop session's display
+if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    eval "$(systemctl --user show-environment 2>/dev/null | grep -E '^(WAYLAND_DISPLAY|DISPLAY)=' | sed 's/^/export /')"
+fi
+shell_script() {
+    busctl --user call org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell evaluateScript s "$1" 2>/dev/null \
+        | sed -e 's/^s "//' -e 's/"$//' -e 's/\\n/\n/g'
+}
+
+# "menu" when a panel has the KantanOS menu (kickoff), "dock" when one has the KantanOS Dock
+STATE_JS='
+var ps = panels(), menu = false, dock = false;
+for (var i = 0; i < ps.length; i++) {
+    var ws = ps[i].widgets();
+    for (var j = 0; j < ws.length; j++) {
+        if (ws[j].type === "org.kde.plasma.kickoff") menu = true;
+        if (ws[j].type === "org.kantanos.dock") dock = true;
+    }
+}
+print((menu ? "menu " : "") + (dock ? "dock" : ""));'
+
+# The KantanOS top bar, as in the KantanOS layout. A top panel without the menu (left empty, or
+# holding only an app-menu slot or spacers) is taken away first so there aren't two.
+TOPBAR_JS='
+var ps = panels();
+for (var i = 0; i < ps.length; i++) {
+    if (ps[i].location !== "top") continue;
+    var ws = ps[i].widgets(), useful = false;
+    for (var j = 0; j < ws.length; j++)
+        if (["org.kde.plasma.appmenu", "org.kde.plasma.panelspacer"].indexOf(ws[j].type) < 0) useful = true;
+    if (!useful) ps[i].remove();
+}
+var topBar = new Panel;
+topBar.location = "top";
+topBar.height = Math.round(gridUnit * 1.5);
+topBar.floating = false;
+topBar.opacity = "translucent";
+var menu = topBar.addWidget("org.kde.plasma.kickoff");
+menu.currentConfigGroup = ["General"];
+menu.writeConfig("icon", "kantanos");
+topBar.addWidget("org.kde.plasma.appmenu");
+topBar.addWidget("org.kde.plasma.panelspacer");
+var clock = topBar.addWidget("org.kde.plasma.digitalclock");
+clock.currentConfigGroup = ["Appearance"];
+clock.writeConfig("showDate", true);
+clock.writeConfig("dateDisplayFormat", "BesideTime");
+clock.writeConfig("dateFormat", "longDate");
+topBar.addWidget("org.kde.plasma.panelspacer");
+topBar.addWidget("org.kantanos.stats");
+topBar.addWidget("org.kantanos.weather");
+topBar.addWidget("org.kde.plasma.systemtray");
+print("top bar back");'
+
+wait_for_desktop() {
+    for _ in $(seq 1 90); do
+        [ -n "$(shell_script 'print("up")')" ] && return 0
+        sleep 1
+    done
+    return 1
+}
+
+new_account() {
+    # The home folder was made in the last day: this is the account's first start. (Not the
+    # desktop's settings file: it is rewritten, so born again, every time the desktop saves.)
+    local born
+    born=$(stat -c %W "$HOME" 2>/dev/null || echo 0)
+    [ "$born" -gt 0 ] && [ $(( $(date +%s) - born )) -lt 86400 ]
+}
+
+case "${1:-}" in
+    --status)
+        echo "theme: $(kreadconfig6 --file kdeglobals --group KDE --key LookAndFeelPackage)"
+        echo "first start handled: $([ -e "$MARK" ] && echo yes || echo no)"
+        echo "new account: $(new_account && echo yes || echo no)"
+        echo "bars: $(shell_script "$STATE_JS")"
+        exit 0 ;;
+    "") ;;
+    *) echo "usage: desktop-check [--status]"; exit 2 ;;
+esac
+
+wait_for_desktop || { log "the desktop didn't start; nothing checked"; exit 0; }
+sleep 5     # let the desktop finish its own first-start layout and updates
+
+if [ ! -e "$MARK" ]; then
+    mkdir -p "$(dirname "$MARK")"
+    theme=$(kreadconfig6 --file kdeglobals --group KDE --key LookAndFeelPackage)
+    if new_account && [ "$theme" != "org.kantanos.desktop" ]; then
+        log "new account on $theme: switching to the KantanOS look and layout"
+        plasma-apply-lookandfeel --apply org.kantanos.desktop --resetLayout
+        sleep 5
+    fi
+    touch "$MARK"
+fi
+
+state=$(shell_script "$STATE_JS")
+case "$state" in *menu*) ;; *)
+    log "top bar with the menu missing: putting it back"
+    shell_script "$TOPBAR_JS" ;;
+esac
+case "$state" in *dock*) ;; *)
+    log "KantanOS Dock missing: putting it back"
+    /usr/libexec/kantanos/dock-repair reset >/dev/null ;;
+esac
+exit 0

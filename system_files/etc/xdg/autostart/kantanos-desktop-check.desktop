@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=KantanOS desktop check
+Comment=Makes sure the top bar and the dock are there, and gives a new account the KantanOS look
+Exec=/usr/libexec/kantanos/desktop-check
+X-KDE-autostart-phase=2
+NoDisplay=true

@@ -142,6 +142,7 @@ check "32-bit Windows programs allowed (SELinux)" "matchpathcon /usr/lib64/wine-
 check "daily update timer enabled"    "systemctl is-enabled uupd.timer"
 check "graphics edition switch on + self-test" "systemctl is-enabled kantanos-graphics-edition.service && test -x /usr/libexec/kantanos/graphics-edition && python3 /usr/libexec/kantanos/graphics-edition --self-test | grep -q ok"
 check "graphics edition shown on the boot screen" "systemctl is-enabled kantanos-graphics-edition-start.service && grep -q plymouth-quit.service /usr/lib/systemd/system/kantanos-graphics-edition-start.service && grep -q at-start /usr/libexec/kantanos/graphics-edition"
+check "desktop check at sign-in (top bar, dock, new-account look)" "test -s /etc/xdg/autostart/kantanos-desktop-check.desktop && bash -n /usr/libexec/kantanos/desktop-check && grep -q desktop-check /usr/libexec/kantanos/helper"
 check "update recipes parse"                "just --justfile /usr/share/ublue-os/justfile --list | grep -q kantan-undo-update"
 . /usr/lib/os-release
 if [ -n "$KANTAN_IMAGE" ]; then

@@ -1,4 +1,7 @@
 [
+  {"id": "2026-12-08-bars-come-back",
+   "title": "The top bar and dock always come back",
+   "text": "If the top bar or the dock goes missing, KantanOS now puts it back by itself when you sign in, and the Helper's \"Restart the top bar and dock\" does the same straight away."},
   {"id": "2026-12-08-tile-opening",
    "title": "Tiles open with a little flourish",
    "text": "Picking a tile on the start screen now presses it in, turns it over and grows it to fill the screen with the app's name while the app opens; with animations turned off in System Settings it is just a quick fade."},

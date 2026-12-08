@@ -39,9 +39,15 @@ bootloader --append="rhgb quiet"
 # Language and time zone are deliberately not preset: the installer asks for them.
 keyboard --xlayouts='us'
 
-# Do NOT add "rootpw --lock" here: tested 2026-11-15, it greys out the Root Account page
-# but the installer then lets you begin with no account at all (it only requires the user
-# page while the root page could still be used), leaving a PC nobody can log into.
+# The Root Account page is locked (greyed out), so the only account page is "User Creation".
+# On 2026-12-08 the root password was filled in as "the admin account" and no user was made;
+# KDE's first-start wizard then had to ask for an account again after installing. With root
+# locked the person fills in the user page; if they skip it anyway, the PC is still usable:
+# KDE's first-start wizard asks for the account (/usr/libexec/kantanos/first-user-check) and
+# the KantanOS look is put on it at the first sign-in (/usr/libexec/kantanos/desktop-check).
+# (Tested 2026-11-15: with root locked the installer lets you begin with no account at all;
+# that was a PC nobody could log into before the first-start wizard was added.)
+rootpw --lock
 
 # KantanOS look for the installer (runs before the installer window opens)
 %pre --interpreter=/usr/bin/python3

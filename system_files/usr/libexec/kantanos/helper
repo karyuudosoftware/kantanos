@@ -77,9 +77,9 @@ FIXES = {
         "cmd": ["systemctl", "--user", "restart", "pipewire", "pipewire-pulse", "wireplumber"]},
     "restart-desktop": {
         "title": "Restart the top bar and dock",
-        "why": "Fixes a frozen or missing top bar, dock or desktop. Open windows stay open.",
+        "why": "Fixes a frozen or missing top bar, dock or desktop, and puts the top bar and dock back if they're gone. Open windows stay open.",
         "undo": "Nothing changes permanently.",
-        "cmd": ["systemctl", "--user", "restart", "plasma-plasmashell.service"]},
+        "cmd": ["bash", "-c", "systemctl --user restart plasma-plasmashell.service && /usr/libexec/kantanos/desktop-check"]},
     "reset-dock": {
         "title": "Put the dock back",
         "why": "Adds a fresh KantanOS Dock if it has gone missing, keeping its apps.",
@@ -253,6 +253,18 @@ def run(cmd, timeout=20):
         return ""
 
 
+def harmless(unit):
+    """A background service known to fail without harm (the same list the Helper watch uses)."""
+    import fnmatch
+    decoded = re.sub(r"\\x([0-9a-fA-F]{2})", lambda m: chr(int(m.group(1), 16)), unit)
+    try:
+        patterns = [l.strip() for l in open("/usr/share/kantanos/helper/watch-ignore", encoding="utf-8")
+                    if l.strip() and not l.startswith("#")]
+    except OSError:
+        return False
+    return any(fnmatch.fnmatch(unit, p) or fnmatch.fnmatch(decoded, p) for p in patterns)
+
+
 def unit_name(unit):
     """A readable name for a systemd unit: app-nvidia\\x2dsettings\\x2dload@autostart.service
     -> nvidia-settings-load (an app that starts at login)."""
@@ -284,11 +296,12 @@ def gather():
         if failed:
             names = []
             for l in failed.splitlines():
-                if l.split():
+                if l.split() and not harmless(l.split()[0]):
                     n = unit_name(l.split()[0])
                     if n not in names:
                         names.append(n)
-            findings.append(f"Background services that failed ({scope}): " + ", ".join(names))
+            if names:
+                    findings.append(f"Background services that failed ({scope}): " + ", ".join(names))
             report.append(f"Failed services ({scope}):\n{failed}")
     errors = run(["journalctl", "-b", "-p", "err", "--since=-2h", "--no-pager", "-o", "short", "-q"]).splitlines()
     seen, kept = set(), []
