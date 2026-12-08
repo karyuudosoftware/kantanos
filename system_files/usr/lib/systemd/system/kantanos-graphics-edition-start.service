@@ -1,0 +1,19 @@
+[Unit]
+Description=KantanOS: get the right driver for an older NVIDIA card, shown on the boot screen
+Documentation=file:///usr/libexec/kantanos/graphics-edition
+# Runs while the boot screen is still up, before the desktop and KDE's first-start screen.
+# It only does anything on a PC with an older NVIDIA card that is still on the normal edition
+# (right after installing); everywhere else it ends at once. Deliberately not ordered after
+# network-online.target, which would slow every start: it waits for the internet itself.
+After=NetworkManager.service systemd-udev-settle.service
+Wants=NetworkManager.service
+Before=plymouth-quit.service plymouth-quit-wait.service display-manager.service plasmalogin.service plasma-setup.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/kantanos/graphics-edition --at-start
+TimeoutStartSec=infinity
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -418,6 +418,8 @@ systemctl enable kantanos-drive-label.service
 # pick 4K in Display settings). Stops a black login screen on older PCs with 4K TVs.
 systemctl enable kantanos-safe-picture.service
 systemctl enable kantanos-graphics-edition.service
+# Right after installing on a PC with an older NVIDIA card: the switch, shown on the boot screen
+systemctl enable kantanos-graphics-edition-start.service
 
 # Starter apps (browser, viewers, media player) are installed on first boot.
 systemctl enable kantanos-flatpak-setup.service

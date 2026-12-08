@@ -2,7 +2,9 @@
 Description=KantanOS: the edition with the right driver for this PC's NVIDIA card
 Documentation=file:///usr/libexec/kantanos/graphics-edition
 Wants=network-online.target
-After=network-online.target
+After=network-online.target kantanos-graphics-edition-start.service
+# Keep trying for as long as it takes (see Restart= below).
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -12,7 +14,6 @@ TimeoutStartSec=infinity
 # No internet yet: try again in a few minutes, for as long as it takes.
 Restart=on-failure
 RestartSec=300
-StartLimitIntervalSec=0
 
 [Install]
 WantedBy=multi-user.target

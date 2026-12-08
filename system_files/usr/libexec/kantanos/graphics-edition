@@ -22,15 +22,25 @@ other edition is the right one, moves the PC to it:
 
 Updates then keep coming from the edition's own address.
 
+The first case is the one a person notices: right after installing on a PC with an older
+card, the screen would stay dark for as long as the download takes. So at start-up, while the
+boot screen is still showing and before the desktop or the first-start screen, "--at-start"
+does that switch itself and says on the boot screen what it is doing and how far it has got,
+then restarts. Without internet it waits a few minutes, then lets the PC start anyway with the
+basic built-in driver (nouveau), so the person can get online; the background check carries on.
+
   graphics-edition             check and switch if needed (root, kantanos-graphics-edition.service)
+  graphics-edition --at-start  the same, shown on the boot screen (kantanos-graphics-edition-start.service)
   graphics-edition --status    show the cards and what it would do
   graphics-edition --self-test
 """
 import glob
 import json
 import os
+import socket
 import subprocess
 import sys
+import time
 
 LEGACY_SUFFIX = "-nvidia-legacy"
 OS_RELEASE = "/usr/lib/os-release"
@@ -125,6 +135,14 @@ def _strip_tag(ref):
     return ref.rsplit(":", 1)[0] if ":" in last else ref
 
 
+def person_session(info):
+    """True for `loginctl show-session` output of a person's desktop session. The login screen
+    (class greeter) and KDE's first-start screen (account plasma-setup) are nobody's work."""
+    fields = dict(line.split("=", 1) for line in info.splitlines() if "=" in line)
+    return (fields.get("Type") in ("wayland", "x11") and fields.get("Class") == "user"
+            and fields.get("Name") != "plasma-setup")
+
+
 def someone_on_screen():
     """True when a person is signed in to a graphical session (don't restart under them)."""
     try:
@@ -137,10 +155,10 @@ def someone_on_screen():
         sid = s.get("session")
         try:
             info = subprocess.run(["loginctl", "show-session", str(sid), "-p", "Type", "-p", "Class",
-                                   "-p", "Active"], capture_output=True, text=True, timeout=30).stdout
+                                   "-p", "Name"], capture_output=True, text=True, timeout=30).stdout
         except (OSError, subprocess.SubprocessError):
             continue
-        if ("Type=wayland" in info or "Type=x11" in info) and "Class=user" in info:
+        if person_session(info):
             return True
     return False
 
@@ -167,6 +185,106 @@ def run():
         subprocess.run(["systemctl", "reboot"])
     else:
         log("graphics edition: the right driver arrives with the next restart")
+    return 0
+
+
+# --- at start-up, on the boot screen --------------------------------------------------------
+WAIT_FOR_INTERNET = 300          # seconds before starting without the new driver
+TRIES = 3
+
+
+_said = [""]
+
+
+def say(text):
+    """Show a message on the boot screen (and in the log), when it changed."""
+    if text == _said[0]:
+        return
+    _said[0] = text
+    log("graphics edition: " + text.replace("\n", " "))
+    subprocess.run(["plymouth", "display-message", "--text=" + text], capture_output=True)
+
+
+def online(host="ghcr.io"):
+    try:
+        socket.create_connection((host, 443), timeout=10).close()
+        return True
+    except OSError:
+        return False
+
+
+def received_bytes(net="/sys/class/net"):
+    total = 0
+    for dev in glob.glob(os.path.join(net, "*")):
+        if os.path.basename(dev) == "lo":
+            continue
+        try:
+            total += int(open(os.path.join(dev, "statistics", "rx_bytes")).read())
+        except (OSError, ValueError):
+            pass
+    return total
+
+
+def progress_text(got, seconds):
+    """What the boot screen says while the driver downloads."""
+    minutes = int(seconds // 60)
+    so_far = "%.1f GB so far" % (got / 1e9) if got >= 1e8 else "Starting"
+    took = "" if minutes < 1 else ", %d minute%s" % (minutes, "" if minutes == 1 else "s")
+    # Short lines: on a basic text screen a line longer than 80 letters is cut off.
+    return ("Getting the right graphics driver for this PC (10 to 60 minutes).\n"
+            "%s%s. Leave it on: it restarts by itself." % (so_far, took))
+
+
+def basic_picture():
+    """Start the basic built-in driver so there's a picture until the right one is in."""
+    subprocess.run(["modprobe", "nouveau"], capture_output=True)
+    subprocess.run(["udevadm", "settle", "--timeout=15"], capture_output=True)
+
+
+def at_start():
+    image = read_os_release().get("KANTAN_IMAGE", "")
+    want = decide(image, nvidia_cards())
+    # Only the dark-screen case: an older card on the normal edition. Everything else is left
+    # to the background check, which never holds up start-up.
+    if not want or not want.endswith(LEGACY_SUFFIX):
+        return 0
+    if staged_image(bootc_status()) == want:
+        say("The right graphics driver is ready. Restarting...")
+        time.sleep(3)
+        subprocess.run(["systemctl", "reboot"])
+        return 0
+    say("This PC's graphics card needs a different driver. Getting ready...")
+    start = time.time()
+    while not online():
+        if time.time() - start > WAIT_FOR_INTERNET:
+            say("No internet, so starting without the new graphics driver for now.\n"
+                "Once the PC is online, KantanOS gets it and restarts by itself.")
+            basic_picture()
+            time.sleep(8)
+            return 0
+        say("This PC's graphics card needs a driver from the internet.\n"
+            "Waiting for the internet: if there's no internet cable, plug one in.")
+        time.sleep(10)
+    log("graphics edition: this PC's NVIDIA card needs %s; switching" % want)
+    for attempt in range(TRIES):
+        began, base = time.time(), received_bytes()
+        say(progress_text(0, 0))
+        job = subprocess.Popen(["bootc", "switch", "--quiet", "--enforce-container-sigpolicy",
+                                want + ":latest"])
+        while job.poll() is None:
+            time.sleep(5)
+            say(progress_text(received_bytes() - base, time.time() - start))
+        if job.returncode == 0:
+            say("The right graphics driver is ready. Restarting...")
+            time.sleep(3)
+            subprocess.run(["systemctl", "reboot"])
+            return 0
+        log("graphics edition: the switch didn't work (try %d of %d)" % (attempt + 1, TRIES))
+        time.sleep(20)
+    say("The graphics driver couldn't be downloaded, so starting without it.\n"
+        "KantanOS tries again by itself once the PC is running.")
+    basic_picture()
+    time.sleep(8)
     return 0
 
 
@@ -230,6 +348,19 @@ def self_test():
             for f, v in (("vendor", vendor), ("class", klass), ("device", device)):
                 open(os.path.join(d, f), "w").write(v + "\n")
         expect("cards from sysfs", nvidia_cards(root), [0x13c0])
+    expect("person session", person_session("Type=wayland\nClass=user\nName=alex\n"), True)
+    expect("login screen", person_session("Type=wayland\nClass=greeter\nName=sddm\n"), False)
+    expect("first-start screen", person_session("Type=wayland\nClass=user\nName=plasma-setup\n"), False)
+    expect("text console", person_session("Type=tty\nClass=user\nName=alex\n"), False)
+    expect("progress at start", "Starting." in progress_text(0, 0), True)
+    expect("progress later", "1.5 GB so far, 12 minutes." in progress_text(1.5e9, 725), True)
+    expect("one minute", ", 1 minute." in progress_text(5e8, 61), True)
+    expect("short lines", max(len(line) for line in progress_text(12.3e9, 5999).split("\n")) <= 78, True)
+    with tempfile.TemporaryDirectory() as net:
+        for name, rx in (("lo", "999"), ("enp1s0", "100"), ("wlan0", "23")):
+            os.makedirs(os.path.join(net, name, "statistics"))
+            open(os.path.join(net, name, "statistics", "rx_bytes"), "w").write(rx + "\n")
+        expect("received bytes", received_bytes(net), 123)
     log("ok" if ok else "self-test failed")
     return 0 if ok else 1
 
@@ -240,4 +371,6 @@ if __name__ == "__main__":
         sys.exit(status())
     if arg == "--self-test":
         sys.exit(self_test())
+    if arg == "--at-start":
+        sys.exit(at_start())
     sys.exit(run())
