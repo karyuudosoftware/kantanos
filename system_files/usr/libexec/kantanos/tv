@@ -644,7 +644,14 @@ class Panel(QFrame):
         super().__init__(tv)
         self.tv = tv
         self.setStyleSheet(f"Panel {{ background: rgba(10,14,22,252); }} QLabel {{ color: white; }} "
-                           "QCheckBox { color: white; spacing: 12px; } QListWidget { background: rgba(255,255,255,12); "
+                           "QCheckBox { color: white; spacing: 12px; } "
+                           # Easy-to-see tick boxes on the dark page: a black tick on light blue
+                           "QCheckBox::indicator { width: 24px; height: 24px; border-radius: 6px; "
+                           "border: 2px solid #9fb3c8; background: rgba(255,255,255,18); } "
+                           "QCheckBox::indicator:checked { background: #8ec5ff; border-color: #8ec5ff; "
+                           "image: url(/usr/share/kantanos/tv/check-dark.svg); } "
+                           "QCheckBox::indicator:focus { border-color: white; } "
+                           "QListWidget { background: rgba(255,255,255,12); "
                            "color: white; border: none; border-radius: 10px; } QListWidget::item { padding: 12px; } "
                            "QListWidget::item:selected { background: #3a78c8; border-radius: 8px; } "
                            "QPushButton { padding: 10px 22px; }")
