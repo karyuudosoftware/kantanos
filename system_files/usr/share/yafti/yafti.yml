@@ -342,7 +342,7 @@ screens:
         script: "nohup setsid xdg-open \"$HOME/Downloads\" >&/dev/null"
       - id: "winvm"
         title: "Windows virtual machine"
-        description: "Real Windows 11 inside KantanOS, for programs that don't work otherwise; they open as normal windows. Needs the Windows 11 ISO from Microsoft and a Windows 11 Pro licence. Once set up, this opens Windows or lets you manage it."
+        description: "Real Windows 11 inside KantanOS, for programs that don't work otherwise; they open as normal windows. Needs the Windows 11 ISO from Microsoft and a Windows 11 Pro license. Once set up, this opens Windows or lets you manage it."
         default: false
         script: "nohup setsid kantan-windows vm setup >&/dev/null"
       - id: "winecfg"

@@ -194,17 +194,19 @@ machine). For programs Wine cannot run (some Office versions, apps with copy pro
    extras, turns on Remote Desktop for this PC only, and removes the setup password.
 3. Windows programs get their own app menu entries and open as normal windows (FreeRDP
    RemoteApp); your home folder is `\\tsclient\home` inside Windows. The VM starts on first
-   use, pauses after 10 idle minutes and shuts Windows down cleanly on logout.
+   use (with an "Opening…" window until the program shows), pauses after 10 idle minutes,
+   shuts down after 30 (giving its memory back) and shuts down cleanly on logout.
 4. Not for anti-cheat games: those detect virtual machines; they get "restart into Windows".
 
-*Tested without Windows: firmware, TPM, setup disc, commands, and edition choice with
-sample discs (`tools/vm/make-test-isos.sh`). The first full install is still to be tried
-on the real PC.*
+*Tested on a real PC 2026-12-08 (HP Z420, 8 GB): unattended Windows 11 Pro install in 27 min,
+Edge as a RemoteApp window, pause + idle shutdown, "Opening…" window.
+Earlier, without Windows: firmware, TPM, setup disc, commands, and edition choice with
+sample discs (`tools/vm/make-test-isos.sh`).*
 
 - [x] Windows programs through Wine: double-click any .exe or .msi to install or run it;
       installed programs land in the app menu and search. One shared Windows space
       (`~/.wine`), Windows 11 mode, Japanese fonts. Welcome → Windows tab.
-- [~] Windows programs Wine cannot run: the Windows VM above (built; first real install to do).
+- [x] Windows programs Wine cannot run: the Windows VM above (real install tested on the Z420).
 - [x] `C:\` in the Files sidebar ("C: (Windows)").
 - [x] Android apps through Waydroid: "Android apps" (`kantan-android`, also in Welcome) sets
       it up in one window, with or without the Play Store, choosing the graphics route

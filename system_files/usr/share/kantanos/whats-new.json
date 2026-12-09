@@ -1,4 +1,7 @@
 [
+  {"id": "2026-12-09-windows-programs-wait",
+   "title": "Windows programs: a \"please wait\" window, and memory back when idle",
+   "text": "Opening a Windows program that runs in the Windows virtual machine now shows a small \"Opening…\" window until the program appears, so a slow first start never looks frozen. Windows also shuts itself down after 30 minutes without any Windows programs open, giving its memory back to the rest of the PC."},
   {"id": "2026-12-08-bars-come-back",
    "title": "The top bar and dock always come back",
    "text": "If the top bar or the dock goes missing, KantanOS now puts it back by itself when you sign in, and the Helper's \"Restart the top bar and dock\" does the same straight away."},

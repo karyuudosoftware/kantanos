@@ -5,10 +5,10 @@ For Windows programs that Wine cannot run. Windows 11 runs in a QEMU virtual mac
 by the user (no admin rights, no libvirt): Secure Boot firmware, a software TPM 2.0 chip, a
 private network whose only way in is Remote Desktop on 127.0.0.1. Windows programs open
 through FreeRDP's RemoteApp mode as ordinary windows on the KantanOS desktop, with the home
-folder shared as \\\\tsclient\\home. The VM pauses after ten idle minutes and shuts Windows
+folder shared as \\\\tsclient\\home. The VM pauses after ten idle minutes, shuts Windows down after thirty (giving its memory back) and shuts it
 down cleanly when the user logs out.
 
-The user brings their own Windows 11 ISO from Microsoft and their own licence; KantanOS never
+The user brings their own Windows 11 ISO from Microsoft and their own license; KantanOS never
 downloads or ships Windows. Not for anti-cheat games (those need a real Windows install).
 
   windows-vm setup           guided setup, or a menu of actions once Windows is installed
@@ -50,6 +50,7 @@ MS_DOWNLOAD = "https://www.microsoft.com/software-download/windows11"
 GENERIC_PRO_KEY = "VK7JG-NPHTM-C97JM-9MPGT-3V66T"
 DISK_SIZE = "128G"           # grows as used; a fresh install takes about 25 GB
 IDLE_PAUSE = 600             # seconds without a Windows window before the VM is paused
+IDLE_SHUTDOWN = 1800         # ...and before Windows is shut down, giving its memory back
 TITLE = "Windows virtual machine"
 
 # Linux time zones → Windows time zone names (the common ones; others fall back to UTC and
@@ -271,24 +272,38 @@ def run_vm(mode):
             continue
         if rdp_connections(cfg["port"]):
             idle_since = None
-        elif vm_status() == "running":
-            idle_since = idle_since or time.time()
-            if time.time() - idle_since > IDLE_PAUSE:
-                try:
-                    qmp("stop")                       # paused: no CPU use, instant resume
-                except (OSError, RuntimeError, ValueError):
-                    pass
+            continue
+        idle_since = idle_since or time.time()
+        idle = time.time() - idle_since
+        if idle > IDLE_SHUTDOWN:
+            # A paused Windows still holds all its memory: after half an hour unused, shut it
+            # down so KantanOS gets the memory back. The next Windows program starts it again.
+            break
+        if idle > IDLE_PAUSE and vm_status() == "running":
+            try:
+                qmp("stop")                           # paused: no CPU use, instant resume
+            except (OSError, RuntimeError, ValueError):
+                pass
     if q.poll() is None:
-        shut_down_guest(q)
+        flag = os.path.join(DATA, "shutting-down")
+        open(flag, "w").close()
+        try:
+            shut_down_guest(q)
+        finally:
+            os.remove(flag)
     tpm.terminate()
     return q.returncode or 0
 
 
+def rdp_args(cfg):
+    """/cert:ignore is fine here: the only thing at 127.0.0.1:<port> is this user's own VM."""
+    return [f"/v:127.0.0.1:{cfg['port']}", f"/u:{cfg['user']}", f"/p:{cfg['password']}",
+            "/cert:ignore", "/log-level:ERROR"]
+
+
 def freerdp(cfg, extra, timeout=None):
-    """Runs xfreerdp with the settings on stdin, so the password is not on a command line.
-    /cert:ignore is fine here: the only thing at 127.0.0.1:<port> is this user's own VM."""
-    args = [f"/v:127.0.0.1:{cfg['port']}", f"/u:{cfg['user']}", f"/p:{cfg['password']}",
-            "/cert:ignore", "/log-level:ERROR"] + extra
+    """Runs xfreerdp with the settings on stdin, so the password is not on a command line."""
+    args = rdp_args(cfg) + extra
     p = subprocess.Popen(["xfreerdp", "/args-from:stdin"], stdin=subprocess.PIPE, text=True,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     p.stdin.write("\n".join(args) + "\n")
@@ -313,9 +328,18 @@ def wait_ready(cfg, seconds):
     return False
 
 
-def ensure_running(cfg):
+def ensure_running(cfg, quiet=False):
+    if unit_active() and os.path.exists(os.path.join(DATA, "shutting-down")):
+        # Windows is shutting down after being unused: let it finish, then start it again.
+        if not quiet:
+            notify("Starting Windows…", "Windows was resting; this takes about a minute.")
+        for _ in range(180):
+            if not unit_active():
+                break
+            time.sleep(1)
     if not unit_active():
-        notify("Starting Windows…", "This takes about a minute the first time.")
+        if not quiet:
+            notify("Starting Windows…", "This takes about a minute the first time.")
         subprocess.run(["systemctl", "--user", "start", UNIT])
     elif vm_status() == "paused":
         qmp("cont")
@@ -325,6 +349,81 @@ def ensure_running(cfg):
 
 
 SHARED_HOME = [f"/drive:home,{HOME}", "+clipboard", "/sound", "+auto-reconnect"]
+WAIT_LIMIT = 300             # seconds the "please wait" window stays up at most
+
+
+def windows_windows():
+    """How many Windows program windows are on screen (FreeRDP's, through XWayland)."""
+    r = subprocess.run(["xdotool", "search", "--onlyvisible", "--class", "kantanos-windows"],
+                       capture_output=True, text=True)
+    return len(r.stdout.split())
+
+
+def wait_window(name, cold):
+    """A small "please wait" window while a Windows program opens, so a slow start never looks
+    like a frozen PC. Closes by itself when the program's window appears (or after WAIT_LIMIT)."""
+    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtGui import QIcon
+    from PySide6.QtWidgets import QApplication, QDialog, QLabel, QProgressBar, QVBoxLayout
+    app = QApplication(sys.argv[:1])
+    app.setDesktopFileName("kantanos-windows-wait")
+    d = QDialog()
+    d.setWindowTitle(f"Opening {name}")
+    d.setWindowIcon(QIcon.fromTheme("kantanos"))
+    d.setWindowFlag(Qt.WindowStaysOnTopHint)
+    lay = QVBoxLayout(d)
+    lay.setContentsMargins(28, 24, 28, 24)
+    lay.setSpacing(14)
+    head = QLabel(f"Opening {name}…")
+    head.setStyleSheet("font-size: 17pt; font-weight: 600;")
+    text = QLabel("Windows is starting in the background. The first time after starting the PC this "
+                  "takes a minute or two. Please wait: nothing is frozen." if cold else
+                  "Windows programs take a few seconds longer to open than other apps. Please wait.")
+    text.setWordWrap(True)
+    text.setMinimumWidth(420)
+    bar = QProgressBar()
+    bar.setRange(0, 0)                 # moving bar: working, no fixed end
+    bar.setTextVisible(False)
+    for w in (head, text, bar):
+        lay.addWidget(w)
+    before, started = windows_windows(), time.time()
+
+    def check():
+        if windows_windows() > before or time.time() - started > WAIT_LIMIT:
+            app.quit()
+    t = QTimer()
+    t.timeout.connect(check)
+    t.start(700)
+    signal.signal(signal.SIGTERM, lambda *_: app.quit())
+    d.show()
+    app.exec()
+
+
+def show_wait(name):
+    cold = not unit_active() or vm_status() != "running" or os.path.exists(os.path.join(DATA, "shutting-down"))
+    try:
+        return subprocess.Popen([SELF, "_wait", name, "cold" if cold else "warm"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
+
+
+def run_with_wait(cfg, name, extra):
+    """Starts Windows if needed and opens one connection, with the "please wait" window up
+    until the program's window shows."""
+    wait = show_wait(name)
+    try:
+        ensure_running(cfg, quiet=wait is not None)
+        p = subprocess.Popen(["xfreerdp", "/args-from:stdin"], stdin=subprocess.PIPE, text=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        p.stdin.write("\n".join(rdp_args(cfg) + extra) + "\n")
+        p.stdin.close()
+        while wait and wait.poll() is None and p.poll() is None:
+            time.sleep(0.5)
+    finally:
+        if wait and wait.poll() is None:
+            wait.terminate()
+    return p.wait()
 
 
 def open_app(app_id):
@@ -335,15 +434,13 @@ def open_app(app_id):
         sys.exit(1)
     name, path = apps[app_id]
     name = name.replace(",", " ")          # FreeRDP's /app option separates fields with commas
-    ensure_running(cfg)
-    freerdp(cfg, SHARED_HOME + [f"/app:program:{path},name:{name}", "/wm-class:kantanos-windows"])
+    run_with_wait(cfg, name, SHARED_HOME + [f"/app:program:{path},name:{name}", "/wm-class:kantanos-windows"])
 
 
 def open_desktop():
     cfg = need_installed()
-    ensure_running(cfg)
-    freerdp(cfg, SHARED_HOME + ["/dynamic-resolution", "/size:1600x900", "/title:Windows",
-                                "/wm-class:kantanos-windows"])
+    run_with_wait(cfg, "Windows", SHARED_HOME + ["/dynamic-resolution", "/size:1600x900", "/title:Windows",
+                                                 "/wm-class:kantanos-windows"])
     scan(quiet=True)          # programs installed in the desktop show up in the app menu
 
 
@@ -666,9 +763,10 @@ def setup():
 
     # Can this PC run it?
     if not os.access("/dev/kvm", os.R_OK | os.W_OK):
-        error("Virtualisation is turned off in this PC's firmware (BIOS/UEFI).\n\n"
+        error("Virtualization is turned off in this PC's firmware (BIOS/UEFI).\n\n"
               "Restart, open the firmware settings and turn on “SVM Mode” (AMD) or "
-              "“Intel Virtualization Technology”, then try again.")
+              "“Intel Virtualization Technology” (on HP PCs: press F10 while the PC starts, then "
+              "Security → System Security → Virtualization Technology (VTx)), then try again.")
         return
     mem_kb = int(re.search(r"MemTotal:\s+(\d+)", open("/proc/meminfo").read()).group(1))
     if mem_kb < 7_500_000:
@@ -683,7 +781,7 @@ def setup():
         "This puts Windows inside KantanOS, for Windows programs that don't work otherwise. "
         "They then open as normal windows and appear in the app menu.\n\n"
         "• You need a Windows disc image (ISO): the Windows 11 one from Microsoft's website, "
-        "or a Windows 10/11 LTSC disc if you have that licence.\n"
+        "or a Windows 10/11 LTSC disc if you have that license.\n"
         "• From the regular disc, Windows 11 Pro is installed. Enter your product key during "
         "setup or later in Windows (Settings → System → Activation). Until then Windows works "
         "but shows an “Activate Windows” reminder.\n"
@@ -890,6 +988,8 @@ def main():
         print(f"user: {cfg['user']}\npassword: {cfg['password']}")
     elif cmd == "remove":
         remove()
+    elif cmd == "_wait" and len(sys.argv) > 3:
+        wait_window(sys.argv[2], sys.argv[3] == "cold")
     elif cmd == "_run":
         sys.exit(run_vm("run"))
     elif cmd == "_install":
