@@ -1,0 +1,94 @@
+#!/usr/bin/python3
+"""KantanOS Welcome: five pages that show a newcomer around, with Kan-chan explaining each one
+in a different outfit. The apps on it install with one click (sizes and installs shown first).
+
+  welcome              open it
+  welcome --login      at sign-in: open it once per account, the first time
+  welcome --self-test
+
+The older Welcome (the Bazzite Portal engine with KantanOS's list of tools and settings) is now
+"KantanOS Tools" in the app menu; at sign-in only this one opens.
+"""
+import os
+import subprocess
+import sys
+
+STORE = os.environ.get("KANTAN_STORE_DIR", "/usr/share/kantanos/store")
+sys.path.insert(0, STORE)
+LOOKS = os.environ.get("KANTAN_KANCHAN_LOOKS", "/usr/share/kantanos/helper/characters/kan-chan/looks")
+STATE = os.path.join(os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")), "kantanos")
+SEEN = os.path.join(STATE, "welcome-seen-2")
+OLD_AUTOSTART = os.path.expanduser("~/.config/autostart/bazzite-portal.desktop")
+# page -> outfit (folder in looks/)
+OUTFITS = {"welcome": "everyday", "media": "hoodie", "work": "blazer-cream", "windows": "techwear-2", "helper": "doctor"}
+
+
+def login_once():
+    """At sign-in: the old Welcome no longer opens; this one opens the first time only."""
+    try:
+        os.remove(OLD_AUTOSTART)
+    except OSError:
+        pass
+    subprocess.run(["pkill", "-f", "yafti_gtk.py /usr/share/yafti/yafti.yml"], capture_output=True)
+    if os.path.exists(SEEN):
+        return False
+    os.makedirs(STATE, exist_ok=True)
+    open(SEEN, "w").close()
+    return True
+
+
+def self_test():
+    import storelib
+    assert storelib.self_test() == "ok"
+    for look in OUTFITS.values():
+        assert os.path.isfile(os.path.join(LOOKS, look, "full", "idle.png")), look
+    assert os.path.isfile(os.path.join(STORE, "qml", "Welcome.qml"))
+    print("ok")
+    return 0
+
+
+def main():
+    if "--self-test" in sys.argv:
+        return self_test()
+    if "--login" in sys.argv and not login_once():
+        return 0
+
+    from PySide6.QtCore import QUrl
+    from PySide6.QtGui import QGuiApplication, QIcon
+    from PySide6.QtQml import QQmlApplicationEngine
+    import storelib
+    import storeui
+
+    app = QGuiApplication(sys.argv)
+    app.setApplicationName("Welcome")
+    app.setDesktopFileName("kantanos-welcome")
+    app.setWindowIcon(QIcon.fromTheme("kantanos"))
+    pics = {}
+    for page, look in OUTFITS.items():
+        src = os.path.join(LOOKS, look, "full", "idle.png")
+        if os.path.isfile(src):
+            out = os.path.join(storelib.CACHE, "..", "welcome", f"{look}.png")
+            pics[page] = "file://" + os.path.abspath(storeui.crop_top(src, 0.70, os.path.abspath(out)))
+    store = storeui.Store()
+    engine = QQmlApplicationEngine()
+    storeui.setup_engine(engine)
+    ctx = engine.rootContext()
+    ctx.setContextProperty("store", store)
+    ctx.setContextProperty("welcomeApps", storelib.CATALOG["welcome"])
+    ctx.setContextProperty("kanchanPics", pics)
+    ctx.setContextProperty("downloadsDir", os.path.expanduser("~/Downloads"))
+    engine.load(QUrl.fromLocalFile(os.path.join(STORE, "qml", "Welcome.qml")))
+    if not engine.rootObjects():
+        return 1
+    shot = os.environ.get("KANTAN_WINDOW_SHOT", "")      # tests: "path:page:seconds"
+    if shot:
+        from PySide6.QtCore import QTimer
+        path, page, secs = shot.rsplit(":", 2)
+        win = engine.rootObjects()[0]
+        win.setProperty("page", int(page))
+        QTimer.singleShot(int(float(secs) * 1000), lambda: (win.grabWindow().save(path), app.quit()))
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

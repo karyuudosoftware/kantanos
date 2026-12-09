@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Generates the KantanOS Welcome app definition (shown by the yafti GTK front end that the
-Bazzite base already ships). Output replaces /usr/share/yafti/yafti.yml in the image.
+"""Generates KantanOS Tools (the long list of settings and helpers, shown by the yafti GTK front
+end that the Bazzite base already ships; it used to be the Welcome app). Output replaces
+/usr/share/yafti/yafti.yml in the image. The Welcome tour is /usr/libexec/kantanos/welcome.
 
 Run from anywhere:  python tools/make-welcome.py
 """
@@ -40,7 +41,7 @@ GAMES = [
     ("com.heroicgameslauncher.hgl", "Heroic Games Launcher", "Epic Games Store, GOG and Amazon Prime Gaming. Games you install appear in Game Mode by themselves, with their box art."),
 ]
 TOOLS = [
-    ("com.github.shundhammer.qdirstat", "QDirStat", "See which folders use the most space, as a sorted list (like TreeSize on Windows)."),
+    ("io.github.shundhammer.qdirstat", "QDirStat", "See which folders use the most space, as a sorted list (like TreeSize on Windows)."),
     ("com.jeffser.Alpaca", "Alpaca (AI chat on this PC)", "Chat with an AI that runs on this PC: recipes, letters, checking documents, questions. Private and free. To share the Helper's AI, add the instance http://127.0.0.1:11434 in Alpaca's settings."),
     ("org.gnome.DejaDup", "Déjà Dup Backups", "Automatic backups of your files to Google Drive, OneDrive, the NAS or a USB drive, and getting them back. The simplest choice."),
     ("org.gnome.World.PikaBackup", "Pika Backup", "Backups as often as every hour to the NAS or a USB drive, with older versions of every file to go back to."),
@@ -110,12 +111,12 @@ def screen(title, desc, body, hidden=False):
     return head + "    actions:\n" + body
 
 
-doc = "title: KantanOS Welcome\nscreens:\n"
+doc = "title: KantanOS Tools\nscreens:\n"
 doc += screen("Welcome!", "Get started with KantanOS", "".join([
-    action("store", "Open the app store", "Browse and install thousands of apps.",
-           "nohup setsid gtk4-launch io.github.kolunmi.Bazaar >&/dev/null"),
-    action("other-apps", "Install an app that isn't in the app store", "Type its name (for example NordVPN) and KantanOS finds it and installs it the right way. Downloaded .rpm files and AppImages install with a double-click.",
-           "nohup setsid /usr/libexec/kantanos/app-install --find >&/dev/null"),
+    action("store", "Open the App Store", "Find and install apps, with star ratings and sizes shown first. It also finds apps like NordVPN that come from their makers. Downloaded .rpm files and AppImages install with a double-click.",
+           "nohup setsid /usr/libexec/kantanos/app-store >&/dev/null"),
+    action("tour", "Show the Welcome tour again", "Kan-chan's short tour of KantanOS.",
+           "nohup setsid /usr/libexec/kantanos/welcome >&/dev/null"),
     action("japanese", "Type in Japanese", "Japanese input is already installed. Press Ctrl+Space in any text box to switch between English and Japanese.",
            "nohup setsid fcitx5-configtool >&/dev/null"),
     action("phone", "Connect your Android phone", "See phone notifications on the PC, share files and the clipboard, use the phone as a remote. Install KDE Connect on the phone from the Play Store, then pair it here.",

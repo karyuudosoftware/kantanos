@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Welcome
+GenericName=Get to know KantanOS
+Comment=A short tour with Kan-chan: apps to watch, listen, work and create, Windows programs, and help
+Exec=/usr/libexec/kantanos/welcome
+Icon=kantanos
+Categories=System;
+Keywords=welcome;tour;start;help;kantanos;
+StartupNotify=true

@@ -425,7 +425,7 @@ def http_json(url, body=None, headers=None, timeout=180):
         return json.loads(r.read().decode())
 
 
-EXPLAIN_CMD_PROMPT = """Someone found these commands on the internet and wants to know what they mean on their PC, which runs KantanOS: Fedora Atomic (Bazzite) with KDE Plasma. Its system part is read-only: apps come from the app store (Flatpak) or "Install other apps" (layered with rpm-ostree); dnf install, apt, snap and editing files under /usr don't work as on other Linux.
+EXPLAIN_CMD_PROMPT = """Someone found these commands on the internet and wants to know what they mean on their PC, which runs KantanOS: Fedora Atomic (Bazzite) with KDE Plasma. Its system part is read-only: apps come from the KantanOS App Store (Flatpak apps, plus apps layered with rpm-ostree from their makers or Fedora); dnf install, apt, snap and editing files under /usr don't work as on other Linux.
 - Say in plain words, for someone who doesn't know computers well, what the commands do (one to three sentences).
 - Then the KantanOS way to get the same result, preferring a window or setting over a command.
 - Only if a command is really needed, give the one that works on KantanOS in "command"; otherwise leave it empty. Never give commands that delete files, change disks or turn off security.
@@ -1704,10 +1704,10 @@ class Helper(QWidget):
         self.scroll_down()
 
     def command_card(self, r):
-        go = {"install": ("Find it in “Install other apps”", lambda n=(r["names"] or [""])[0]: subprocess.Popen(
-                  ["/usr/libexec/kantanos/app-install", "--find", n], start_new_session=True)),
-              "store": ("Open the app store", lambda: subprocess.Popen(
-                  ["gtk-launch", "io.github.kolunmi.Bazaar"], start_new_session=True)),
+        go = {"install": ("Find it in the App Store", lambda n=(r["names"] or [""])[0]: subprocess.Popen(
+                  ["/usr/libexec/kantanos/app-store", "--search", n], start_new_session=True)),
+              "store": ("Open the App Store", lambda: subprocess.Popen(
+                  ["/usr/libexec/kantanos/app-store"], start_new_session=True)),
               "update": ("Open Updates", lambda: subprocess.Popen(
                   ["/usr/libexec/kantanos/update-window"], start_new_session=True))}.get(r["action"])
         self.card(r["command"][:200], f"{r['said']}\n\n{r['kantanos']}", *(go or (None, None)))

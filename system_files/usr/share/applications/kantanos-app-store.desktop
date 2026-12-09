@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=App Store
+GenericName=Find and install apps
+Comment=Thousands of apps, with star ratings and sizes shown before you install
+Exec=/usr/libexec/kantanos/app-store
+Icon=system-software-install
+Categories=System;PackageManager;
+Keywords=store;apps;install;software;flathub;bazaar;discover;download;vpn;nordvpn;
+StartupNotify=true

@@ -1,0 +1,109 @@
+{
+  "_about": "KantanOS App Store and Welcome: hand-picked apps in plain words. 'about' replaces the app's own summary. Apps not listed here still show up in search, from Flathub. GitHub entries are added only after a person has checked them: a Linux download (AppImage) in the latest release, updated in the last year, made for everyday use.",
+
+  "apps": {
+    "org.videolan.VLC": {"name": "VLC", "about": "Plays almost any video or audio file."},
+    "com.spotify.Client": {"name": "Spotify", "about": "Stream music and podcasts (free with ads, or with your subscription)."},
+    "org.strawberrymusicplayer.strawberry": {"name": "Strawberry", "about": "Plays and organizes your own music collection, like iTunes used to."},
+    "org.kde.haruna": {"name": "Haruna", "about": "A simple, modern video player."},
+    "org.kde.elisa": {"name": "Elisa", "about": "A simple music player for your own music."},
+    "org.libreoffice.LibreOffice": {"name": "LibreOffice", "about": "Documents, spreadsheets and slides. Opens and saves Office files."},
+    "org.mozilla.thunderbird": {"name": "Thunderbird", "about": "Email and calendar."},
+    "com.github.dail8859.NotepadNext": {"name": "NotepadNext", "about": "A Notepad++ style text editor."},
+    "org.gimp.GIMP": {"name": "GIMP", "about": "Photo editing and retouching."},
+    "org.kde.krita": {"name": "Krita", "about": "Digital painting and drawing."},
+    "org.inkscape.Inkscape": {"name": "Inkscape", "about": "Drawing logos, posters and other artwork that stays sharp at any size."},
+    "org.kde.kdenlive": {"name": "Kdenlive", "about": "Video editing for home movies and more."},
+    "org.darktable.Darktable": {"name": "darktable", "about": "A photo library, and developing photos from a camera's RAW files."},
+    "org.audacityteam.Audacity": {"name": "Audacity", "about": "Record and edit sound: voices, music, podcasts."},
+    "org.blender.Blender": {"name": "Blender", "about": "3D modeling and animation."},
+    "com.obsproject.Studio": {"name": "OBS Studio", "about": "Record your screen or stream it live."},
+    "org.signal.Signal": {"name": "Signal", "about": "Private messaging and calls."},
+    "org.telegram.desktop": {"name": "Telegram", "about": "Messaging and group chats."},
+    "com.github.IsmaelMartinez.teams_for_linux": {"name": "Microsoft Teams", "about": "Teams for work or school, in its own window (the community Teams for Linux app)."},
+    "com.discordapp.Discord": {"name": "Discord", "about": "Voice, video and text chat for friends and gaming groups."},
+    "com.rtosta.zapzap": {"name": "WhatsApp (ZapZap)", "about": "WhatsApp in its own window, with notifications. Link it to your phone once by scanning a code."},
+    "us.zoom.Zoom": {"name": "Zoom", "about": "Video meetings and calls."},
+    "com.google.Chrome": {"name": "Google Chrome", "about": "Google's web browser."},
+    "com.heroicgameslauncher.hgl": {"name": "Heroic Games Launcher", "about": "Epic Games Store, GOG and Amazon Prime Gaming. Games you install appear in Game Mode with their box art."},
+    "net.supertuxkart.SuperTuxKart": {"name": "SuperTuxKart", "about": "A kart racing game for the whole family."},
+    "org.kde.gcompris": {"name": "GCompris", "about": "Over 100 learning games for children aged 2 to 10."},
+    "org.tuxpaint.Tuxpaint": {"name": "Tux Paint", "about": "A drawing program made for young children."},
+    "com.calibre_ebook.calibre": {"name": "calibre", "about": "Keep your e-books in order and send them to your e-reader."},
+    "com.bitwarden.desktop": {"name": "Bitwarden", "about": "Remembers your passwords safely, on all your devices."},
+    "io.github.shundhammer.qdirstat": {"name": "QDirStat", "about": "See which folders use the most space, as a sorted list."},
+    "org.gnome.DejaDup": {"name": "Déjà Dup Backups", "about": "Back up your files to Google Drive, OneDrive, the NAS or a USB drive."},
+    "org.freedesktop.Piper": {"name": "Piper (gaming mouse)", "about": "Set up a gaming mouse: buttons, pointer speed and lights."},
+    "io.github.pwr_solaar.solaar": {"name": "Solaar (Logitech wireless)", "about": "Battery level and pairing for Logitech wireless mice and keyboards."},
+    "org.openrgb.OpenRGB": {"name": "OpenRGB (colored lights)", "about": "Change or switch off the colored lights on your keyboard, mouse and PC."}
+  },
+
+  "welcome": {
+    "media": ["org.videolan.VLC", "com.spotify.Client", "org.strawberrymusicplayer.strawberry"],
+    "work": ["org.libreoffice.LibreOffice", "org.mozilla.thunderbird", "org.gimp.GIMP", "org.kde.krita", "org.kde.kdenlive"]
+  },
+
+  "shelves": [
+    {"title": "Popular with families",
+     "apps": ["org.videolan.VLC", "org.libreoffice.LibreOffice", "com.spotify.Client", "us.zoom.Zoom", "com.rtosta.zapzap",
+              "org.kde.gcompris", "net.supertuxkart.SuperTuxKart", "org.tuxpaint.Tuxpaint", "org.gimp.GIMP", "com.calibre_ebook.calibre",
+              "com.bitwarden.desktop", "org.mozilla.thunderbird"]},
+    {"title": "Talk to family and friends",
+     "apps": ["com.rtosta.zapzap", "org.signal.Signal", "org.telegram.desktop", "com.discordapp.Discord", "us.zoom.Zoom",
+              "com.github.IsmaelMartinez.teams_for_linux"]},
+    {"title": "Make things",
+     "apps": ["org.gimp.GIMP", "org.kde.krita", "org.inkscape.Inkscape", "org.kde.kdenlive", "org.audacityteam.Audacity",
+              "com.obsproject.Studio", "org.darktable.Darktable", "org.blender.Blender"]},
+    {"title": "From outside the store",
+     "apps": ["github:pear-devs/pear-desktop", "maker:nordvpn", "maker:mullvad", "web:artcraft"]},
+    {"title": "For your mouse, keyboard and lights",
+     "apps": ["org.freedesktop.Piper", "io.github.pwr_solaar.solaar", "org.openrgb.OpenRGB"]}
+  ],
+
+  "categories": [
+    {"id": "AudioVideo", "title": "Watch & Listen", "icon": "applications-multimedia"},
+    {"id": "Game", "title": "Games", "icon": "applications-games"},
+    {"id": "Graphics", "title": "Photos & Drawing", "icon": "applications-graphics"},
+    {"id": "Office", "title": "Work & Documents", "icon": "applications-office"},
+    {"id": "Education", "title": "Learning", "icon": "applications-education"},
+    {"id": "Network", "title": "Internet & Chat", "icon": "applications-internet"},
+    {"id": "Utility", "title": "Handy tools", "icon": "applications-utilities"}
+  ],
+
+  "github": {
+    "pear-devs/pear-desktop": {"name": "YouTube Music", "about": "YouTube Music in its own window, with media keys. Made by volunteers, not by YouTube.",
+                               "asset": "^YouTube-Music-[0-9.]+\\.AppImage$", "words": ["youtube music", "youtube", "music"]}
+  },
+
+  "web": {
+    "artcraft": {"name": "ArtCraft", "about": "17 free creative and office apps from one team: photos, drawing, video, PDFs, documents and more. Still being built: some apps are early versions.",
+                 "url": "https://getartcraft.com/", "words": ["artcraft", "photocraft", "wordcraft", "office", "photoshop"]}
+  },
+
+  "windows_only": {
+    "photoshop": {"name": "Photoshop", "try": ["org.gimp.GIMP", "org.kde.krita", "web:artcraft"]},
+    "lightroom": {"name": "Lightroom", "try": ["org.darktable.Darktable"]},
+    "illustrator": {"name": "Illustrator", "try": ["org.inkscape.Inkscape"]},
+    "premiere": {"name": "Premiere", "try": ["org.kde.kdenlive"]},
+    "microsoft office": {"name": "Microsoft Office", "try": ["org.libreoffice.LibreOffice", "web:artcraft"]},
+    "word": {"name": "Microsoft Word", "try": ["org.libreoffice.LibreOffice"]},
+    "excel": {"name": "Microsoft Excel", "try": ["org.libreoffice.LibreOffice"]},
+    "powerpoint": {"name": "PowerPoint", "try": ["org.libreoffice.LibreOffice"]},
+    "outlook": {"name": "Outlook", "try": ["org.mozilla.thunderbird"]},
+    "itunes": {"name": "iTunes", "try": ["org.strawberrymusicplayer.strawberry", "com.spotify.Client"]},
+    "potplayer": {"name": "PotPlayer", "try": ["builtin:movie-player", "org.videolan.VLC"]},
+    "notepad++": {"name": "Notepad++", "try": ["com.github.dail8859.NotepadNext"]},
+    "whatsapp": {"name": "WhatsApp", "try": ["com.rtosta.zapzap"]},
+    "teams": {"name": "Microsoft Teams", "try": ["com.github.IsmaelMartinez.teams_for_linux"]},
+    "g hub": {"name": "Logitech G Hub", "try": ["org.freedesktop.Piper", "io.github.pwr_solaar.solaar"]},
+    "icue": {"name": "Corsair iCUE", "try": ["org.openrgb.OpenRGB"]},
+    "synapse": {"name": "Razer Synapse", "try": ["org.openrgb.OpenRGB", "org.freedesktop.Piper"]}
+  },
+
+  "builtin": {
+    "movie-player": {"name": "Movie Player (Dolby Atmos)", "about": "Plays your movies and sends Dolby Atmos, Dolby and DTS sound untouched to your sound system.",
+                     "desktop": "kantanos-movie-player", "icon": "mpv",
+                     "open": ["xdg-open", "~/Videos"], "openLabel": "Open my Videos"},
+    "tv": {"name": "KantanIPTV", "about": "Live TV channels from the internet, with the remote or the mouse.", "desktop": "kantanos-tv", "icon": "tv"}
+  }
+}

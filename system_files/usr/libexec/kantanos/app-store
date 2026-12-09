@@ -1,0 +1,65 @@
+#!/usr/bin/python3
+"""KantanOS App Store: one place to find and install apps.
+
+One search looks in the app store (Flathub), the makers' own libraries (NordVPN, Mullvad), a
+short list of checked apps from GitHub, and, when nothing there matches, Fedora's library.
+Before installing it shows the star rating, how many people use it, and how big it is.
+Windows-only programs (Photoshop, iTunes…) get a plain answer and apps that do the same job.
+
+  app-store                     open it
+  app-store --search NAME       open it and look this up
+  app-store --app ID            open it on this app's page (a Flathub id, or maker:nordvpn etc.)
+  app-store --self-test
+"""
+import os
+import sys
+
+STORE = os.environ.get("KANTAN_STORE_DIR", "/usr/share/kantanos/store")
+sys.path.insert(0, STORE)
+
+
+def arg(flag):
+    if flag in sys.argv:
+        i = sys.argv.index(flag)
+        return " ".join(sys.argv[i + 1:i + 2])
+    return ""
+
+
+def main():
+    if "--self-test" in sys.argv:
+        import storelib
+        assert storelib.self_test() == "ok"
+        assert os.path.isfile(os.path.join(STORE, "qml", "Store.qml"))
+        print("ok")
+        return 0
+
+    from PySide6.QtCore import QUrl
+    from PySide6.QtGui import QGuiApplication, QIcon
+    from PySide6.QtQml import QQmlApplicationEngine
+    import storeui
+
+    app = QGuiApplication(sys.argv)
+    app.setApplicationName("App Store")
+    app.setDesktopFileName("kantanos-app-store")
+    app.setWindowIcon(QIcon.fromTheme("kantanos-app-store", QIcon.fromTheme("system-software-install")))
+    store = storeui.Store()
+    engine = QQmlApplicationEngine()
+    storeui.setup_engine(engine)
+    ctx = engine.rootContext()
+    ctx.setContextProperty("store", store)
+    ctx.setContextProperty("startSearch", arg("--search"))
+    ctx.setContextProperty("startApp", arg("--app"))
+    engine.load(QUrl.fromLocalFile(os.path.join(STORE, "qml", "Store.qml")))
+    if not engine.rootObjects():
+        return 1
+    shot = os.environ.get("KANTAN_WINDOW_SHOT", "")      # tests: "path:seconds"
+    if shot:
+        from PySide6.QtCore import QTimer
+        path, secs = shot.rsplit(":", 1)
+        win = engine.rootObjects()[0]
+        QTimer.singleShot(int(float(secs) * 1000), lambda: (win.grabWindow().save(path), app.quit()))
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

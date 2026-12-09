@@ -1,4 +1,7 @@
 [
+  {"id": "2026-12-09-welcome-and-app-store",
+   "title": "A new Welcome tour, and the App Store",
+   "text": "Kan-chan now shows you around in a new Welcome tour: what KantanOS is, apps to watch, listen, work and create, how your Windows programs come along, and what she can help with. It opens the first time you sign in, and any time from the app menu (Welcome). The dock's app store icon is now the KantanOS App Store: one search finds apps from the app store, from their makers (like NordVPN) and from Fedora, and shows star ratings, how many people use an app and how big it is before you install. Look up a Windows-only program like Photoshop and it suggests apps that do the same job. The long list of settings and helpers that used to be the Welcome app is now called KantanOS Tools."},
   {"id": "2026-12-09-sound-and-fixes",
    "title": "Sound goes to the right place, and Kan-chan listens on older PCs",
    "text": "When you haven't picked a speaker or microphone yourself, KantanOS now chooses better: USB first, then headphones, then the TV or receiver, and the PC's own speaker jack last; video capture devices are never picked as the microphone. The sound pop-up in the top bar is taller, so every speaker and microphone shows without scrolling, and scroll bars are easier to see. Kan-chan can now listen on older processors too, the Helper names the app that crashed and why, and Watch TV's window always fits the screen."},

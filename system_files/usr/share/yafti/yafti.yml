@@ -1,19 +1,19 @@
-title: KantanOS Welcome
+title: KantanOS Tools
 screens:
   - title: "Welcome!"
     description: "Get started with KantanOS"
     hidden: true
     actions:
       - id: "store"
-        title: "Open the app store"
-        description: "Browse and install thousands of apps."
+        title: "Open the App Store"
+        description: "Find and install apps, with star ratings and sizes shown first. It also finds apps like NordVPN that come from their makers. Downloaded .rpm files and AppImages install with a double-click."
         default: false
-        script: "nohup setsid gtk4-launch io.github.kolunmi.Bazaar >&/dev/null"
-      - id: "other-apps"
-        title: "Install an app that isn't in the app store"
-        description: "Type its name (for example NordVPN) and KantanOS finds it and installs it the right way. Downloaded .rpm files and AppImages install with a double-click."
+        script: "nohup setsid /usr/libexec/kantanos/app-store >&/dev/null"
+      - id: "tour"
+        title: "Show the Welcome tour again"
+        description: "Kan-chan's short tour of KantanOS."
         default: false
-        script: "nohup setsid /usr/libexec/kantanos/app-install --find >&/dev/null"
+        script: "nohup setsid /usr/libexec/kantanos/welcome >&/dev/null"
       - id: "japanese"
         title: "Type in Japanese"
         description: "Japanese input is already installed. Press Ctrl+Space in any text box to switch between English and Japanese."
@@ -472,14 +472,14 @@ screens:
         title: "QDirStat"
         description: "See which folders use the most space, as a sorted list (like TreeSize on Windows)."
         default: false
-        status_script: "kantan-app status com.github.shundhammer.qdirstat"
+        status_script: "kantan-app status io.github.shundhammer.qdirstat"
         options:
           - id: "uninstall"
             label: "Install QDirStat"
-            script: "/usr/libexec/kantanos/install-window install com.github.shundhammer.qdirstat --name QDirStat"
+            script: "/usr/libexec/kantanos/install-window install io.github.shundhammer.qdirstat --name QDirStat"
           - id: "remove-app"
             label: "Remove QDirStat"
-            script: "/usr/libexec/kantanos/install-window uninstall com.github.shundhammer.qdirstat --name QDirStat"
+            script: "/usr/libexec/kantanos/install-window uninstall io.github.shundhammer.qdirstat --name QDirStat"
       - id: "alpaca"
         title: "Alpaca (AI chat on this PC)"
         description: "Chat with an AI that runs on this PC: recipes, letters, checking documents, questions. Private and free. To share the Helper's AI, add the instance http://127.0.0.1:11434 in Alpaca's settings."

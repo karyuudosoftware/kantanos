@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=KantanOS Welcome
+Comment=Shows the Welcome tour the first time someone signs in
+Exec=/usr/libexec/kantanos/welcome --login
+Icon=kantanos
+NoDisplay=true
+X-KDE-autostart-phase=2

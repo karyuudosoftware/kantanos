@@ -17,7 +17,12 @@ done on an ordinary Linux PC: lets the person who installed it use it (its group
 its background service on. Then a notice says it's ready.
 
   app-install FILE…                     window: install these files (.rpm, .AppImage, .deb)
-  app-install --find [NAME]             window: look an app up by name and install it
+  app-install --find [NAME]             opens the App Store and looks the app up there
+  app-install --package [--repo ID] [PACKAGE] [--name NAME]
+                                        window: install this package now (from the App Store)
+  app-install --github OWNER/REPO [--name NAME]
+                                        window: download and install a GitHub app from the
+                                        App Store's checked list (its latest AppImage)
   app-install --terminal [--remove] PACKAGE-OR-FILE…
                                         the same in plain text, for the dnf/yum/rpm safety net
   app-install --root-layer [--repo ID] PACKAGE-OR-FILE…    (as root: pkexec/sudo)
@@ -41,6 +46,7 @@ TITLE = "Install an app"
 SELF = "/usr/libexec/kantanos/app-install"
 JOBS = "/var/lib/kantanos/app-finish"           # one job per install, finished after the restart
 READY = "/var/lib/kantanos/app-ready"           # "these apps are ready" for each person (1777)
+STORE_CATALOG = "/usr/share/kantanos/store/catalog.json"   # the App Store's checked GitHub apps
 
 # Apps whose makers have their own library for Fedora (not in the app store, not in Fedora's).
 # The same libraries their own install scripts add.
@@ -316,10 +322,10 @@ def ready_notice():
 
 # ---------- AppImages ----------
 
-def install_appimage(path, home=None):
+def install_appimage(path, home=None, name=None):
     """Put an AppImage in ~/Applications and add it to the app menu. Returns its name."""
     home = home or os.path.expanduser("~")
-    name = plain_name(path)
+    name = name or plain_name(path)
     dest_dir = os.path.join(home, "Applications")
     os.makedirs(dest_dir, exist_ok=True)
     dest = os.path.join(dest_dir, os.path.basename(path))
@@ -600,6 +606,96 @@ def window(argv):
     box.returnPressed.connect(search)
     go.clicked.connect(lambda: state["plan"] and state["plan"]())
 
+    def opt(flag):
+        """'--name X' -> X, and takes both out of argv."""
+        if flag in argv:
+            i = argv.index(flag)
+            val = argv[i + 1] if i + 1 < len(argv) else ""
+            del argv[i:i + 2]
+            return val
+        return ""
+
+    def get_github(repo, name):
+        """The App Store's GitHub picks: download the latest AppImage, then install it."""
+        show_search(False)
+        head.setText(f"Installing {name}…")
+        sub.setText("Downloading it from GitHub…")
+        bar.setRange(0, 100)
+        bar.setValue(0)
+        bar.show()
+        close.setText("Cancel")
+        prog = Bridge(win)
+
+        def on_progress(v, final):
+            if not final:
+                bar.setValue(int(v))
+                return
+            path, err = v
+            if err:
+                log.appendPlainText(err)
+                done(False, f"{name} couldn't be installed", f"Nothing on the PC was changed. Why: {err}.")
+                return
+            try:
+                n = install_appimage(path, name=name)
+                os.remove(path)
+                done(True, f"{n} is installed", "It's in the app menu.")
+            except OSError as e:
+                log.appendPlainText(str(e))
+                done(False, f"{name} couldn't be installed", "Something went wrong copying it.")
+        prog.found.connect(on_progress)
+
+        def work():
+            try:
+                pattern = json.load(open(STORE_CATALOG, encoding="utf-8"))["github"][repo]["asset"]
+            except (OSError, ValueError, KeyError):
+                prog.found.emit(("", "KantanOS doesn't know this app"), True)
+                return
+            import urllib.request
+            try:
+                req = urllib.request.Request(f"https://api.github.com/repos/{repo}/releases/latest",
+                                             headers={"User-Agent": "KantanOS-AppStore/1"})
+                rel = json.load(urllib.request.urlopen(req, timeout=30))
+                asset = next((a for a in rel.get("assets", []) if re.search(pattern, a.get("name", ""))), None)
+                if not asset:
+                    prog.found.emit(("", "its makers haven't put a Linux version in their latest release"), True)
+                    return
+                tmp_dir = os.path.join(os.path.expanduser("~/.cache/kantanos"), "downloads")
+                os.makedirs(tmp_dir, exist_ok=True)
+                dest = os.path.join(tmp_dir, asset["name"])
+                total = asset.get("size") or 0
+                got = 0
+                req = urllib.request.Request(asset["browser_download_url"], headers={"User-Agent": "KantanOS-AppStore/1"})
+                with urllib.request.urlopen(req, timeout=60) as r, open(dest, "wb") as f:
+                    while True:
+                        chunk = r.read(1 << 18)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        got += len(chunk)
+                        if total:
+                            prog.found.emit(got * 100 / total, False)
+                prog.found.emit((dest, ""), True)
+            except Exception as e:
+                prog.found.emit(("", f"it couldn't download: is the internet connected? ({e})"), True)
+        threading.Thread(target=work, daemon=True).start()
+
+    shown_name = opt("--name")
+    if "--package" in argv:            # from the App Store: install this package now
+        argv.remove("--package")
+        repo = opt("--repo")
+        rest = [a for a in argv if not a.startswith("--")]
+        if repo in KNOWN:
+            run_root(["--repo", repo], shown_name or KNOWN[repo]["name"])
+        elif rest:
+            run_root(rest[:1], shown_name or rest[0])
+        win.show()
+        return app.exec()
+    if "--github" in argv:
+        repo = opt("--github")
+        get_github(repo, shown_name or repo.split("/")[-1])
+        win.show()
+        return app.exec()
+
     files = [a for a in argv if not a.startswith("--")]
     show_search(False)
     if "--find" in argv or not files:
@@ -716,6 +812,8 @@ def main():
         return ready_notice()
     if a[:1] == ["--terminal"]:
         return terminal(a[1:])
+    if a[:1] == ["--find"]:             # the App Store does the looking up now
+        os.execv("/usr/libexec/kantanos/app-store", ["app-store"] + (["--search", " ".join(a[1:])] if a[1:] else []))
     return window(a)
 
 

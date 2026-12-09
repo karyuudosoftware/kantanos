@@ -6,6 +6,10 @@ Plasma remembers the pop-up's size in its own settings and writes it back while 
 so this runs just before the desktop shell starts (plasma-plasmashell.service.d drop-in),
 once per account (a size the person sets later by dragging the edge is kept). New accounts
 also get the size from the KantanOS layout (org.kantanos.desktop layout.js).
+
+It also swaps the dock's old app store icon (Bazaar) for the KantanOS App Store, every time
+(nothing happens once it's swapped), for the same reason: the dock's list lives in the same
+settings file.
 """
 import os
 import re
@@ -36,8 +40,37 @@ def tray_groups(text):
     return found
 
 
+OLD_STORE = "applications:io.github.kolunmi.Bazaar.desktop"
+NEW_STORE = "applications:kantanos-app-store.desktop"
+
+
+def swap_store(text):
+    """The dock's launchers= lines with Bazaar replaced by the App Store (once, no doubles)."""
+    out = []
+    for line in text.split("\n"):
+        if line.startswith("launchers=") and OLD_STORE in line:
+            items = line[len("launchers="):].split(",")
+            items = [NEW_STORE if i == OLD_STORE else i for i in items]
+            seen = []
+            for i in items:
+                if i not in seen:
+                    seen.append(i)
+            line = "launchers=" + ",".join(seen)
+        out.append(line)
+    return "\n".join(out)
+
+
 def main():
-    if os.path.exists(MARK) or not os.path.isfile(CONFIG):
+    if not os.path.isfile(CONFIG):
+        return
+    with open(CONFIG, encoding="utf-8", errors="replace") as f:
+        text = f.read()
+    new = swap_store(text)
+    if new != text:
+        with open(CONFIG + ".kantan-tmp", "w", encoding="utf-8") as f:
+            f.write(new)
+        os.replace(CONFIG + ".kantan-tmp", CONFIG)
+    if os.path.exists(MARK):
         return
     with open(CONFIG, encoding="utf-8", errors="replace") as f:
         groups = tray_groups(f.read())
@@ -55,4 +88,12 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+    if sys.argv[1:] == ["--self-test"]:
+        t = ("[x]\nlaunchers=applications:a.desktop,applications:io.github.kolunmi.Bazaar.desktop,"
+             "applications:kantanos-app-store.desktop\nother=1")
+        assert swap_store(t) == "[x]\nlaunchers=applications:a.desktop,applications:kantanos-app-store.desktop\nother=1"
+        assert swap_store("launchers=applications:b.desktop") == "launchers=applications:b.desktop"
+        print("ok")
+    else:
+        main()

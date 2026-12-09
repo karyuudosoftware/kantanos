@@ -1,6 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Install other apps
+NoDisplay=true
 GenericName=Install an app that isn't in the app store
 Comment=Look an app up by name (for example NordVPN), or install a downloaded .rpm or AppImage
 Exec=/usr/libexec/kantanos/app-install %F

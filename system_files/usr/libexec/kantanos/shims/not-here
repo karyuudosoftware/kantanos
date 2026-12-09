@@ -15,10 +15,10 @@ for a in "$@"; do
     case "$a" in -*|install|search|show|info|update|upgrade|find|get) ;; *) app=$a; break ;; esac
 done
 echo "KantanOS doesn't use $name (that's how other Linux systems install apps)."
-echo "Install apps from the app store (Bazaar), or with \"Install other apps\" in the app menu:"
-echo "type the app's name and it finds it, apps like NordVPN too."
+echo "Install apps from the App Store on the dock: type the app's name and it finds it,"
+echo "apps like NordVPN too."
 if [ -n "$app" ] && [ -n "$WAYLAND_DISPLAY$DISPLAY" ] && [ "$(id -u)" != 0 ]; then
     echo "Opening it now for \"$app\"…"
-    nohup setsid /usr/libexec/kantanos/app-install --find "$app" >/dev/null 2>&1 &
+    nohup setsid /usr/libexec/kantanos/app-store --search "$app" >/dev/null 2>&1 &
 fi
 exit 127

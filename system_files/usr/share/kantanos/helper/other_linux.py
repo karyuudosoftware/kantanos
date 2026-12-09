@@ -15,7 +15,7 @@ import shlex
 import subprocess
 import sys
 
-STORE = ("the app store (Bazaar), or “Install other apps” in the app menu, which finds apps by name "
+STORE = ("the App Store on the dock, which finds apps by name (apps like NordVPN too) "
          "and installs them the safe way")
 UPDATES = "KantanOS updates itself every day, apps included. To update now, open Updates in the app menu."
 
@@ -152,8 +152,8 @@ def terminal(argv):
     if not gui or os.geteuid() == 0:
         return 127
     if r["action"] == "install" and r["names"]:
-        print(f"Opening “Install other apps” for {r['names'][0]}…")
-        launch(["/usr/libexec/kantanos/app-install", "--find", r["names"][0]])
+        print(f"Opening the App Store for {r['names'][0]}…")
+        launch(["/usr/libexec/kantanos/app-store", "--search", r["names"][0]])
     elif r["action"] == "update":
         print("Opening Updates…")
         launch(["/usr/libexec/kantanos/update-window"])

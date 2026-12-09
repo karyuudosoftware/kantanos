@@ -53,7 +53,7 @@ tasks.writeConfig("launchers", [
     "applications:kantanos-modes.desktop",
     "applications:org.kde.dolphin.desktop",
     "applications:org.mozilla.firefox.desktop",
-    "applications:io.github.kolunmi.Bazaar.desktop",
+    "applications:kantanos-app-store.desktop",
     "applications:steam.desktop",
     "applications:org.kde.konsole.desktop",
     "applications:systemsettings.desktop"

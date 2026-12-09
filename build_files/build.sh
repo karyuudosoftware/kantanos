@@ -314,12 +314,22 @@ sed -i "s|file:///usr/share/backgrounds/default.jxl|file://${LOCK_IMAGE}|g" /usr
 # No Bazzite announcements, and Steam does not start by itself at login.
 rm -f /etc/skel/.config/autostart/steam.desktop /etc/xdg/autostart/bazzite-announcement.desktop
 
-# The welcome app is the Bazzite Portal engine with KantanOS content (system_files replaces
-# its yafti.yml and its autostart entry); rename what the engine itself writes and shows.
+# KantanOS Tools (the long list of settings and helpers) is the Bazzite Portal engine with
+# KantanOS content (system_files replaces its yafti.yml); rename what the engine itself writes
+# and shows. The Welcome tour that opens at first sign-in is KantanOS's own (libexec/welcome).
 for f in /usr/bin/yafti_gtk.py /usr/share/applications/io.github.ublue_os.yafti_gtk.desktop; do
-    sed -i -e 's|Bazzite Portal|KantanOS Welcome|g' -e 's|Comment=Helps you setup Bazzite|Comment=Helps you set up KantanOS|' -e 's|Icon=io.github.ublue_os.yafti_gtk|Icon=kantanos|' "$f"
+    sed -i -e 's|Bazzite Portal|KantanOS Tools|g' -e 's|Comment=Helps you setup Bazzite|Comment=Settings and helpers: display, sound, backups, Windows programs and more|' -e 's|Icon=io.github.ublue_os.yafti_gtk|Icon=kantanos|' "$f"
 done
-sed -i -e '/^Name\[/d' -e '/^Comment\[/d' -e 's|^Keywords=.*|Keywords=kantanos;welcome;setup;apps;|' /usr/share/applications/io.github.ublue_os.yafti_gtk.desktop
+sed -i -e '/^Name\[/d' -e '/^Comment\[/d' -e 's|^Keywords=.*|Keywords=kantanos;tools;settings;setup;hdr;surround;backup;|' /usr/share/applications/io.github.ublue_os.yafti_gtk.desktop
+grep -q '^Name=KantanOS Tools$' /usr/share/applications/io.github.ublue_os.yafti_gtk.desktop
+# The KantanOS App Store (dock icon) replaces Bazaar, Bazzite's app store: still installed (it
+# keeps its update service), just not in the app menu.
+f=/usr/share/applications/io.github.kolunmi.Bazaar.desktop
+if [ -f "$f" ]; then
+    grep -q '^NoDisplay=' "$f" && sed -i 's/^NoDisplay=.*/NoDisplay=true/' "$f" || sed -i '0,/^\[Desktop Entry\]/{/^\[Desktop Entry\]/a NoDisplay=true
+}' "$f"
+    grep -q '^NoDisplay=true' "$f"
+fi
 # Welcome ran every entry in a terminal window. KantanOS's entries all have their own windows
 # (install-window, task-window, update-window...), so run them directly; the one that needs a
 # terminal (Install Claude Code) opens its own.
@@ -361,10 +371,11 @@ sed -i 's|^X-KDE-Shortcuts=Alt+Space,Alt+F2,Search$|X-KDE-Shortcuts=Meta+Space,A
 grep -q '^X-KDE-Shortcuts=Meta+Space' /usr/share/kglobalaccel/org.kde.krunner.desktop
 
 # The Welcome app's search plugin calls its results "Bazzite Portal Actions". The name is
-# compiled into the plugin, so swap it for a text of exactly the same length (22 letters).
+# compiled into the plugin, so swap it for a text of exactly the same length (22 letters:
+# "KantanOS Tools Actions").
 YR=/usr/lib64/qt6/plugins/kf6/krunner/krunner-yafti.so
 if [ -f "$YR" ]; then
-    perl -pi -e 's/Bazzite Portal Actions/KantanOS Welcome Items/g' "$YR"
+    perl -pi -e 's/Bazzite Portal Actions/KantanOS Tools Actions/g' "$YR"
     ! grep -q "Bazzite Portal Actions" "$YR"
 fi
 
