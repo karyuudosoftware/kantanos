@@ -1178,7 +1178,12 @@ class TV(QWidget):
         self.built.connect(self.on_built)
         self.guide_ready.connect(lambda: (self.guide.cache.clear(), self.guide.update(), self.refresh_info()))
         if windowed:
-            self.resize(1280, 720)
+            # 1280 x 720, or smaller so it fits the screen (a TV with display scaling has
+            # less room than its pixels suggest), keeping the 16:9 shape
+            avail = QApplication.primaryScreen().availableGeometry()
+            w = min(1280, int(avail.width() * 0.9), int(avail.height() * 0.9 * 16 / 9))
+            self.resize(w, w * 9 // 16)
+            self.move(avail.x() + (avail.width() - w) // 2, avail.y() + (avail.height() - w * 9 // 16) // 2)
             self.show()
         else:
             self.showFullScreen()

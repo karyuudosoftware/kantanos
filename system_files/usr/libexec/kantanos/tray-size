@@ -1,0 +1,58 @@
+#!/usr/bin/python3
+"""KantanOS: make the top bar's tray pop-up (sound, network, Bluetooth...) tall and wide
+enough to list every speaker and microphone without scrolling.
+
+Plasma remembers the pop-up's size in its own settings and writes it back while it runs,
+so this runs just before the desktop shell starts (plasma-plasmashell.service.d drop-in),
+once per account (a size the person sets later by dragging the edge is kept). New accounts
+also get the size from the KantanOS layout (org.kantanos.desktop layout.js).
+"""
+import os
+import re
+import subprocess
+
+WIDTH, HEIGHT = 520, 680
+CONFIG = os.path.expanduser("~/.config/plasma-org.kde.plasma.desktop-appletsrc")
+MARK = os.path.expanduser("~/.local/state/kantanos/tray-size-1")
+
+
+def tray_groups(text):
+    """[(group path list, current width, current height)] for each system tray in the top bar."""
+    found, group, props = [], None, {}
+
+    def flush():
+        if group and props.get("plugin") == "org.kde.plasma.systemtray" and "Applets" in group:
+            found.append((group, int(props.get("popupWidth", 0) or 0), int(props.get("popupHeight", 0) or 0)))
+
+    for line in text.splitlines():
+        m = re.match(r"^\[(.+)\]\s*$", line)
+        if m:
+            flush()
+            group, props = m.group(1).split("]["), {}
+        elif "=" in line and group:
+            k, v = line.split("=", 1)
+            props[k.strip()] = v.strip()
+    flush()
+    return found
+
+
+def main():
+    if os.path.exists(MARK) or not os.path.isfile(CONFIG):
+        return
+    with open(CONFIG, encoding="utf-8", errors="replace") as f:
+        groups = tray_groups(f.read())
+    for group, w, h in groups:
+        args = ["kwriteconfig6", "--file", CONFIG]
+        for g in group:
+            args += ["--group", g]
+        if w < WIDTH:
+            subprocess.run(args + ["--key", "popupWidth", str(WIDTH)], check=False)
+        if h < HEIGHT:
+            subprocess.run(args + ["--key", "popupHeight", str(HEIGHT)], check=False)
+    if groups:
+        os.makedirs(os.path.dirname(MARK), exist_ok=True)
+        open(MARK, "w").close()
+
+
+if __name__ == "__main__":
+    main()

@@ -147,7 +147,13 @@ You can only suggest repairs from this list, by id:
 {fixes}
 Reply with JSON only, no other text:
 {{"explanation": "...", "fixes": ["id", ...], "search": "short web search that would find a solution, or empty"}}
-Use 0 to 3 fix ids, most useful first. Only suggest a fix that matches the problem."""
+Use 0 to 3 fix ids, most useful first. Only suggest a fix that matches the problem.
+When an app crashed: name the app as the report names it, and give the cause the report shows
+(how it crashed, and the library at the top of the stack). Don't guess other causes (graphics,
+drivers, the network...) that the report doesn't show. If no repair in the list fixes that cause,
+suggest none and say so plainly (an update may fix it, or to tell whoever looks after the PC).
+Never suggest a repair for something nobody mentioned and the report doesn't show (for example,
+reconnecting to the network when nothing says the network is down)."""
 
 # Spoken conversation with the character (the Talk button)
 CHAT_PROMPT = """You are {name}, the friendly helper character on a family PC running KantanOS (a Linux desktop: Fedora/Bazzite base, KDE Plasma, apps from Flathub, a dock at the bottom and a top bar).
@@ -275,6 +281,51 @@ def unit_name(unit):
     return n
 
 
+# What a crash signal means, in plain words (for the report the AI reads)
+SIGNALS = {
+    4: "illegal instruction: the program used a processor instruction this PC's processor doesn't have "
+       "(it was built for newer processors; repairing or reinstalling apps won't help, an update with a "
+       "build for this processor will)",
+    6: "aborted: the program stopped itself after finding something wrong",
+    7: "bus error: memory or a file it was reading went away",
+    8: "arithmetic error inside the program",
+    11: "segmentation fault: a bug in the program, or in the library named below",
+}
+
+# KantanOS's own tools run as "python3 /usr/libexec/kantanos/<name>": the names people know them by
+OWN_TOOLS = {"kanchan": "Kan-chan", "helper": "KantanOS Helper", "tv": "KantanIPTV (Watch TV)",
+             "app-install": "Install an app", "windows-vm": "Windows programs", "wakaru-tv": "Wakaru TV"}
+
+
+def crash_details(pid):
+    """Which program crashed (by the name people know), and where: the libraries at the top
+    of the crashing thread's stack, from the crash record (systemd-coredump)."""
+    info = run(["coredumpctl", "info", "-1", "--no-pager", f"COREDUMP_PID={pid}"], timeout=20)
+    cmd = (re.search(r"^\s*Command Line: (.+)$", info, re.M) or [None, ""])[1].strip()
+    comm = (re.search(r"^\s*PID: \d+ \((.+)\)$", info, re.M) or [None, ""])[1].strip()
+    tid = (re.search(r"^\s*TID: (\d+)", info, re.M) or [None, ""])[1]
+    app = ""
+    m = re.search(r"/usr/libexec/kantanos/([\w-]+)", cmd)
+    if m:
+        app = OWN_TOOLS.get(m.group(1), "KantanOS " + m.group(1))
+    else:
+        m = re.search(r"flatpak run .*?(\S+\.\S+\.\S+)", cmd)
+        words = cmd.split()
+        if m:
+            app = m.group(1)
+        elif words and os.path.basename(words[0]).startswith("python") and len(words) > 1:
+            app = os.path.basename(words[1])            # a Python program: its script's name
+        else:
+            app = os.path.basename(words[0]) if words else comm   # comm is cut to 15 letters
+    where = []
+    block = re.search(rf"Stack trace of thread {tid}:\n((?:\s*#\d+.*\n?)+)", info) if tid else None
+    for line in (block.group(1).splitlines() if block else [])[:6]:
+        f = re.search(r"#\d+\s+0x[0-9a-f]+ (\S+) \(([^ +)]+)", line)
+        if f:
+            where.append((f.group(1), f.group(2)))
+    return {"app": app, "cmd": cmd[:200], "where": where}
+
+
 def gather():
     """A short report of recent trouble: crashes, failed services, errors, disk space."""
     report, findings = [], []
@@ -286,11 +337,29 @@ def gather():
         crashes = []
     crashes = [c for c in crashes if isinstance(c, dict) and c.get("exe")][-8:][::-1]
     if crashes:
-        names = sorted({os.path.basename(c["exe"]) for c in crashes})
+        lines, names = [], []
+        for i, c in enumerate(crashes):
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(c.get("time", 0) / 1e6))
+            sig = c.get("sig", "?")
+            d = crash_details(c["pid"]) if i < 3 and c.get("pid") else {}
+            name = d.get("app") or os.path.basename(c["exe"])
+            if name not in names:
+                names.append(name)
+            line = f"{when}  {name}  (program {c['exe']}"
+            line += f", started as: {d['cmd']})" if d.get("cmd") else ")"
+            line += f"\n    how it crashed: signal {sig}"
+            if isinstance(sig, int) and sig in SIGNALS:
+                line += f", {SIGNALS[sig]}"
+            if d.get("where"):
+                libs = []
+                for _, lib in d["where"]:
+                    if lib not in libs:
+                        libs.append(lib)
+                line += ("\n    where: in " + ", called from ".join(libs[:3]) +
+                         " (top of the stack: " + d["where"][0][0] + ")")
+            lines.append(line)
         findings.append("Apps that crashed in the last two days: " + ", ".join(names))
-        report.append("Recent crashes (newest first):\n" + "\n".join(
-            f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(c.get('time', 0) / 1e6))}  "
-            f"{c['exe']}  signal {c.get('sig', '?')}" for c in crashes))
+        report.append("Recent crashes (newest first):\n" + "\n".join(lines))
     for scope, args in (("system", []), ("your account", ["--user"])):
         failed = run(["systemctl", *args, "--failed", "--no-legend", "--plain", "--no-pager"])
         if failed:
@@ -321,6 +390,7 @@ def gather():
     report.append(f"Disk: {du.free // 1024**3} GB free of {du.total // 1024**3} GB ({free_pct}% free)")
     if free_pct < 10:
         findings.append(f"The disk is nearly full ({du.free // 1024**3} GB free)")
+        report.append("The disk is nearly full.")
     report.append("KantanOS version: " + run(["bash", "-c", ". /usr/lib/os-release; echo $PRETTY_NAME $KANTAN_BUILD"]))
     return findings, "\n\n".join(report)
 
@@ -386,6 +456,28 @@ def explain_command_ai(cfg, commands):
     return {k: str(ans.get(k) or "").strip()[:900] for k in ("said", "kantanos", "command")}
 
 
+# Repairs that only make sense when that kind of problem was mentioned or shows in the report;
+# the AI's other suggestions are dropped (it once offered to reconnect the network for a crash).
+FIX_TOPICS = {
+    "restart-sound": r"sound|audio|speaker|hdmi|receiver|volume|crackl|mute|pipewire|wireplumber|microphone|\bmic\b",
+    "restart-network": r"internet|network|wi-?fi|online|connect|NetworkManager|dns|offline",
+    "restart-bluetooth": r"bluetooth|bluez|controller|headphone|earbud|pair",
+    "restart-desktop": r"dock|top bar|panel|taskbar|desktop|plasmashell|icons? (are )?gone",
+    "reset-dock": r"dock|taskbar|icons? (are )?gone",
+    "free-space": r"space|full|storage|disk",
+    "stop-windows-vm": r"windows|virtual machine|qemu|memory",
+    # damaged app files; not for a crash from processor instructions (signal 4), where it can't help
+    "repair-apps": r"won'?t (open|start)|doesn'?t (open|start)|install|damaged|missing|signal (6|7|11)\b",
+}
+
+
+def fix_is_relevant(fix, problem, report):
+    topic = FIX_TOPICS.get(fix)
+    # the disk and version lines are in every report: they don't count
+    seen = "\n".join(l for l in (report or "").splitlines() if not l.startswith(("Disk:", "KantanOS version:")))
+    return not topic or bool(re.search(topic, f"{problem or ''}\n{seen}", re.I))
+
+
 def ask_ai(cfg, problem, report):
     fixes = "\n".join(f"- {k}: {v['title']} ({v['why']})" for k, v in FIXES.items())
     messages = [{"role": "system", "content": SYSTEM_PROMPT.format(fixes=fixes)},
@@ -402,7 +494,7 @@ def ask_ai(cfg, problem, report):
         text = reply["message"]["content"]
     m = re.search(r"\{.*\}", text, re.S)
     answer = json.loads(m.group(0)) if m else {"explanation": text.strip()}
-    answer["fixes"] = [f for f in answer.get("fixes", []) if f in FIXES][:3]
+    answer["fixes"] = [f for f in answer.get("fixes", []) if f in FIXES and fix_is_relevant(f, problem, report)][:3]
     answer["search"] = str(answer.get("search") or "")[:120]
     answer["explanation"] = str(answer.get("explanation") or "")[:1500]
     return answer
@@ -805,6 +897,52 @@ def speakable(text):
     return re.sub(r"[*_`#>•]", "", text).strip()
 
 
+def cpu_flags():
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.startswith("flags"):
+                    return set(line.split(":", 1)[1].split())
+    except OSError:
+        pass
+    return set()
+
+
+# whisper.cpp's CPU library comes in three builds (build_files/ggml): the module's own needs AVX2
+# + FMA (2013 and newer); older processors get the AVX-only or no-AVX copy, loaded before the
+# module so it is used in its place (an unsuitable build would crash with "illegal instruction").
+GGML_CPU_DIR = "/usr/lib64/kantanos/ggml-cpu"
+
+
+def ggml_cpu_build():
+    """'' for the module's own build, 'avx' or 'sse42' for older processors, None when the
+    processor is too old for any of them (no SSE4.2: before about 2008)."""
+    flags = cpu_flags()
+    if not flags:
+        return ""                      # unknown: assume a normal PC
+    if {"avx2", "fma", "f16c"} <= flags:
+        return ""
+    if "avx" in flags:
+        return "avx"
+    if "sse4_2" in flags:
+        return "sse42"
+    return None
+
+
+_ggml_loaded = False
+
+
+def load_ggml_cpu():
+    global _ggml_loaded
+    if _ggml_loaded:
+        return
+    build = ggml_cpu_build()
+    if build:
+        import ctypes
+        ctypes.CDLL(os.path.join(GGML_CPU_DIR, build, "libggml-cpu.so.0"), mode=ctypes.RTLD_GLOBAL)
+    _ggml_loaded = True
+
+
 class Ears:
     """Speech to text with whisper.cpp (python3-pywhispercpp), entirely on this PC. The speech
     model downloads once into the home folder; each recording is deleted as soon as it has
@@ -826,6 +964,8 @@ class Ears:
         try:
             import pywhispercpp  # noqa: F401
         except ImportError:
+            return False
+        if ggml_cpu_build() is None:   # processor too old to understand speech: type instead
             return False
         return bool(shutil.which("pw-record"))
 
@@ -879,6 +1019,7 @@ class Ears:
         """me: the person's name ({"name", "say"}), so it's heard and written the way they spell it.
         Leave it out when listening to how a name sounds."""
         import numpy as np
+        load_ggml_cpu()                              # before the module loads its own build
         from pywhispercpp.model import Model
         try:
             with wave.open(path, "rb") as w:

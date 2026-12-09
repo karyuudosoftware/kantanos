@@ -28,7 +28,12 @@ topBar.addWidget("org.kde.plasma.panelspacer");
 topBar.addWidget("org.kantanos.stats");
 // KantanOS Weather: works anywhere (Open-Meteo); finds the town set with kantan-set-location
 topBar.addWidget("org.kantanos.weather");
-topBar.addWidget("org.kde.plasma.systemtray");
+// The tray pop-up (sound, network, Bluetooth...) tall enough to list every speaker and
+// microphone without scrolling (accounts made earlier: /usr/libexec/kantanos/tray-size).
+var tray = topBar.addWidget("org.kde.plasma.systemtray");
+tray.currentConfigGroup = [];
+tray.writeConfig("popupWidth", 520);
+tray.writeConfig("popupHeight", 680);
 
 // ---- Dock ----------------------------------------------------------------
 // The panel is tall and see-through (the Kantan Glass theme leaves bottom panels empty);

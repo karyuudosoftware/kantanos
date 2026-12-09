@@ -1,4 +1,7 @@
 [
+  {"id": "2026-12-09-sound-and-fixes",
+   "title": "Sound goes to the right place, and Kan-chan listens on older PCs",
+   "text": "When you haven't picked a speaker or microphone yourself, KantanOS now chooses better: USB first, then headphones, then the TV or receiver, and the PC's own speaker jack last; video capture devices are never picked as the microphone. The sound pop-up in the top bar is taller, so every speaker and microphone shows without scrolling, and scroll bars are easier to see. Kan-chan can now listen on older processors too, the Helper names the app that crashed and why, and Watch TV's window always fits the screen."},
   {"id": "2026-12-09-windows-programs-wait",
    "title": "Windows programs: a \"please wait\" window, and memory back when idle",
    "text": "Opening a Windows program that runs in the Windows virtual machine now shows a small \"Opening…\" window until the program appears, so a slow first start never looks frozen. Windows also shuts itself down after 30 minutes without any Windows programs open, giving its memory back to the rest of the PC."},

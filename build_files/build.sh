@@ -105,6 +105,20 @@ python3 /usr/libexec/kantanos/natural-voice --self-test
 # the speech model downloads on first use, after asking)
 dnf5 -y install python3-pywhispercpp
 python3 -c "import pywhispercpp.model, numpy"
+# Fedora builds its CPU library for the build server's processor (AVX2 + FMA), which crashes
+# on older PCs. Swap in our builds of the same whisper.cpp version: AVX2 for the module
+# itself, and AVX-only / no-AVX copies the Helper loads first on older processors.
+SITE=$(python3 -c "import os, pywhispercpp; print(os.path.dirname(os.path.dirname(pywhispercpp.__file__)))")
+test -e "$SITE/libggml-cpu.so.$(cat /ctx/ggml/VERSION)" || {
+    echo "python3-pywhispercpp's ggml is not $(cat /ctx/ggml/VERSION): update build_files/ggml/build-ggml-cpu.sh" >&2
+    exit 1
+}
+install -m 0755 /ctx/ggml/v3/libggml-cpu.so.0 "$(readlink -f "$SITE/libggml-cpu.so.0")"
+for v in avx sse42; do
+    install -D -m 0755 "/ctx/ggml/$v/libggml-cpu.so.0" "/usr/lib64/kantanos/ggml-cpu/$v/libggml-cpu.so.0"
+    ln -sf "$SITE/libggml-base.so.0" "/usr/lib64/kantanos/ggml-cpu/$v/libggml-base.so.0"
+done
+python3 -c "import pywhispercpp.model"
 # ...and its eyes (Kan-chan, only if the person switches it on): OpenCV face detection and
 # recognition. The slim pip build (about 170 MB); Fedora's python3-opencv pulls in 730 MB.
 pip3 install --prefix=/usr --no-deps --only-binary=:all: --root-user-action=ignore --no-cache-dir \

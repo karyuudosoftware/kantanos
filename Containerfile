@@ -3,10 +3,17 @@
 ARG BASE_IMAGE=ghcr.io/ublue-os/bazzite-nvidia-open
 ARG BASE_TAG=stable
 
+# whisper.cpp's CPU library in three versions (new, AVX-only and older processors), so
+# Kan-chan can listen on any PC; see build_files/ggml/build-ggml-cpu.sh
+FROM registry.fedoraproject.org/fedora:45 AS ggml
+COPY build_files/ggml/build-ggml-cpu.sh /build-ggml-cpu.sh
+RUN bash /build-ggml-cpu.sh
+
 # Build context kept out of the final image
 FROM scratch AS ctx
 COPY build_files /build
 COPY system_files /system
+COPY --from=ggml /out /ggml
 
 FROM ${BASE_IMAGE}:${BASE_TAG}
 
