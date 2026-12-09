@@ -322,6 +322,9 @@ for f in /usr/bin/yafti_gtk.py /usr/share/applications/io.github.ublue_os.yafti_
 done
 sed -i -e '/^Name\[/d' -e '/^Comment\[/d' -e 's|^Keywords=.*|Keywords=kantanos;tools;settings;setup;hdr;surround;backup;|' /usr/share/applications/io.github.ublue_os.yafti_gtk.desktop
 grep -q '^Name=KantanOS Tools$' /usr/share/applications/io.github.ublue_os.yafti_gtk.desktop
+# Only KantanOS's own Welcome tour opens at sign-in (/etc/xdg/autostart/kantanos-welcome.desktop);
+# the base image gives every new account an autostart entry for the old one.
+rm -f /etc/skel/.config/autostart/bazzite-portal.desktop
 # The KantanOS App Store (dock icon) replaces Bazaar, Bazzite's app store: still installed (it
 # keeps its update service), just not in the app menu.
 f=/usr/share/applications/io.github.kolunmi.Bazaar.desktop
