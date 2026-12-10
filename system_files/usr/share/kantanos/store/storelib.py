@@ -314,6 +314,9 @@ def _remember(hits):
 
 # ---------- lists ----------
 
+SEARCH_MAX = 60
+
+
 def search(query):
     """Flathub, the maker list, GitHub picks and websites. Best matches first."""
     q = query.strip().lower()
@@ -330,17 +333,21 @@ def search(query):
         found += [f"maker:{m['id']}" for m in _app_install().find_known(q)]
     except Exception:
         pass
-    res = fetch(f"{FLATHUB}/search", data={"query": query.strip()}, max_age=6 * 3600) or {}
+    # Flathub sends 21 results unless asked for more: ask for up to 60, like Bazaar shows
+    res = fetch(f"{FLATHUB}/search", data={"query": query.strip(), "hits_per_page": SEARCH_MAX, "page": 1},
+                max_age=6 * 3600) or {}
     hits = [h for h in res.get("hits", []) if h.get("type", "desktop-application") in ("desktop-application", "desktop")]
     _remember(hits)
 
-    def rank(h):
+    def rank(i_h):
+        # the app with that very name first, then names starting with it, then ones that
+        # mention it ("WhatsApp" for the WhatsApp apps by other people), then Flathub's order
+        i, h = i_h
         name = (h.get("name") or "").lower()
+        about = name + " " + (h.get("summary") or "").lower() + " " + (h.get("description") or "").lower()
         exact = name == q or h["app_id"].lower().endswith("." + q.replace(" ", ""))
-        starts = name.startswith(q)
-        return (not exact, not starts, -(h.get("installs_last_month") or 0))
-    top = sorted(hits[:30], key=rank)
-    found += [h["app_id"] for h in top[:24] if h["app_id"] not in found]
+        return (not exact, not name.startswith(q), q not in about, i)
+    found += [h["app_id"] for _i, h in sorted(enumerate(hits), key=rank) if h["app_id"] not in found]
     return found
 
 

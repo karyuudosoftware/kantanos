@@ -34,6 +34,14 @@ class Store(QObject):
         found = list(_pool.map(lambda k: _safe_card(k), keys))
         self.cards.emit(tag, json.dumps([c for c in found if c]))
 
+    def _send_soon(self, tag, keys, me, first=24):
+        """A long result list: the first ones straight away, then all of them (each card fetches
+        its sizes and ratings, which takes a few seconds for 60 the first time)."""
+        if len(keys) > first:
+            self._send(tag, keys[:first])
+        if me == self._search_id:
+            self._send(tag, keys)
+
     def _bg(self, fn, *args):
         threading.Thread(target=fn, args=args, daemon=True).start()
 
@@ -80,16 +88,21 @@ class Store(QObject):
         def work():
             win = S.windows_only(query)
             if win:
+                # its maker has no version for KantanOS: our picks first, then everything the
+                # search finds (apps made by other people that open it, or do the same job)
                 name, alts = win
-                self.notice.emit(tag, f"{name} is made for Windows only, so it isn't in the App Store. "
-                                           "These do the same job and work here. (To try the Windows version anyway: "
-                                           "download its installer and double-click it.)")
+                self.notice.emit(tag, f"{name}'s maker doesn't make a version for KantanOS. The first apps here are "
+                                           "our picks that do the same job; more from other people follow. (To try the "
+                                           "Windows version anyway: download its installer and double-click it.)")
                 self._send(tag, alts)
+                keys = S.search(query)
+                if me == self._search_id:
+                    self._send_soon(tag, alts + [k for k in keys if k not in alts], me)
                 return
             keys = S.search(query)
             if me != self._search_id:
                 return
-            self._send(tag, keys)
+            self._send_soon(tag, keys, me)
             if not S.close_match(query, keys):
                 self.notice.emit(tag, "Still looking in Fedora's library… (this can take a minute)")
                 more = S.fedora_search(query)
