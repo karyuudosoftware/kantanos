@@ -840,6 +840,7 @@ class Companion(QWidget):
         self.enrol = None
         self.hello_wait, self.last_talk, self.thinking, self.said_hello = 0, 0.0, False, False
         self.think_started = 0.0
+        self.recipe_offer = None           # the dish she just offered to put in the Recipe book
         self.bridge = H.Bridge()
         self.bridge.done.connect(self.on_done)
         self.bridge.progress.connect(self.on_progress)
@@ -1329,6 +1330,13 @@ class Companion(QWidget):
         if said:
             ans = self.weather_place(ans, said)
         reply = ans.get("reply") or "Hmm, I'm not sure what to say. Could you put it another way?"
+        recipe = self.recipe_for(ans, said, reply) if said else ans.get("recipe")
+        if recipe and ans.get("remember"):   # it goes in the Recipe book, not in her notes too
+            ans = {**ans, "remember": [n for n in ans["remember"] if n.lower() != recipe.lower()]}
+        if not recipe and brain.claims_saved(reply):
+            # she says it's in the Recipe book, but nothing would put it there: ask instead
+            reply = ("どの料理をレシピ帳に入れようか？" if re.search(r"[぀-ヿ一-鿿]", reply)
+                     else "Which dish should I put in your Recipe book?")
         self.bubble(reply, False)
         if keep:
             self.chat.append({"role": "assistant", "content": reply})
@@ -1351,12 +1359,34 @@ class Companion(QWidget):
             self.helper_card(said)
         if ans.get("lookup"):
             self.lookup_card(ans["lookup"], said, mine=ans.get("my_town", False))
-        if ans.get("recipe"):          # they said yes: the Recipe book writes it out, shown for checking
-            self.small(f"Opening the Recipe book for: {ans['recipe']}")
-            subprocess.Popen(["kantan-recipes", "--write", ans["recipe"]], start_new_session=True)
+        if recipe:                     # they said yes: the Recipe book writes it out, shown for checking
+            self.small(f"Opening the Recipe book for: {recipe}")
+            subprocess.Popen(["kantan-recipes", "--write", recipe], start_new_session=True)
         self.mood("happy")
         QTimer.singleShot(2500, lambda: self.mood("idle"))
         self.say(reply)
+
+    def recipe_for(self, ans, said, reply):
+        """The dish to put in the Recipe book after this turn, or None. The AI is asked to fill in
+        "recipe" after a yes, but doesn't always: a yes to her offer, asking outright ("put the
+        sorbet in my recipe book") or her saying it's been added counts too."""
+        offered, self.recipe_offer = self.recipe_offer, None
+        if ans.get("recipe"):
+            return ans["recipe"]
+        asked = brain.recipe_request(said)
+        if asked:
+            return asked
+        if asked == "" or brain.said_yes(said) or brain.claims_saved(reply):
+            if offered:
+                return offered
+            notes = ans.get("remember") or []
+            if brain.claims_saved(reply) and len(notes) == 1 and len(notes[0].split()) <= 6:
+                return notes[0]           # "Noted: lemon and mint sorbet" was meant for the Recipe book
+        offer = ans.get("recipe_offer")
+        if not offer and re.search(brain.RECIPE_BOOK, reply, re.I) and "?" in reply + "？":
+            offer = offered               # asked again about the same dish
+        self.recipe_offer = offer
+        return None
 
     def note(self, nid):
         note = self.mem.get(nid) if nid else None
@@ -2140,6 +2170,14 @@ def self_test():
     assert brain.pick_place(ps, ["mars"])["admin1"] == "Illinois" and brain.pick_place([], ["x"]) is None
     assert brain.parse('{"reply": "x", "recipe": " lasagne  for 4 "}')["recipe"] == "lasagne for 4"
     assert brain.parse('{"reply": "x", "recipe": ["rm"]}')["recipe"] is None
+    # the Recipe book even when the AI forgets "recipe"
+    assert brain.parse('{"reply": "x", "recipe_offer": "lemon sorbet"}')["recipe_offer"] == "lemon sorbet"
+    assert brain.said_yes("I'd like to make it later. But definitely keep it on hand")
+    assert not brain.said_yes("No thanks, not now") and not brain.said_yes("Tell me about Osaka")
+    assert brain.recipe_request("Put the lemon and mint sorbet in my recipe book") == "lemon and mint sorbet"
+    assert brain.recipe_request("add it to the recipe book") == "" and brain.recipe_request("hi") is None
+    assert brain.claims_saved("Noted! I've added the lemon and mint sorbet to the Recipe book.")
+    assert not brain.claims_saved("Would you like it in your Recipe book?")
     assert not brain.keep_note("Votes for the Green party", "I vote Green")
     assert not brain.keep_note("Wifi password is sunflower22", "Remember my wifi password is sunflower22")
     assert "impartial" in brain.personality("Kan-chan", "Sam")

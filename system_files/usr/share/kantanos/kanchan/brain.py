@@ -428,10 +428,47 @@ def parse(text, notes=()):
         lookup = {"kind": look["kind"], "query": re.sub(r"\s+", " ", str(look["query"])).strip()[:100]}
         # never a guessed answer before the look-up: just say she'd like to check
         reply = "ちょっと調べてみるね。" if re.search(r"[぀-ヿ一-鿿]", reply) else "Let me check that online for you."
-    recipe = ans.get("recipe")      # a dish for the Recipe book to write out in full (only after a yes)
-    recipe = re.sub(r"\s+", " ", recipe).strip()[:120] or None if isinstance(recipe, str) else None
+    recipe = dish(ans.get("recipe"))              # for the Recipe book to write out in full (after a yes)
+    offer = dish(ans.get("recipe_offer"))         # the dish she has just offered to put in it
     return {"reply": reply, "remember": remember,
-            "forget": forget, "helper": ans.get("helper") is True, "lookup": lookup, "recipe": recipe}
+            "forget": forget, "helper": ans.get("helper") is True, "lookup": lookup, "recipe": recipe,
+            "recipe_offer": offer}
+
+
+def dish(value):
+    if not isinstance(value, str):
+        return None
+    value = re.sub(r"\s+", " ", value).strip()[:120]
+    return value if value and value.lower() not in ("null", "none", "it", "that", "this") else None
+
+
+# ---- the Recipe book, even when the AI forgets to fill in "recipe" ---------------------------
+RECIPE_BOOK = r"(?:recipe ?book|レシピ帳|レシピブック)"
+YES = re.compile(r"(?i)\b(?:yes|yeah|yep|yup|sure|please|ok(?:ay)?|go ahead|sounds good|definitely|of course|"
+                 r"keep it|save it|add it|put it|write it|i'?d like (?:to make )?(?:it|that)|do it|why not)\b"
+                 r"|はい|うん|お願い|おねがい|保存|入れて|いれて|追加")
+NO = re.compile(r"(?i)\b(?:no|nope|nah|not now|not yet|don'?t|no thanks|never mind|maybe later)\b|いいえ|いらない|やめ")
+CLAIMS_SAVED = re.compile(r"(?i)(?:added|put|saved|wrote|written|it'?s (?:now )?in|i'?ve (?:added|put|saved))[^.?!]{0,60}"
+                          + RECIPE_BOOK + "|" + RECIPE_BOOK + r"[^。？！]{0,20}(?:入れ|追加|保存)")
+
+
+def recipe_request(text):
+    """"Put the lemon sorbet in my recipe book" -> "lemon sorbet"; "add it to the recipe book" -> ""
+    (the dish she offered); anything else -> None."""
+    m = re.search(r"(?i)\b(?:put|add|save|keep|write)\s+(?:down\s+)?(?:the\s+|a\s+|that\s+|this\s+|my\s+)?"
+                  r"(?:recipe\s+for\s+)?(.+?)\s+(?:in|into|to|on)\s+(?:my\s+|the\s+|our\s+)?" + RECIPE_BOOK, text or "")
+    if not m:
+        return "" if re.search(RECIPE_BOOK + r".{0,6}(?:に)?(?:入れて|追加|保存)", text or "") else None
+    return dish(m.group(1)) or ""
+
+
+def said_yes(text):
+    t = (text or "").strip()
+    return bool(t) and len(t) < 200 and bool(YES.search(t)) and not NO.search(t)
+
+
+def claims_saved(reply):
+    return bool(CLAIMS_SAVED.search(reply or ""))
 
 
 # ---- looking things up online (always after asking) ----------------------------------------
