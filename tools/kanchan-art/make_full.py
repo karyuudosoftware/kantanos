@@ -82,8 +82,10 @@ def main():
     pack = sys.argv[1]
     looks = json.load(open(os.path.join(HERE, "looks.json"), encoding="utf-8"))
     wanted = sys.argv[2:] or [k for k in looks if not k.startswith("_")]
+    import mouth_only
     for name in wanted:
         make(pack, name, looks[name])
+        mouth_only.fix(pack, name)          # talking changes her mouth only, never her hair
 
 
 if __name__ == "__main__":
