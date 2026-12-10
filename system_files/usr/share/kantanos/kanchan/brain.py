@@ -9,6 +9,7 @@ import json
 import os
 import re
 import sqlite3
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -341,11 +342,22 @@ def _post(url, body, headers=None, timeout=120):
 
 def complete(ep, messages, temperature=0.6, json_mode=True, timeout=120):
     if ep["kind"] == "openai":
-        body = {"model": ep["model"], "messages": messages, "temperature": temperature}
-        reply = _post(ep["url"] + "/chat/completions", body,
-                      {"Authorization": "Bearer " + ep["key"]} if ep.get("key") else None, timeout)
+        # a length limit, and JSON only where the service offers it (asked for once; if it
+        # says no, again without), so the answer ends where the reply does
+        body = {"model": ep["model"], "messages": messages, "temperature": temperature, "max_tokens": 1200}
+        if json_mode:
+            body["response_format"] = {"type": "json_object"}
+        headers = {"Authorization": "Bearer " + ep["key"]} if ep.get("key") else None
+        try:
+            reply = _post(ep["url"] + "/chat/completions", body, headers, timeout)
+        except urllib.error.HTTPError as e:
+            if e.code != 400 or "response_format" not in body:
+                raise
+            body.pop("response_format")
+            reply = _post(ep["url"] + "/chat/completions", body, headers, timeout)
         return reply["choices"][0]["message"]["content"]
-    body = {"model": ep["model"], "messages": messages, "stream": True, "options": {"temperature": temperature}}
+    body = {"model": ep["model"], "messages": messages, "stream": True,
+            "options": {"temperature": temperature, "num_predict": 1200}}
     if json_mode:
         body["format"] = "json"
     return _stream(ep["url"] + "/api/chat", body)
@@ -373,16 +385,32 @@ def _stream(url, body, quiet=300, total=900):
     return "".join(parts)
 
 
+def first_answer(text):
+    """The answer object at the start of what the model wrote. Some models (online ones above
+    all) keep writing after it: notes, the recipe again, a second copy. All of that is dropped,
+    and raw {"reply": ...} text is never shown to the person."""
+    text = re.sub(r"(?s)<think>.*?</think>", "", text or "")
+    decoder = json.JSONDecoder()
+    for m in re.finditer(r"\{", text):
+        try:
+            ans, _end = decoder.raw_decode(text, m.start())
+        except ValueError:
+            continue
+        if isinstance(ans, dict):
+            return ans
+    # cut off or broken: at least the reply itself, if it's there
+    m = re.search(r'"reply"\s*:\s*"((?:[^"\\]|\\.)*)"?', text, re.S)
+    if m:
+        try:
+            return {"reply": json.loads('"' + m.group(1).rstrip("\\") + '"')}
+        except ValueError:
+            return {"reply": m.group(1)}
+    return {"reply": "" if text.lstrip().startswith("{") else text.strip()}
+
+
 def parse(text, notes=()):
     """The model's JSON answer, cleaned up: never trusted beyond these fields."""
-    text = re.sub(r"(?s)<think>.*?</think>", "", text or "")
-    m = re.search(r"\{.*\}", text, re.S)
-    try:
-        ans = json.loads(m.group(0)) if m else {"reply": text.strip()}
-    except ValueError:
-        ans = {"reply": text.strip()}
-    if not isinstance(ans, dict):
-        ans = {"reply": str(ans)}
+    ans = first_answer(text)
     ids = {n["id"] for n in notes}
     remember = [str(r).strip()[:240] for r in (ans.get("remember") or []) if isinstance(r, str) and r.strip()][:3]
     forget = []

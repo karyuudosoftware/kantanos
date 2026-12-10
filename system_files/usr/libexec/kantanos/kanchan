@@ -2115,6 +2115,11 @@ def self_test():
     assert brain.parse('{"reply": "Hi", "forget": [1, 99]}', m.all())["forget"] == [1]
     assert brain.parse('{"reply": "x", "lookup": {"kind": "weather", "query": "Osaka"}}')["lookup"]["query"] == "Osaka"
     assert brain.parse('{"reply": "x", "lookup": {"kind": "shell", "query": "ls"}}')["lookup"] is None
+    # a model that keeps writing after its answer: only the reply shows, never the raw text
+    assert brain.parse('{ "reply": "Noted! Sorbet it is."} 12 December. Recipe: sorbet. {x} 1. Blend all i')["reply"] \
+        == "Noted! Sorbet it is."
+    assert brain.parse('{"reply": "Half an ans')["reply"] == "Half an ans"
+    assert brain.parse('{"oops": ')["reply"] == ""
     # weather: a town the AI guessed is never looked up
     wt = brain.weather_town
     assert wt("New York", "What's the weather going to be tomorrow?", [], "") == (None, False)

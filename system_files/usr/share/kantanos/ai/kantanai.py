@@ -191,16 +191,18 @@ def chat(cfg, messages, json_mode=False, images=(), context=CONTEXT, temperature
 
 
 def parse_json(text):
-    """The first {...} in an AI answer, as a dict ({} when there isn't one)."""
+    """The first {...} in an AI answer, as a dict ({} when there isn't one). Anything the model
+    wrote after it (some keep going: notes, a second copy) is ignored."""
     text = re.sub(r"(?s)<think>.*?</think>", "", text or "")
-    m = re.search(r"\{.*\}", text, re.S)
-    if not m:
-        return {}
-    try:
-        d = json.loads(m.group(0))
-        return d if isinstance(d, dict) else {}
-    except ValueError:
-        return {}
+    decoder = json.JSONDecoder()
+    for m in re.finditer(r"\{", text):
+        try:
+            d, _end = decoder.raw_decode(text, m.start())
+        except ValueError:
+            continue
+        if isinstance(d, dict):
+            return d
+    return {}
 
 
 # ---- speaking ---------------------------------------------------------------------------------
