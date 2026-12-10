@@ -14,6 +14,7 @@ downloads or ships Windows. Not for anti-cheat games (those need a real Windows 
   windows-vm setup           guided setup, or a menu of actions once Windows is installed
   windows-vm desktop         the whole Windows desktop in a window
   windows-vm app <id>        one Windows program (ids come from the app list)
+  windows-vm run-file FILE   open a Windows program file (an installer, say) in Windows
   windows-vm scan            refresh the Windows programs in the KantanOS app menu
   windows-vm start | stop | status | password | remove
 """
@@ -44,6 +45,8 @@ OVMF_CODE = "/usr/share/edk2/ovmf/OVMF_CODE_4M.secboot.qcow2"
 OVMF_VARS = "/usr/share/edk2/ovmf/OVMF_VARS_4M.secboot.qcow2"   # Microsoft keys enrolled
 UNIT = "kantanos-windows-vm.service"
 SETUP_UNIT = "kantanos-windows-setup"
+PENDING = os.path.join(XDG_CONFIG, "kantanos", "windows-vm-pending")   # file to open once setup is done
+INBOX = os.path.join(HOME, ".cache", "kantanos", "windows-inbox")      # copies of files from outside home
 MS_DOWNLOAD = "https://www.microsoft.com/software-download/windows11"
 # Microsoft's published install key for Windows 11 Pro. It only chooses the edition (Pro is
 # needed for Remote Desktop); Windows stays unactivated until the user enters their own key.
@@ -437,6 +440,99 @@ def open_app(app_id):
     run_with_wait(cfg, name, SHARED_HOME + [f"/app:program:{path},name:{name}", "/wm-class:kantanos-windows"])
 
 
+def windows_path(path):
+    """A KantanOS file as Windows sees it (the home folder is \\\\tsclient\\home), or None when
+    the file is outside the home folder."""
+    path, home = os.path.realpath(path), os.path.realpath(HOME)
+    if not path.startswith(home + os.sep):
+        return None
+    return "\\\\tsclient\\home\\" + os.path.relpath(path, home).replace("/", "\\")
+
+
+def run_file_script(win_path, in_place=False):
+    """PowerShell, run inside Windows, that opens one file from KantanOS: copied to Windows' own
+    disk first (programs started from a network folder get a security warning, and some
+    installers refuse to run from one), .msi through the Windows Installer, and waits until the
+    program has finished so KantanOS knows when to look for new programs. A program that needs
+    the files next to it (a portable program's folder with its .dll files) runs where it is."""
+    src = win_path.replace("'", "''")
+    if in_place:
+        return (f"$src = '{src}'\n"
+                "Start-Process -FilePath $src -WorkingDirectory (Split-Path $src) -Wait\n")
+    return ("$ErrorActionPreference = 'Stop'\n"
+            f"$src = '{src}'\n"
+            "$dir = Join-Path $env:TEMP 'KantanOS'\n"
+            "New-Item -ItemType Directory -Force $dir | Out-Null\n"
+            "$file = Join-Path $dir (Split-Path $src -Leaf)\n"
+            "Copy-Item -LiteralPath $src -Destination $file -Force\n"
+            "if ($file -like '*.msi') {\n"
+            "    Start-Process msiexec.exe -ArgumentList ('/i \"' + $file + '\"') -Wait\n"
+            "} else {\n"
+            "    Start-Process -FilePath $file -WorkingDirectory $dir -Wait\n"
+            "}\n")
+
+
+def encoded(script):
+    """PowerShell's -EncodedCommand form: no quotes or commas for FreeRDP's /app option to trip on."""
+    import base64
+    return base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+
+
+def run_file(path):
+    """Opens a Windows program file (usually an installer) in Windows, then puts whatever it
+    installed in the KantanOS app menu. Before Windows is set up, it starts the setup and opens
+    the file by itself once Windows is ready."""
+    path = os.path.abspath(path)
+    if not os.path.isfile(path):
+        error(f"KantanOS can't find {os.path.basename(path)} any more. Was it moved or deleted?")
+        return 1
+    if not load().get("installed"):
+        setup()
+        if unit_active(SETUP_UNIT + ".service"):
+            os.makedirs(os.path.dirname(PENDING), exist_ok=True)
+            with open(PENDING, "w", encoding="utf-8") as f:
+                f.write(path)
+            notify("Setting up Windows", f"When Windows is ready, {os.path.basename(path)} opens in it by itself.")
+        return 0
+    cfg = load()
+    folder = os.path.dirname(path)
+    in_place = path.lower().endswith(".exe") and any(f.lower().endswith(".dll") for f in os.listdir(folder))
+    win = windows_path(path)
+    if win is None and in_place:
+        error("This program needs the files in its folder, and Windows can only see your home folder. "
+              "Copy the whole folder into your home folder (Downloads, for example), then try again.")
+        return 1
+    if win is None:            # on a USB stick, for example: Windows only sees the home folder
+        os.makedirs(INBOX, exist_ok=True)
+        copy = os.path.join(INBOX, os.path.basename(path))
+        shutil.copy2(path, copy)
+        win = windows_path(copy)
+    name = re.sub(r"[,\r\n]", " ", os.path.splitext(os.path.basename(path))[0]).strip() or "Windows program"
+    before = set(read_apps())
+    ps = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+    run_with_wait(cfg, name, SHARED_HOME + [
+        f"/app:program:{ps},name:{name},cmd:-NoProfile -WindowStyle Hidden -EncodedCommand {encoded(run_file_script(win, in_place))}",
+        "/wm-class:kantanos-windows"])
+    scan(quiet=True)
+    new = [n for i, (n, _p) in read_apps().items() if i not in before]
+    if new:
+        notify(f"{new[0]} is ready" if len(new) == 1 else f"{len(new)} new Windows programs are ready",
+               "Find it in the app menu or with search. It opens in Windows by itself, as a normal window.")
+    return 0
+
+
+def run_pending():
+    """After setup: the program someone picked "Real Windows" for while Windows was installing."""
+    try:
+        with open(PENDING, encoding="utf-8") as f:
+            path = f.read().strip()
+        os.unlink(PENDING)
+    except OSError:
+        return
+    if path and os.path.isfile(path):
+        run_file(path)
+
+
 def open_desktop():
     cfg = need_installed()
     run_with_wait(cfg, "Windows", SHARED_HOME + ["/dynamic-resolution", "/size:1600x900", "/title:Windows",
@@ -473,12 +569,30 @@ def write_entries():
             os.unlink(os.path.join(APPS, f))
     desktop_entry(os.path.join(APPS, "kantanos-winvm-desktop.desktop"), "Windows",
                   "The whole Windows desktop in a window", "kantan-windows vm desktop", "computer")
+    quick = wine_names()
     for app_id, (name, _path) in read_apps().items():
         clean = re.sub(r"[\r\n]", " ", name).strip() or "Windows program"
+        if clean.lower() in quick:     # also installed with Quick start: tell the two apart
+            clean += " (Real Windows)"
         icon = os.path.join(DATA, "scan", "icons", app_id + ".png")
         desktop_entry(os.path.join(APPS, f"kantanos-winvm-{app_id}.desktop"), clean,
-                      "Windows program", f"kantan-windows vm app {app_id}",
+                      "Windows program (opens in Real Windows)", f"kantan-windows vm app {app_id}",
                       icon if os.path.exists(icon) else "wine")
+
+
+def wine_names():
+    """Names of the programs installed with Quick start (Wine makes their app menu entries)."""
+    names = set()
+    for root, _dirs, files in os.walk(os.path.join(APPS, "wine")):
+        for f in files:
+            if f.endswith(".desktop"):
+                try:
+                    m = re.search(r"^Name=(.+)$", open(os.path.join(root, f), encoding="utf-8").read(), re.M)
+                except (OSError, UnicodeDecodeError):
+                    m = None
+                if m:
+                    names.add(m.group(1).strip().lower())
+    return names
 
 
 def scan(quiet=False):
@@ -879,7 +993,9 @@ def install():
     save(cfg)
     scan(quiet=True)
     notify("Windows is ready",
-           "“Windows” is in the app menu. Install programs there, and they appear in the app menu and search too.")
+           "Double-click a Windows program and pick “Real Windows”. It opens as a normal window, "
+           "and what it installs appears in the app menu and search.")
+    run_pending()
     return 0
 
 
@@ -935,6 +1051,15 @@ def selftest():
     """Boots the VM firmware with its TPM for a few seconds (no Windows needed), and builds a
     sample answers disc. Used by the image checks and when testing KantanOS."""
     global DATA
+    # Opening a file in Windows: where Windows finds it, and the PowerShell that opens it
+    assert windows_path(os.path.join(HOME, "Downloads", "Pot Player's setup.exe")) \
+        == "\\\\tsclient\\home\\Downloads\\Pot Player's setup.exe"
+    assert windows_path("/run/media/usb/setup.exe") is None
+    import base64
+    script = run_file_script("\\\\tsclient\\home\\Downloads\\Pot Player's setup.exe")
+    assert "$src = '\\\\tsclient\\home\\Downloads\\Pot Player''s setup.exe'" in script
+    assert base64.b64decode(encoded(script)).decode("utf-16-le") == script
+    assert "," not in encoded(script) and "\"" not in encoded(script)
     keep = DATA
     with tempfile.TemporaryDirectory() as tmp:
         DATA = tmp
@@ -974,6 +1099,8 @@ def main():
         open_desktop()
     elif cmd == "app" and len(sys.argv) > 2:
         open_app(sys.argv[2])
+    elif cmd == "run-file" and len(sys.argv) > 2:
+        sys.exit(run_file(sys.argv[2]))
     elif cmd == "scan":
         scan()
     elif cmd == "start":

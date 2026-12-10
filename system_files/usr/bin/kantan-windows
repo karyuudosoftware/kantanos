@@ -3,7 +3,9 @@
 # its own C: drive (shown in Files as "C: (Windows)"). Programs installed this way get
 # shortcuts in the app menu and in search, like any other app.
 #
-#   kantan-windows run <file.exe|file.msi> [args]   install or start a Windows program
+#   kantan-windows run <file.exe|file.msi>          ask how to open it: Quick start (Wine) or
+#                                                     Real Windows (/usr/libexec/kantanos/windows-open)
+#   kantan-windows wine <file.exe|file.msi> [args]  install or start a Windows program with Wine
 #   kantan-windows setup                              create the Windows space (automatic)
 #   kantan-windows c-drive                            open C: in Files
 #   kantan-windows settings                           Wine settings (Windows version, drives)
@@ -60,9 +62,15 @@ setup() {
 
 case "${1:-}" in
     run)
+        # Double-clicked in Files: ask which way, in plain words (a window, never a terminal)
+        shift
+        [ -n "${1:-}" ] && [ -f "$1" ] || { echo "usage: kantan-windows run <file.exe|file.msi>"; exit 2; }
+        exec /usr/libexec/kantanos/windows-open "$1"
+        ;;
+    wine)
         shift
         file="${1:-}"
-        [ -n "$file" ] && [ -f "$file" ] || { echo "usage: kantan-windows run <file.exe|file.msi>"; exit 2; }
+        [ -n "$file" ] && [ -f "$file" ] || { echo "usage: kantan-windows wine <file.exe|file.msi>"; exit 2; }
         shift
         setup
         case "${file,,}" in
@@ -110,7 +118,7 @@ case "${1:-}" in
         exec /usr/libexec/kantanos/windows-vm "$@"
         ;;
     *)
-        echo "usage: kantan-windows run <file> | setup | c-drive | settings | install-notepadpp | vm"
+        echo "usage: kantan-windows run <file> | wine <file> | setup | c-drive | settings | install-notepadpp | vm"
         exit 2
         ;;
 esac

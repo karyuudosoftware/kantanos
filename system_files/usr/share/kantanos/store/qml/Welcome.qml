@@ -285,11 +285,11 @@ ApplicationWindow {
                 Lead { text: "KantanOS can run many Windows programs right on the desktop. For the few that won't, it can run real Windows quietly in the background, and those programs still open as normal windows." }
                 GridLayout {
                     columns: 3; columnSpacing: 14; rowSpacing: 14; Layout.fillWidth: true
-                    InfoCard { emoji: "1️⃣"; heading: "Most programs: just open them"; body: "Download the program's installer (.exe or .msi) and double-click it. It then shows up in your app menu like any other app." }
-                    InfoCard { emoji: "2️⃣"; heading: "The rest: Windows inside KantanOS"; body: "Set up once with Windows 11 from Microsoft's website and your own Windows license. KantanOS does the installing for you." }
-                    InfoCard { emoji: "3️⃣"; heading: "You won't notice the difference"; body: "Those programs open in their own windows on your desktop, not inside a box, and can use your files. Windows sleeps when you're not using it." }
+                    InfoCard { emoji: "1️⃣"; heading: "Double-click, then pick a way"; body: "Double-click the program's installer (.exe or .msi). KantanOS asks how to open it: <b>Quick start</b> or <b>Real Windows</b>. Not sure? Pick the one marked “Best choice”." }
+                    InfoCard { emoji: "⚡"; heading: "Quick start (with Wine)"; body: "<b>Wine</b> is a free helper built in, so KantanOS can understand Windows programs by itself. It starts in seconds, but not every program works with it." }
+                    InfoCard { emoji: "🪟"; heading: "Real Windows"; body: "A real Windows 11, hidden in the background. Set it up <b>once</b> with your own license. After that almost every program works, opens as a normal window and appears in your app menu." }
                 }
-                InfoCard { Layout.fillHeight: false; body: "⚠️  Games with anti-cheat protection (some online shooters, for example) need a PC that runs Windows itself." }
+                InfoCard { Layout.fillHeight: false; body: "💡  If a program doesn't work right with Quick start, double-click its installer again and pick Real Windows. You can also right-click it and choose “Open this Windows program”.<br>⚠️  Games with anti-cheat protection (some online shooters, for example) need a PC that runs Windows itself." }
                 RowLayout {
                     spacing: 12; Layout.topMargin: 4
                     Btn { text: "Set up Windows programs"; onClicked: win.run(["kantan-windows", "vm", "setup"]) }

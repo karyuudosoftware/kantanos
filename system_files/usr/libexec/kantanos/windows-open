@@ -1,0 +1,132 @@
+#!/usr/bin/python3
+"""KantanOS: what happens when someone double-clicks a Windows program (.exe or .msi).
+
+A window asks, in plain words, which way to open it:
+  Quick start   with Wine, right on KantanOS (starts in seconds; works with many programs)
+  Real Windows  in the Windows virtual machine (works with almost everything; set up once)
+The best choice is marked: Real Windows once it is set up, Quick start before that.
+
+  windows-open FILE           ask, then open FILE that way
+  windows-open --self-test
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+STORE = os.environ.get("KANTAN_STORE_DIR", "/usr/share/kantanos/store")
+LOOKS = os.environ.get("KANTAN_KANCHAN_LOOKS", "/usr/share/kantanos/helper/characters/kan-chan/looks")
+XDG_CONFIG = os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))
+VM_CONF = os.path.join(XDG_CONFIG, "kantanos", "windows-vm.json")
+SETUP_UNIT = "kantanos-windows-setup.service"
+OUTFIT = "techwear-2"          # the same Kan-chan as on the Welcome tour's Windows page
+
+
+def vm_state():
+    """("ready" | "installing" | "setup" | "cannot", reason): can this PC use Real Windows?"""
+    try:
+        with open(VM_CONF, encoding="utf-8") as f:
+            if json.load(f).get("installed"):
+                return "ready", ""
+    except (OSError, ValueError):
+        pass
+    try:
+        if subprocess.run(["systemctl", "--user", "is-active", "--quiet", SETUP_UNIT],
+                          capture_output=True).returncode == 0:
+            return "installing", ""
+    except OSError:
+        pass
+    if not os.access("/dev/kvm", os.R_OK | os.W_OK):
+        return "cannot", "it needs “virtualization” turned on in the PC's firmware settings (BIOS)."
+    try:
+        mem_kb = int(re.search(r"MemTotal:\s+(\d+)", open("/proc/meminfo").read()).group(1))
+    except (OSError, AttributeError):
+        mem_kb = 0
+    if mem_kb and mem_kb < 7_500_000:
+        return "cannot", "it needs at least 8 GB of memory."
+    return "setup", ""
+
+
+def command(how, path):
+    """What to run for a choice."""
+    if how == "quick":
+        return ["kantan-windows", "wine", path]
+    if how == "windows":
+        return ["kantan-windows", "vm", "run-file", path]
+    return None
+
+
+def self_test():
+    assert command("quick", "/a b.exe") == ["kantan-windows", "wine", "/a b.exe"]
+    assert command("windows", "/x.msi") == ["kantan-windows", "vm", "run-file", "/x.msi"]
+    assert command("cancel", "/x.msi") is None
+    assert vm_state()[0] in ("ready", "installing", "setup", "cannot")
+    assert os.path.isfile(os.path.join(STORE, "qml", "WindowsOpen.qml"))
+    assert os.path.isfile(os.path.join(LOOKS, OUTFIT, "full", "idle.png"))
+    print("ok")
+    return 0
+
+
+def main():
+    args = sys.argv[1:]
+    if args[:1] == ["--self-test"]:
+        return self_test()
+    if len(args) != 1:
+        print(__doc__)
+        return 2
+    path = os.path.abspath(args[0])
+    shot = os.environ.get("KANTAN_WINDOW_SHOT", "")      # tests: "path:seconds"
+    if not os.path.isfile(path) and not shot:
+        print(f"no such file: {path}")
+        return 2
+
+    sys.path.insert(0, STORE)
+    from PySide6.QtCore import QObject, QUrl, Slot
+    from PySide6.QtGui import QGuiApplication, QIcon
+    from PySide6.QtQml import QQmlApplicationEngine
+    import storelib
+    import storeui
+
+    app = QGuiApplication(sys.argv[:1])
+    app.setApplicationName("Windows programs")
+    app.setDesktopFileName("kantanos-windows-program")
+    app.setWindowIcon(QIcon.fromTheme("wine"))
+
+    class Chooser(QObject):
+        @Slot(str)
+        def choose(self, how):
+            cmd = command(how, path)
+            if cmd:
+                subprocess.Popen(cmd, start_new_session=True,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            app.quit()
+
+    pic = ""
+    src = os.path.join(LOOKS, OUTFIT, "full", "idle.png")
+    if os.path.isfile(src):
+        out = os.path.abspath(os.path.join(storelib.CACHE, "..", "welcome", f"{OUTFIT}.png"))
+        pic = QUrl.fromLocalFile(os.path.abspath(storeui.crop_top(src, 0.70, out))).toString()
+    state, reason = vm_state()
+    chooser = Chooser()
+    engine = QQmlApplicationEngine()
+    storeui.setup_engine(engine)
+    ctx = engine.rootContext()
+    ctx.setContextProperty("chooser", chooser)
+    ctx.setContextProperty("fileName", os.path.basename(path))
+    ctx.setContextProperty("vmState", os.environ.get("KANTAN_VM_STATE", state))      # tests can pick
+    ctx.setContextProperty("vmReason", reason)
+    ctx.setContextProperty("kanchanPic", pic)
+    engine.load(QUrl.fromLocalFile(os.path.join(STORE, "qml", "WindowsOpen.qml")))
+    if not engine.rootObjects():
+        return 1
+    if shot:
+        from PySide6.QtCore import QTimer
+        out, secs = shot.rsplit(":", 1)
+        win = engine.rootObjects()[0]
+        QTimer.singleShot(int(float(secs) * 1000), lambda: (win.grabWindow().save(out), app.quit()))
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)
