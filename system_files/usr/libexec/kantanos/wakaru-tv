@@ -132,7 +132,21 @@ def start():
 
 
 # ---- the download window ----------------------------------------------------------------------
-def setup_window(p, update=False):
+def already_open():
+    """True when another copy of this window is already downloading (someone clicked the menu entry
+    again because nothing seemed to happen): two downloads into the same file would spoil it."""
+    import fcntl
+    global _LOCK
+    os.makedirs(BASE, exist_ok=True)
+    _LOCK = open(os.path.join(BASE, ".wakaru-setup.lock"), "w")
+    try:
+        fcntl.flock(_LOCK, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except OSError:
+        return True
+
+
+def setup_window(p, update=False, autostart=False):
     import threading
 
     from PySide6.QtCore import QObject, Qt, Signal
@@ -214,9 +228,31 @@ def setup_window(p, update=False):
     bridge.percent.connect(lambda v: (bar.show(), bar.setValue(v)))
 
     def launch():
+        """Starts Wakaru TV and keeps this window up saying so until its own window has had time to
+        appear (the first start takes a while, and an empty screen looks like nothing happened)."""
+        from PySide6.QtCore import QTimer
         w.launch = True
-        w.close()
-        app.quit()
+        go.setEnabled(False)
+        old.setEnabled(False)
+        go.setText("Opening…")
+        if not status.text().startswith("<b>All set"):
+            status.setText("Opening Wakaru TV… the first start can take a minute.")
+        try:
+            w.child = subprocess.Popen([os.path.join(APP, "wakaru-tv.sh")], start_new_session=True)
+        except OSError as e:
+            w.launch = False
+            done(f"Wakaru TV couldn't start ({e}).")
+            return
+        waited = [0]
+
+        def check():
+            waited[0] += 1
+            if w.child.poll() is not None or waited[0] >= 25:   # it closed (its own message box says why) or 25 s passed
+                w.close()
+                app.quit()
+            else:
+                QTimer.singleShot(1000, check)
+        QTimer.singleShot(1000, check)
 
     def done(err):
         if err:
@@ -226,7 +262,7 @@ def setup_window(p, update=False):
             go.setText("Download")
             return
         bar.hide()
-        status.setText("<b>All set.</b>")
+        status.setText("<b>All set.</b> Opening Wakaru TV… the first start can take a minute.")
         launch()                                    # straight into Wakaru TV
 
     def begin():
@@ -239,9 +275,12 @@ def setup_window(p, update=False):
     bridge.finished.connect(done)
     go.clicked.connect(begin)
     old.clicked.connect(launch)
-    w.status, w.launch, w.begin = status, False, begin
+    w.status, w.launch, w.begin, w.child = status, False, begin, None
     w.resize(1000, 560)
     w.show()
+    if autostart:                                   # the first time, clicking Wakaru TV means "get it": start at once
+        begin()
+        status.setText("Starting the download… (Close stops it; it goes on from here next time.)")
     return app, w
 
 
@@ -308,11 +347,13 @@ def main():
     have = installed_version()
     if have == p["version"] and "--setup" not in args:
         start()
-    app, w = setup_window(p, update=bool(have) and have != p["version"] and "--setup" not in args)
-    code = app.exec()
-    if w.launch and installed_version():
-        start()
-    return code
+    if already_open():
+        subprocess.run(["notify-send", "-a", "Wakaru TV", "-i", ICON, "Wakaru TV is still getting ready",
+                        "Its window is already open: the download carries on there."], check=False)
+        return 0
+    update = bool(have) and have != p["version"] and "--setup" not in args
+    app, w = setup_window(p, update=update, autostart=not update)
+    return app.exec()
 
 
 if __name__ == "__main__":
