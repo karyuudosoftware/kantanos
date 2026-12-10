@@ -1,4 +1,10 @@
 [
+  {"id": "2026-12-10-wakaru-tv-0-56-4",
+   "title": "Wakaru TV 0.56.4: smoother, and better on older PCs",
+   "text": "Wakaru TV's lists of Japanese shows load again from outside Japan, and ABEMA's lists fill in even on slower PCs. Older processors with a graphics card (like a GTX 900 series) now use the graphics card for speech, so subtitles for shows without captions are far better, and reading on-screen titles no longer makes the picture stutter. The setup guide adds an optional free Microsoft Translator step after DeepL, and sign-up pages open in your normal web browser. The first time you open Wakaru TV it now downloads by itself and shows a small \"Opening…\" window. Japanese TV offers the new version the next time it opens."},
+  {"id": "2026-12-10-kanchan-and-fixes",
+   "title": "Kan-chan talks more naturally, and small fixes",
+   "text": "When Kan-chan talks, only her mouth moves now, and you only see her reply even if the AI keeps writing. Recipes she finds always reach the Recipe book. The App Store search finds as many apps as the old app store did, the Stats widget shows your graphics card, and the KantanOS logo now reads \"By Karyuudo Software\" and \"Built with Claude\"."},
   {"id": "2026-12-10-windows-programs-choice",
    "title": "Windows programs: pick Quick start or Real Windows",
    "text": "Double-click a Windows program (.exe or .msi) and a window now asks how to open it, in plain words. Quick start uses Wine, a free helper built into KantanOS: it starts in seconds but doesn't work with every program. Real Windows uses the Windows 11 that runs hidden in the background: almost everything works, and what you install appears in your app menu, with no Windows desktop to deal with. The best choice is marked. If Windows isn't set up yet, picking Real Windows sets it up once and then opens the program in it by itself. If a program doesn't work one way, double-click it again and pick the other, or right-click it and choose \"Open this Windows program\"."},
