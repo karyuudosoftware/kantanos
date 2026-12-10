@@ -1,0 +1,30 @@
+#!/usr/bin/bash
+# KantanOS: the graphics card's numbers, for the Stats widget in the top bar when KDE's own
+# statistics service can't read the card. One line:
+#   usage% vram-used-bytes vram-total-bytes temperature-C power-W speed-MHz |name
+# NVIDIA through nvidia-smi (the driver's own tool), AMD through its files in /sys. Prints
+# nothing and exits 1 when there's no card it can read (Intel, or NVIDIA without its driver).
+n() { local v="${1//[^0-9.]/}"; v="${v%%.*}"; echo "${v:-0}"; }     # a whole number; "[N/A]" -> 0
+
+if command -v nvidia-smi >/dev/null 2>&1; then
+    line=$(timeout 4 nvidia-smi -i 0 --format=csv,noheader,nounits \
+        --query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,clocks.gr,name 2>/dev/null)
+    if [ -n "$line" ]; then
+        IFS=',' read -r use mused mtotal temp power clock name <<<"$line"
+        mused=$(n "$mused"); mtotal=$(n "$mtotal")
+        echo "$(n "$use") $(( ${mused:-0} * 1048576 )) $(( ${mtotal:-0} * 1048576 ))" \
+             "$(n "$temp") $(n "$power") $(n "$clock") |${name# }"
+        exit 0
+    fi
+fi
+
+for dev in /sys/class/drm/card[0-9]*/device; do
+    [ -r "$dev/gpu_busy_percent" ] || continue
+    temp=$(cat "$dev"/hwmon/hwmon*/temp1_input 2>/dev/null | head -n1)
+    power=$(cat "$dev"/hwmon/hwmon*/power1_average 2>/dev/null | head -n1)
+    echo "$(n "$(cat "$dev/gpu_busy_percent")") $(n "$(cat "$dev/mem_info_vram_used" 2>/dev/null)")" \
+         "$(n "$(cat "$dev/mem_info_vram_total" 2>/dev/null)") $(( $(n "${temp:-0}") / 1000 ))" \
+         "$(( $(n "${power:-0}") / 1000000 )) 0 |AMD Radeon"
+    exit 0
+done
+exit 1

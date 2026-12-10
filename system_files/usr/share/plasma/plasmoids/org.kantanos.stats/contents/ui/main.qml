@@ -65,13 +65,38 @@ PlasmoidItem {
     Sensors.Sensor { id: load5; sensorId: "cpu/loadaverages/loadaverage5" }
     Sensors.Sensor { id: load15; sensorId: "cpu/loadaverages/loadaverage15" }
 
-    Sensors.Sensor { id: gpuUsage; sensorId: "gpu/gpu1/usage" }
-    Sensors.Sensor { id: gpuName; sensorId: "gpu/gpu1/name" }
-    Sensors.Sensor { id: gpuVramUsed; sensorId: "gpu/gpu1/usedVram" }
-    Sensors.Sensor { id: gpuVramTotal; sensorId: "gpu/gpu1/totalVram" }
-    Sensors.Sensor { id: gpuTemp; sensorId: "gpu/gpu1/temperature" }
-    Sensors.Sensor { id: gpuPower; sensorId: "gpu/gpu1/power" }
-    Sensors.Sensor { id: gpuFreq; sensorId: "gpu/gpu1/coreFrequency" }
+    Sensors.Sensor { id: ksGpuUsage; sensorId: "gpu/gpu1/usage" }
+    Sensors.Sensor { id: ksGpuName; sensorId: "gpu/gpu1/name" }
+    Sensors.Sensor { id: ksGpuVramUsed; sensorId: "gpu/gpu1/usedVram" }
+    Sensors.Sensor { id: ksGpuVramTotal; sensorId: "gpu/gpu1/totalVram" }
+    Sensors.Sensor { id: ksGpuTemp; sensorId: "gpu/gpu1/temperature" }
+    Sensors.Sensor { id: ksGpuPower; sensorId: "gpu/gpu1/power" }
+    Sensors.Sensor { id: ksGpuFreq; sensorId: "gpu/gpu1/coreFrequency" }
+    // KDE's service doesn't always read the card (NVIDIA above all): then gpu-stats asks the
+    // driver directly, every two seconds, and these give whichever has the numbers
+    readonly property bool ksGpu: typeof ksGpuUsage.value === "number" || num(ksGpuVramTotal.value) > 0
+    property var gpuAlt: null            // [usage, vramUsed, vramTotal, temp, power, speed, name]
+    readonly property string gpuCommand: "/usr/libexec/kantanos/gpu-stats"
+    function gpuValue(sensor, i) { return ksGpu ? sensor.value : (gpuAlt ? gpuAlt[i] : undefined) }
+    QtObject { id: gpuUsage; readonly property var value: root.gpuValue(ksGpuUsage, 0) }
+    QtObject { id: gpuVramUsed; readonly property var value: root.gpuValue(ksGpuVramUsed, 1) }
+    QtObject { id: gpuVramTotal; readonly property var value: root.gpuValue(ksGpuVramTotal, 2) }
+    QtObject { id: gpuTemp; readonly property var value: root.gpuValue(ksGpuTemp, 3) }
+    QtObject { id: gpuPower; readonly property var value: root.gpuValue(ksGpuPower, 4) }
+    QtObject { id: gpuFreq; readonly property var value: root.gpuValue(ksGpuFreq, 5) }
+    QtObject { id: gpuName; readonly property var value: root.gpuValue(ksGpuName, 6) }
+    function readGpu(out, code) {
+        var parts = out.trim().split("|")
+        var f = (parts[0] || "").trim().split(/\s+/).map(function(x) { return parseFloat(x) || 0 })
+        gpuAlt = (code !== 0 || f.length < 6) ? null : f.slice(0, 6).concat([(parts[1] || "").trim()])
+    }
+    Timer {
+        // every two seconds once it reads the card; otherwise only once a minute (no card it
+        // can read, or the driver still starting)
+        interval: root.gpuAlt !== null ? 2000 : 60000; repeat: true; triggeredOnStart: true
+        running: !root.ksGpu && (root.cfg.showGpu || root.expanded)
+        onTriggered: shell.run(root.gpuCommand)
+    }
 
     Sensors.Sensor { id: memUsedPct; sensorId: "memory/physical/usedPercent" }
     Sensors.Sensor { id: memUsed; sensorId: "memory/physical/used" }
@@ -93,7 +118,7 @@ PlasmoidItem {
 
     Sensors.Sensor { id: uptime; sensorId: "os/system/uptime" }
 
-    readonly property bool hasGpu: typeof gpuUsage.value === "number" || num(gpuVramTotal.value) > 0
+    readonly property bool hasGpu: ksGpu || gpuAlt !== null
     readonly property bool hasTemp: num(cpuTemp.value) > 0
     readonly property real memSystem: Math.max(0, num(memUsed.value) - num(memApps.value))   // kernel, drivers
     readonly property real memCached: num(memCache.value) + num(memBuffer.value)
@@ -191,6 +216,7 @@ PlasmoidItem {
             disconnectSource(source)
             if (source === root.dfCommand) root.readDrives(data.stdout || "")
             else if (source === root.topCommand) root.readApps(data.stdout || "")
+            else if (source === root.gpuCommand) root.readGpu(data.stdout || "", data["exit code"])
             else if (source === root.infoCommand) {
                 var f = (data.stdout || "").split("\n")
                 root.threads = Math.max(1, parseInt(f[0]) || 1)
