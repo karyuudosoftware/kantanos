@@ -27,7 +27,8 @@ import sys
 import threading
 import time
 
-sys.path.insert(0, os.environ.get("KANTANOS_TV_LIB", "/usr/share/kantanos/tv"))  # KantanIPTV.exe sets this
+LIB = os.environ.get("KANTANOS_TV_LIB", "/usr/share/kantanos/tv")   # KantanIPTV.exe sets this
+sys.path.insert(0, LIB)
 import guide  # noqa: E402
 import lineup  # noqa: E402
 import recorder  # noqa: E402
@@ -649,7 +650,7 @@ class Panel(QFrame):
                            "QCheckBox::indicator { width: 24px; height: 24px; border-radius: 6px; "
                            "border: 2px solid #9fb3c8; background: rgba(255,255,255,18); } "
                            "QCheckBox::indicator:checked { background: #8ec5ff; border-color: #8ec5ff; "
-                           "image: url(/usr/share/kantanos/tv/check-dark.svg); } "
+                           f"image: url({LIB.replace(chr(92), '/')}/check-dark.svg); }} "
                            "QCheckBox::indicator:focus { border-color: white; } "
                            "QListWidget { background: rgba(255,255,255,12); "
                            "color: white; border: none; border-radius: 10px; } QListWidget::item { padding: 12px; } "
