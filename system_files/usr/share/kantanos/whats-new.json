@@ -1,7 +1,7 @@
 [
-  {"id": "2026-12-10-wakaru-tv-0-56-4",
-   "title": "Wakaru TV 0.56.4: smoother, and better on older PCs",
-   "text": "Wakaru TV's lists of Japanese shows load again from outside Japan, and ABEMA's lists fill in even on slower PCs. Older processors with a graphics card (like a GTX 900 series) now use the graphics card for speech, so subtitles for shows without captions are far better, and reading on-screen titles no longer makes the picture stutter. The setup guide adds an optional free Microsoft Translator step after DeepL, and sign-up pages open in your normal web browser. The first time you open Wakaru TV it now downloads by itself and shows a small \"Opening…\" window. Japanese TV offers the new version the next time it opens."},
+  {"id": "2026-12-10-wakaru-tv-0-56-5",
+   "title": "Wakaru TV 0.56.5: smoother, better on older PCs, and ABEMA plays",
+   "text": "Wakaru TV's lists of Japanese shows load again from outside Japan, ABEMA's lists fill in even on slower PCs, and ABEMA shows play again: Play opens the show's page, and the episode you pick there plays with subtitles. Older processors with a graphics card (like a GTX 900 series) now use the graphics card for speech, so subtitles for shows without captions are far better, and reading on-screen titles no longer makes the picture stutter. The setup guide adds an optional free Microsoft Translator step after DeepL, and sign-up pages open in your normal web browser. The first time you open Wakaru TV it now downloads by itself and shows a small \"Opening…\" window. Japanese TV offers the new version the next time it opens."},
   {"id": "2026-12-10-kanchan-and-fixes",
    "title": "Kan-chan talks more naturally, and small fixes",
    "text": "When Kan-chan talks, only her mouth moves now, and you only see her reply even if the AI keeps writing. Recipes she finds always reach the Recipe book. The App Store search finds as many apps as the old app store did, the Stats widget shows your graphics card, and the KantanOS logo now reads \"By Karyuudo Software\" and \"Built with Claude\"."},

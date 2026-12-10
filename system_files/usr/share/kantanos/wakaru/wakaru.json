@@ -1,6 +1,6 @@
 {
- "version": "0.56.4",
- "url": "https://github.com/karyuudosoftware/wakaru-tv-releases/releases/download/v0.56.4/WakaruTV-0.56.4-linux-x64.tar.gz",
- "sha256": "61326b8d1667e04ebee918de0d2dfefb0cfa9facd52543305c8890e28f7f61d8",
- "size": 1269587871
+ "version": "0.56.5",
+ "url": "https://github.com/karyuudosoftware/wakaru-tv-releases/releases/download/v0.56.5/WakaruTV-0.56.5-linux-x64.tar.gz",
+ "sha256": "0c19123c7963a5975425eb4498b7417100110fe1f7f943daf5c0ef40f230d4c3",
+ "size": 1269587635
 }
