@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """KantanOS: Wakaru TV, Japanese TV (TVer) and the family's own Japanese videos with English subtitles,
-including subtitles written from speech when a show has none. Made by the family (karyuudosoftware).
+including subtitles written from speech when a show has none. Made by Karyuudo Software.
 
 The first time, a window downloads the pinned Linux build (/usr/share/kantanos/wakaru/wakaru.json,
 about 1.2 GB with its speech models), checks it against its SHA-256 and unpacks it into
@@ -206,7 +206,7 @@ def setup_window(p, update=False):
     row.addWidget(close)
     row.addWidget(go)
     lay.addLayout(row)
-    lay.addWidget(QLabel(f"<small>Wakaru TV {p['version']} · made by the family · downloads: "
+    lay.addWidget(QLabel(f"<small>Wakaru TV {p['version']} · made by Karyuudo Software · downloads: "
                          "<a href='https://github.com/karyuudosoftware/wakaru-tv-releases'>"
                          "github.com/karyuudosoftware/wakaru-tv-releases</a></small>", openExternalLinks=True))
     bridge = Bridge(w)
