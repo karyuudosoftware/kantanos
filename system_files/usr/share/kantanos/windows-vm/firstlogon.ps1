@@ -7,6 +7,7 @@ $src = Split-Path -Parent $MyInvocation.MyCommand.Path
 New-Item -ItemType Directory -Force C:\kantanos | Out-Null
 Start-Transcript C:\kantanos\firstlogon.log
 Copy-Item "$src\scan.ps1" C:\kantanos\ -Force
+& "$src\signout-task.ps1"
 
 function Set-Reg($path, $name, $value) {
     if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
@@ -19,6 +20,14 @@ Get-NetFirewallRule -Group '@FirewallAPI.dll,-28752' | Enable-NetFirewallRule
 # Let KantanOS open single programs in their own windows (RemoteApp)
 Set-Reg 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Terminal Server\TSAppAllowList' fDisabledAllowList 1
 Set-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services' fAllowUnlistedRemotePrograms 1
+
+# No "Do you want to allow this app to make changes?" box (the owner's choice: picking "Real
+# Windows" for a file is the yes). The box can't be answered through single-program windows: the
+# full-screen kind can stay hidden and the window kind ignores the mouse and keyboard, so
+# installers sat waiting forever. This is the "Never notify" step of Windows' own slider; UAC
+# itself stays on, so Windows' own apps and the Store keep working. It only affects this VM.
+Set-Reg 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' ConsentPromptBehaviorAdmin 0
+Set-Reg 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' PromptOnSecureDesktop 0
 
 # Never sleep or hibernate: KantanOS pauses the whole virtual machine when it is not used
 powercfg /change standby-timeout-ac 0

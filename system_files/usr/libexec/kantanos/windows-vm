@@ -304,22 +304,183 @@ def rdp_args(cfg):
             "/cert:ignore", "/log-level:ERROR"]
 
 
-def freerdp(cfg, extra, timeout=None):
-    """Runs xfreerdp with the settings on stdin, so the password is not on a command line."""
-    args = rdp_args(cfg) + extra
+CONNECTION_MARK = "KANTANOS_WINVM_CONNECTION"
+
+
+def connect(cfg, extra, kind="program"):
+    """Starts xfreerdp with the settings on stdin, so the password is not on a command line.
+    The connection is marked in its environment (kind: "program" or "desktop"), so a later
+    command can find and close it even after the one that started it has finished."""
+    env = dict(os.environ, **{CONNECTION_MARK: kind})
     p = subprocess.Popen(["xfreerdp", "/args-from:stdin"], stdin=subprocess.PIPE, text=True,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    p.stdin.write("\n".join(args) + "\n")
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+    p.stdin.write("\n".join(rdp_args(cfg) + extra) + "\n")
     p.stdin.close()
+    return p
+
+
+def end_connection(p):
+    if p.poll() is None:
+        p.terminate()
+        try:
+            p.wait(timeout=6)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+
+
+def freerdp(cfg, extra, timeout=None):
+    p = connect(cfg, extra)
     try:
         return p.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
-        p.kill()
+        end_connection(p)
         return -1
 
 
+# PowerShell started through the classic console window, hidden. Started by itself, newer
+# Windows 11 opens it in Windows Terminal, which ignores "hidden" and over single program
+# windows takes a minute or more to start, or never does.
+POWERSHELL = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+CONHOST = r"C:\Windows\System32\conhost.exe"
+
+
+def powershell_app(script, name="Windows"):
+    return (f"/app:program:{CONHOST},name:{name},cmd:{POWERSHELL} -NoProfile -WindowStyle Hidden "
+            f"-ExecutionPolicy Bypass -EncodedCommand {encoded(script)}")
+
+
+# KantanOS's own Windows VM folder, shared with Windows for scan results and "done" notes.
+KANTAN_DRIVE = [f"/drive:kantan,{DATA}"]
+KANTAN_WIN = "\\\\tsclient\\kantan"
+
+
+def done_note():
+    """A file that a script inside Windows writes when it has finished: Windows doesn't always
+    end the connection when a program does, so KantanOS watches for this instead."""
+    name = "done-" + secrets.token_hex(4)
+    return os.path.join(DATA, name), f"{KANTAN_WIN}\\{name}"
+
+
+def clear_old_runs():
+    """Notes and lists from earlier tries: one that was cut off can still finish inside Windows
+    later, so every try uses names of its own and the old ones are cleared here."""
+    for f in os.listdir(DATA):
+        if f.startswith("done-") or f.startswith("scan.new"):
+            p = os.path.join(DATA, f)
+            if os.path.isdir(p):
+                shutil.rmtree(p, ignore_errors=True)
+            else:
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
+
+
+def wait_for_folder(win_folder):
+    """PowerShell that waits (up to 30 s) for a KantanOS folder to show up in Windows: right after
+    connecting, Windows sometimes hasn't attached it yet."""
+    folder = win_folder.replace("'", "''")
+    return f"$i = 0; while (-not (Test-Path -LiteralPath '{folder}') -and $i -lt 60) {{ Start-Sleep -Milliseconds 500; $i++ }}\n"
+
+
+def scan_script(out_name):
+    """PowerShell that lists the Windows programs into DATA/<out_name>. First it makes sure
+    Windows has the desktop sign-out task (signout-task.ps1, copied into DATA), so Windows set
+    up before that task existed gets it too."""
+    return (wait_for_folder(KANTAN_WIN)
+            + f"try {{ & '{KANTAN_WIN}\\signout-task.ps1' }} catch {{ }}\n"
+            f"& 'C:\\kantanos\\scan.ps1' -Out '{KANTAN_WIN}\\{out_name}'\n")
+
+
+def prepare_scan():
+    clear_old_runs()
+    out = os.path.join(DATA, "scan.new-" + secrets.token_hex(4))
+    os.makedirs(out)
+    shutil.copy(os.path.join(SHARE, "signout-task.ps1"), DATA)
+    return out
+
+
+def finish_scan(out, quiet):
+    """Swaps in a finished scan; a scan that failed keeps the old list, not an empty menu."""
+    final = os.path.join(DATA, "scan")
+    if not os.path.isfile(os.path.join(out, "apps.tsv")):
+        shutil.rmtree(out, ignore_errors=True)
+        if not quiet:
+            notify("Windows apps not updated", "Windows didn't answer. Try again in a minute.")
+        return False
+    shutil.rmtree(final, ignore_errors=True)
+    os.rename(out, final)
+    write_entries()
+    if not quiet:
+        n = len(read_apps())
+        notify("Windows apps updated", f"{n} Windows program{'s' if n != 1 else ''} in the app menu and search.")
+    return True
+
+
 def windows_ready(cfg):
-    return freerdp(cfg, ["+auth-only"], timeout=30) == 0
+    """Is Windows' Remote Desktop answering? Asks for the first step of a connection only. A
+    full sign-in check (FreeRDP's +auth-only) made the real connection right after it wait about
+    60 seconds before any window showed (measured 2026-12-11: 61 s after the check, 1.5 s
+    without it)."""
+    request = bytes([3, 0, 0, 19, 14, 0xE0, 0, 0, 0, 0, 0, 1, 0, 8, 0, 3, 0, 0, 0])
+    try:
+        with socket.create_connection(("127.0.0.1", cfg["port"]), timeout=5) as s:
+            s.settimeout(5)
+            s.sendall(request)
+            reply = s.recv(64)
+        return len(reply) >= 7 and reply[0] == 3 and reply[5] == 0xD0
+    except OSError:
+        return False
+
+
+# Windows keeps one session, and one shown as a whole desktop can't show single program windows
+# or the other way round (see signout-task.ps1): the session signs out between the two. This is
+# how long that takes: the desktop takes longer (measured: 12 s was too short, 45 s enough).
+DESKTOP_SIGN_OUT_WAIT = 45
+PROGRAMS_SIGN_OUT_WAIT = 12
+
+
+def our_connections():
+    """(PID, kind) of the FreeRDP connections this script started (see connect())."""
+    found = []
+    r = subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "xfreerdp"], capture_output=True, text=True)
+    for pid in r.stdout.split():
+        try:
+            with open(f"/proc/{pid}/environ", "rb") as f:
+                env = f.read().split(b"\0")
+        except OSError:
+            continue
+        for item in env:
+            if item.startswith(CONNECTION_MARK.encode() + b"="):
+                found.append((int(pid), item.split(b"=", 1)[1].decode()))
+    return found
+
+
+def close_other_connections():
+    """Windows lets one connection in at a time. A second one, while the first is still open,
+    makes Windows ask "Another user is signed in… sign in anyway?", and for a single program
+    that question is never shown: the program just never opens. So close ours first. Programs
+    that were open stay open in Windows and come back with the new connection."""
+    found = our_connections()
+    desktop = any(kind == "desktop" for _pid, kind in found)
+    pids = [pid for pid, _kind in found]
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    end = time.time() + 6
+    while pids and time.time() < end:
+        pids = [p for p in pids if os.path.exists(f"/proc/{p}")]
+        time.sleep(0.2)
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    if desktop:                # give Windows time to sign the closed desktop out
+        time.sleep(DESKTOP_SIGN_OUT_WAIT)
 
 
 def wait_ready(cfg, seconds):
@@ -411,21 +572,29 @@ def show_wait(name):
         return None
 
 
-def run_with_wait(cfg, name, extra):
+def run_with_wait(cfg, name, extra, before=None, kind="program", done=None):
     """Starts Windows if needed and opens one connection, with the "please wait" window up
-    until the program's window shows."""
+    until the program's window shows. With done (a done_note() path) it returns once that
+    file appears, and leaves the connection open for whatever the program opened."""
     wait = show_wait(name)
+
+    def finished():
+        return done is not None and os.path.exists(done)
     try:
         ensure_running(cfg, quiet=wait is not None)
-        p = subprocess.Popen(["xfreerdp", "/args-from:stdin"], stdin=subprocess.PIPE, text=True,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        p.stdin.write("\n".join(rdp_args(cfg) + extra) + "\n")
-        p.stdin.close()
-        while wait and wait.poll() is None and p.poll() is None:
+        close_other_connections()
+        if before:
+            before()
+        p = connect(cfg, extra, kind)
+        while wait and wait.poll() is None and p.poll() is None and not finished():
             time.sleep(0.5)
     finally:
         if wait and wait.poll() is None:
             wait.terminate()
+    if done is not None:
+        while p.poll() is None and not finished():
+            time.sleep(1)
+        return 0 if finished() else 1
     return p.wait()
 
 
@@ -437,7 +606,13 @@ def open_app(app_id):
         sys.exit(1)
     name, path = apps[app_id]
     name = name.replace(",", " ")          # FreeRDP's /app option separates fields with commas
-    run_with_wait(cfg, name, SHARED_HOME + [f"/app:program:{path},name:{name}", "/wm-class:kantanos-windows"])
+    # Started by PowerShell, in its own folder: started directly as the connection's program,
+    # Windows signed the connection off within a second and the program never opened (seen
+    # with WinRAR, 7-Zip, Aegisub, Winamp and Audacity, 2026-12-11).
+    exe = path.replace("'", "''")
+    folder = path.rsplit("\\", 1)[0].replace("'", "''")
+    script = f"Start-Process -FilePath '{exe}' -WorkingDirectory '{folder}'\n"
+    run_with_wait(cfg, name, SHARED_HOME + [powershell_app(script, name), "/wm-class:kantanos-windows"])
 
 
 def windows_path(path):
@@ -457,11 +632,13 @@ def run_file_script(win_path, in_place=False):
     the files next to it (a portable program's folder with its .dll files) runs where it is."""
     src = win_path.replace("'", "''")
     if in_place:
-        return (f"$src = '{src}'\n"
+        return (wait_for_folder(win_path.rsplit("\\", 1)[0]) + f"$src = '{src}'\n"
                 "Start-Process -FilePath $src -WorkingDirectory (Split-Path $src) -Wait\n")
-    return ("$ErrorActionPreference = 'Stop'\n"
+    # A folder of its own each time: an earlier try that is still open would otherwise keep the
+    # copy busy, and this one would stop before it started.
+    return (wait_for_folder(win_path.rsplit("\\", 1)[0]) + "$ErrorActionPreference = 'Stop'\n"
             f"$src = '{src}'\n"
-            "$dir = Join-Path $env:TEMP 'KantanOS'\n"
+            "$dir = Join-Path $env:TEMP ('KantanOS\\' + [guid]::NewGuid().ToString('N').Substring(0, 8))\n"
             "New-Item -ItemType Directory -Force $dir | Out-Null\n"
             "$file = Join-Path $dir (Split-Path $src -Leaf)\n"
             "Copy-Item -LiteralPath $src -Destination $file -Force\n"
@@ -509,11 +686,18 @@ def run_file(path):
         win = windows_path(copy)
     name = re.sub(r"[,\r\n]", " ", os.path.splitext(os.path.basename(path))[0]).strip() or "Windows program"
     before = set(read_apps())
-    ps = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
-    run_with_wait(cfg, name, SHARED_HOME + [
-        f"/app:program:{ps},name:{name},cmd:-NoProfile -WindowStyle Hidden -EncodedCommand {encoded(run_file_script(win, in_place))}",
-        "/wm-class:kantanos-windows"])
-    scan(quiet=True)
+    # One connection does it all: the program, then the list of programs, then a "done" note.
+    out = prepare_scan()
+    done, done_win = done_note()
+    script = ("try {\n" + run_file_script(win, in_place) + "} finally {\n"
+              + scan_script(os.path.basename(out)) + f"Set-Content '{done_win}' done\n}}\n")
+    run_with_wait(cfg, name, SHARED_HOME + KANTAN_DRIVE + [powershell_app(script, name), "/wm-class:kantanos-windows"],
+                  done=done)
+    try:
+        os.unlink(done)
+    except OSError:
+        pass
+    finish_scan(out, quiet=True)
     new = [n for i, (n, _p) in read_apps().items() if i not in before]
     if new:
         notify(f"{new[0]} is ready" if len(new) == 1 else f"{len(new)} new Windows programs are ready",
@@ -533,10 +717,19 @@ def run_pending():
         run_file(path)
 
 
+def sign_out_programs(cfg):
+    """Signs out the session that shows single program windows, so the whole desktop can start
+    (it stays black otherwise). Windows programs that are open close."""
+    freerdp(cfg, [powershell_app("logoff.exe\n")], timeout=45)
+    time.sleep(PROGRAMS_SIGN_OUT_WAIT)
+
+
 def open_desktop():
     cfg = need_installed()
     run_with_wait(cfg, "Windows", SHARED_HOME + ["/dynamic-resolution", "/size:1600x900", "/title:Windows",
-                                                 "/wm-class:kantanos-windows"])
+                                                 "/wm-class:kantanos-windows"],
+                  before=lambda: sign_out_programs(cfg), kind="desktop")
+    time.sleep(DESKTOP_SIGN_OUT_WAIT)  # Windows signs out after the desktop closes (signout-task.ps1)
     scan(quiet=True)          # programs installed in the desktop show up in the app menu
 
 
@@ -598,17 +791,20 @@ def wine_names():
 def scan(quiet=False):
     cfg = need_installed()
     ensure_running(cfg)
-    out = os.path.join(DATA, "scan")
-    shutil.rmtree(out, ignore_errors=True)
-    os.makedirs(out)
-    ps = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
-    freerdp(cfg, [f"/drive:kscan,{out}",
-                  f"/app:program:{ps},cmd:-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File C:\\kantanos\\scan.ps1"],
-            timeout=180)
-    write_entries()
-    if not quiet:
-        n = len(read_apps())
-        notify("Windows apps updated", f"{n} Windows program{'s' if n != 1 else ''} in the app menu and search.")
+    out = prepare_scan()
+    done, done_win = done_note()
+    script = "try {\n" + scan_script(os.path.basename(out)) + f"}} finally {{ Set-Content '{done_win}' done }}\n"
+    close_other_connections()
+    p = connect(cfg, KANTAN_DRIVE + [powershell_app(script)])
+    end = time.time() + 180
+    while p.poll() is None and not os.path.exists(done) and time.time() < end:
+        time.sleep(1)
+    end_connection(p)          # nothing to show: the scan has no windows
+    try:
+        os.unlink(done)
+    except OSError:
+        pass
+    finish_scan(out, quiet)
 
 
 # --- setup ---------------------------------------------------------------------------------
@@ -791,7 +987,7 @@ def build_setup_disc(cfg):
         fd = os.open(os.path.join(tmp, "autounattend.xml"), os.O_WRONLY | os.O_CREAT, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(xml)
-        for script in ("firstlogon.ps1", "scan.ps1"):
+        for script in ("firstlogon.ps1", "scan.ps1", "signout-task.ps1"):
             shutil.copy(os.path.join(SHARE, script), os.path.join(tmp, "kantanos", script))
         iso = os.path.join(DATA, "setup.iso")
         subprocess.run(["xorriso", "-as", "mkisofs", "-quiet", "-J", "-R", "-V", "KANTANSETUP",
@@ -1083,7 +1279,8 @@ def selftest():
                                  capture_output=True, text=True).stdout
         DATA = keep
     ok = (result.get("status") == "running" and result.get("tpm") == ["tpm-crb"]
-          and "autounattend.xml" in listing and "firstlogon.ps1" in listing and "scan.ps1" in listing)
+          and "autounattend.xml" in listing and "firstlogon.ps1" in listing and "scan.ps1" in listing
+          and "signout-task.ps1" in listing)
     print(f"firmware: {result.get('status')}  tpm: {result.get('tpm')}  "
           f"answers disc: {'ok' if 'autounattend.xml' in listing else 'missing'}"
           + (f"  error: {result['error']}" if "error" in result else ""))

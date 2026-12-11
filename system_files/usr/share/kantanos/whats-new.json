@@ -1,4 +1,12 @@
 [
+  {
+    "id": "2026-12-11-dock-sharp",
+    "title": "The dock looks right as soon as you sign in",
+    "text": "Right after signing in, the first dock icon could look blurry and stretched until you moved the pointer over the dock. The dock now draws itself again once all its icons are in place."
+  },
+  {"id": "2026-12-11-windows-installs-work",
+   "title": "Installing Windows programs works again",
+   "text": "Picking Real Windows for an installer no longer sits on \"Opening…\" and then stops. Newer Windows 11 started KantanOS's helper in its slow new terminal, which could hang, and Windows could get stuck between the whole Windows desktop and single program windows. Installers now open without the \"Do you want to allow this app to make changes?\" box (on new Windows setups; Windows set up earlier can turn it off in User Account Control settings), and what you install shows up in your app menu as soon as the installer finishes. A program the installer opens at the end stays open, and installed programs now open from the menu in a few seconds instead of a minute or more. Opening the whole Windows desktop first closes any Windows programs that are open, and closing it signs Windows out of the desktop, so single programs open normally again."},
   {"id": "2026-12-10-wakaru-tv-0-56-5",
    "title": "Wakaru TV 0.56.5: smoother, better on older PCs, and ABEMA plays",
    "text": "Wakaru TV's lists of Japanese shows load again from outside Japan, ABEMA's lists fill in even on slower PCs, and ABEMA shows play again: Play opens the show's page, and the episode you pick there plays with subtitles. Older processors with a graphics card (like a GTX 900 series) now use the graphics card for speech, so subtitles for shows without captions are far better, and reading on-screen titles no longer makes the picture stutter. The setup guide adds an optional free Microsoft Translator step after DeepL, and sign-up pages open in your normal web browser. The first time you open Wakaru TV it now downloads by itself and shows a small \"Opening…\" window. Japanese TV offers the new version the next time it opens."},

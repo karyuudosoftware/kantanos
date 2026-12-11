@@ -216,6 +216,26 @@ PlasmoidItem {
         Layout.maximumWidth: root.restWidth + root.spare
         Layout.fillHeight: true
 
+        // The panel fits its length to the dock, and the dock grows as the app list fills in
+        // after login. Plasma then showed the old, shorter picture stretched to the new size
+        // (a blurry, wide launcher icon) until the pointer touched the dock. Draw again once
+        // the size settles, and a few times right after start.
+        property int nudge: 0
+        Rectangle { width: 1; height: 1; color: "transparent"; opacity: dock.nudge % 2 ? 0.01 : 0 }
+        function redraw() {
+            nudge++
+            if (dock.Window.window)
+                dock.Window.window.requestUpdate()
+        }
+        onWidthChanged: settle.restart()
+        onHeightChanged: settle.restart()
+        Timer { id: settle; interval: 300; onTriggered: dock.redraw() }
+        Timer {
+            property int left: 6
+            interval: 1000; repeat: true; running: left > 0
+            onTriggered: { dock.redraw(); left-- }
+        }
+
         HoverHandler {
             id: hover
             onPointChanged: root.pointerX = hovered ? point.position.x : -1
