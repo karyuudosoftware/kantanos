@@ -1,38 +1,212 @@
-#!/bin/bash
-# KantanOS: make sure the PC's firmware has a start-up entry for KantanOS.
-#
-# Seen on a real PC (Gigabyte, 2026-11): after installing, the firmware had no entry for the
-# new disk although its EFI partition held everything needed, so it only started from the
-# firmware's one-time boot menu. This adds "KantanOS" (\EFI\fedora\shimx64.efi on the disk
-# KantanOS started from) when no entry already points there, first in the start-up order like
-# the installer would have done. Nothing changes when an entry exists.
-set -euo pipefail
-[ -d /sys/firmware/efi/efivars ] || exit 0
-command -v efibootmgr >/dev/null || exit 0
+#!/usr/bin/python3
+"""KantanOS: one start-up entry called "KantanOS" in the PC's firmware (the F12 boot menu).
 
-# The disk KantanOS is running from, and its EFI system partition
-src=$(findmnt -no SOURCE /sysroot 2>/dev/null || findmnt -no SOURCE /)
-src=${src%%[*}
-disk=$(lsblk -no PKNAME "$src" 2>/dev/null | head -1)
-[ -n "$disk" ] || exit 0
-# Never for a USB stick (the run-from-USB image): that is started from the boot menu on purpose
-[ "$(cat "/sys/block/$disk/removable" 2>/dev/null)" = 1 ] && exit 0
-[ "$(lsblk -dno TRAN "/dev/$disk" 2>/dev/null)" = usb ] && exit 0
-esp=$(lsblk -lnpo NAME,PARTTYPE "/dev/$disk" | awk 'tolower($2)=="c12a7328-f81f-11d2-ba4b-00a0c93ec93b" {print $1; exit}')
-[ -n "$esp" ] || exit 0
-partuuid=$(lsblk -no PARTUUID "$esp" | tr 'A-Z' 'a-z')
-partnum=$(cat "/sys/class/block/$(basename "$esp")/partition")
-loader='\EFI\fedora\shimx64.efi'
+Seen on real PCs:
+  * Gigabyte, 2026-11: after installing, the firmware had no entry for the new disk although its
+    EFI partition held everything needed, so it only started from the one-time boot menu.
+  * Ryzen/RTX 4080 PC, 2026-12-11: the boot menu listed "Fedora" and "Bazzite" for KantanOS (the
+    names the installer and the base system use), and no "KantanOS".
 
-entries=$(efibootmgr -v 2>/dev/null | tr 'A-Z' 'a-z')
-if grep -F "$partuuid" <<<"$entries" | grep -qF 'shimx64.efi'; then
-    exit 0                                      # already there
-fi
-# Only if the start-up files really are on that partition
-tmp=$(mktemp -d)
-trap 'umount "$tmp" 2>/dev/null; rmdir "$tmp"' EXIT
-mount -o ro "$esp" "$tmp"
-[ -f "$tmp/EFI/fedora/shimx64.efi" ] || { echo "no shimx64.efi on $esp"; exit 0; }
-umount "$tmp"
-efibootmgr -q -c -d "/dev/$disk" -p "$partnum" -L KantanOS -l "$loader"
-echo "Added the KantanOS start-up entry for /dev/$disk (partition $partnum)"
+At every start this makes sure the firmware has exactly one entry for the KantanOS disk:
+"KantanOS" → \\EFI\\fedora\\shimx64.efi on the EFI partition KantanOS started from. Other entries
+that start the same files (same partition, under \\EFI\\fedora\\) are removed, and "KantanOS" takes
+the first of their places in the start-up order, so the PC starts what it started before.
+Entries for anything else (Windows Boot Manager, other disks, the firmware's own) are never
+touched. It also names the entry KantanOS in \\EFI\\fedora\\BOOTX64.CSV, which the firmware's
+fallback uses to make the entry again if the firmware forgets it.
+
+  boot-entry              do it (as root, at start-up)
+  boot-entry --dry-run    say what it would do, changing nothing
+  boot-entry --self-test
+"""
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+LABEL = "KantanOS"
+LOADER = "\\EFI\\fedora\\shimx64.efi"
+ESP_TYPE = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+# What the firmware's fallback (shim's fbx64.efi) reads: UTF-16 with a byte-order mark
+CSV = ("shimx64.efi," + LABEL + ",,This is the boot entry for " + LABEL + "\n").encode("utf-16")
+
+
+def sh(*cmd):
+    return subprocess.run(cmd, capture_output=True, text=True).stdout.strip()
+
+
+def parse(text):
+    """efibootmgr -v → (boot order, {id: (label, device path in lower case)})."""
+    order, entries = [], {}
+    for line in text.splitlines():
+        m = re.match(r"BootOrder:\s*(\S+)", line)
+        if m:
+            order = [x.upper() for x in m.group(1).split(",")]
+        m = re.match(r"Boot([0-9A-Fa-f]{4})\*?\s+(.*)$", line)
+        if m:
+            rest = m.group(2)
+            if "\t" in rest:
+                label, _, path = rest.partition("\t")
+            else:                                          # some versions use spaces, not a tab
+                parts = re.split(r"\s+(?=(?:HD|PciRoot|VenHw|BBS|Fv|MemoryMapped)\()", rest, maxsplit=1)
+                label, path = (parts + [""])[:2]
+            entries[m.group(1).upper()] = (label.strip(), path.lower())
+    return order, entries
+
+
+def ours(path, partuuid):
+    """An entry that starts KantanOS's own files: our EFI partition, under \\EFI\\fedora\\."""
+    return bool(partuuid) and partuuid in path and "\\efi\\fedora\\" in path
+
+
+def plan(order, entries, partuuid):
+    """What to do: (create a new entry?, entries to delete, the new boot order or None).
+    The new entry's number isn't known before it exists: "NEW" stands for it in the order."""
+    mine = [i for i, (_l, p) in entries.items() if ours(p, partuuid)]
+    keep = next((i for i in mine if entries[i][0] == LABEL and "\\shimx64.efi" in entries[i][1]), None)
+    create = keep is None
+    keep = keep or "NEW"
+    delete = [i for i in mine if i != keep]
+    new, placed = [], False
+    for i in order:
+        if i in mine or i == keep:
+            if not placed:
+                new.append(keep)
+                placed = True
+            continue
+        new.append(i)
+    if not placed:
+        new.insert(0, keep)            # not in the order at all: first, as the installer would
+    return create, delete, (new if new != order else None)
+
+
+def find_esp():
+    """(disk, partition number, EFI partition, its PARTUUID) of the disk KantanOS runs from."""
+    src = sh("findmnt", "-no", "SOURCE", "/sysroot") or sh("findmnt", "-no", "SOURCE", "/")
+    src = src.split("[")[0]
+    disk = sh("lsblk", "-no", "PKNAME", src).splitlines()[:1]
+    if not disk:
+        return None
+    disk = disk[0]
+    # Never for a USB stick (the run-from-USB image): that is started from the boot menu on purpose
+    try:
+        if open(f"/sys/block/{disk}/removable").read().strip() == "1":
+            return None
+    except OSError:
+        pass
+    if sh("lsblk", "-dno", "TRAN", f"/dev/{disk}") == "usb":
+        return None
+    for line in sh("lsblk", "-lnpo", "NAME,PARTTYPE", f"/dev/{disk}").splitlines():
+        name, _, ptype = line.partition(" ")
+        if ptype.strip().lower() == ESP_TYPE:
+            part = open(f"/sys/class/block/{os.path.basename(name)}/partition").read().strip()
+            return disk, part, name, sh("lsblk", "-no", "PARTUUID", name).lower()
+    return None
+
+
+def with_esp(esp, write, job):
+    """Runs job(folder) with the EFI partition mounted (where it already is, if it is)."""
+    for target in sh("findmnt", "-rno", "TARGET,OPTIONS", esp).splitlines():
+        where, _, opts = target.partition(" ")
+        if not write or "rw" in opts.split(","):
+            return job(where)
+    tmp = tempfile.mkdtemp()
+    try:
+        subprocess.run(["mount", "-o", "rw" if write else "ro", esp, tmp], check=True)
+        try:
+            return job(tmp)
+        finally:
+            subprocess.run(["umount", tmp])
+    finally:
+        os.rmdir(tmp)
+
+
+def main(dry):
+    if not os.path.isdir("/sys/firmware/efi/efivars"):
+        return 0
+    found = find_esp()
+    if not found:
+        return 0
+    disk, part, esp, partuuid = found
+    if not partuuid or not with_esp(esp, False, lambda d: os.path.isfile(os.path.join(d, "EFI/fedora/shimx64.efi"))):
+        print(f"no shimx64.efi on {esp}: nothing changed")
+        return 0
+    order, entries = parse(sh("efibootmgr", "-v"))
+    if not entries:
+        print("couldn't read the firmware's start-up entries: nothing changed")
+        return 0
+    create, delete, new_order = plan(order, entries, partuuid)
+    if dry:
+        print(f"EFI partition {esp} ({partuuid}); entries now:")
+        for i, (label, path) in entries.items():
+            print(f"  {i} {label}: {path}{'  <- KantanOS files' if ours(path, partuuid) else ''}")
+        print(f"would: {'add ' + LABEL + '; ' if create else ''}remove {delete or 'nothing'}; "
+              f"order {','.join(new_order) if new_order else 'unchanged'}")
+        return 0
+    if create:
+        before = set(entries)
+        subprocess.run(["efibootmgr", "-q", "-c", "-d", f"/dev/{disk}", "-p", part, "-L", LABEL, "-l", LOADER],
+                       check=True)
+        added = set(parse(sh("efibootmgr", "-v"))[1]) - before
+        if len(added) != 1:
+            print("the new entry didn't show up: nothing else changed")
+            return 1
+        new_id = added.pop()
+        new_order = [new_id if i == "NEW" else i for i in (new_order or order)]
+        print(f"Added the {LABEL} start-up entry ({new_id}) for /dev/{disk} partition {part}")
+    for i in delete:
+        subprocess.run(["efibootmgr", "-q", "-b", i, "-B"], check=True)
+        print(f"Removed start-up entry {i} ({entries[i][0]}): it started KantanOS under another name")
+    if new_order:
+        subprocess.run(["efibootmgr", "-q", "-o", ",".join(new_order)], check=True)
+
+    def fix_csv(d):
+        path = os.path.join(d, "EFI/fedora/BOOTX64.CSV")
+        try:
+            if open(path, "rb").read() == CSV:
+                return
+        except OSError:
+            pass
+        with open(path, "wb") as f:
+            f.write(CSV)
+        print("Named the entry KantanOS for the firmware's fallback (BOOTX64.CSV)")
+    with_esp(esp, True, fix_csv)
+    return 0
+
+
+def self_test():
+    p = "aaaa-1111"
+    out = ("BootCurrent: 0001\nTimeout: 1 seconds\nBootOrder: 0000,0001,0003,0004,0002\n"
+           "Boot0000* Windows Boot Manager\tHD(1,GPT,bbbb-2222,0x800,0x32000)/\\EFI\\Microsoft\\Boot\\bootmgfw.efi\n"
+           f"Boot0001* Fedora\tHD(1,GPT,{p},0x800,0x12c000)/\\EFI\\fedora\\shimx64.efi\n"
+           "Boot0002* UEFI: USB stick\tPciRoot(0x0)/Pci(0x14,0x0)/USB(1,0)\n"
+           f"Boot0003* Bazzite\tHD(1,GPT,{p},0x800,0x12c000)/File(\\EFI\\fedora\\shim.efi)\n"
+           "Boot0004* Windows Boot Manager\tHD(2,GPT,cccc-3333,0x800,0x32000)/\\EFI\\Microsoft\\Boot\\bootmgfw.efi\n")
+    order, entries = parse(out)
+    assert order == ["0000", "0001", "0003", "0004", "0002"] and entries["0003"][0] == "Bazzite", entries
+    # the same with spaces instead of tabs (older efibootmgr)
+    assert parse(out.replace("\t", "  "))[1] == entries
+    # Fedora + Bazzite → one new KantanOS in Fedora's place; both Windows entries untouched
+    assert plan(order, entries, p) == (True, ["0001", "0003"], ["0000", "NEW", "0004", "0002"])
+    # KantanOS already there, later in the order than Fedora: it moves to Fedora's place
+    out2 = out.replace("Boot0003* Bazzite", "Boot0003* KantanOS").replace("shim.efi)", "shimx64.efi)")
+    assert plan(*parse(out2), p) == (False, ["0001"], ["0000", "0003", "0004", "0002"])
+    # only KantanOS: nothing to do
+    out3 = "BootOrder: 0004,0003\n" + "\n".join(l for l in out2.splitlines() if l.startswith(("Boot0003", "Boot0004")))
+    assert plan(*parse(out3), p) == (False, [], None)
+    # nothing for KantanOS at all: a new entry, first
+    out4 = "BootOrder: 0000\n" + out.splitlines()[3]
+    assert plan(*parse(out4), p) == (True, [], ["NEW", "0000"])
+    # Windows on the same EFI partition is never ours
+    assert not ours(f"hd(1,gpt,{p},0x800)/\\efi\\microsoft\\boot\\bootmgfw.efi", p)
+    assert not ours("hd(1,gpt,x)/\\efi\\fedora\\shimx64.efi", "")
+    assert CSV[:2] == b"\xff\xfe" and CSV.decode("utf-16").startswith("shimx64.efi,KantanOS,,")
+    print("ok")
+
+
+if __name__ == "__main__":
+    if "--self-test" in sys.argv:
+        self_test()
+    else:
+        sys.exit(main("--dry-run" in sys.argv))

@@ -125,6 +125,16 @@ FIXES = {
         "why": "For a problem that started right after an update. Takes effect after a restart.",
         "undo": "“Install the latest KantanOS update” brings the new version back. Asks for the admin password.",
         "cmd": ["pkexec", "bootc", "rollback"]},
+    "install-claude": {
+        "title": "Install the Claude app",
+        "why": "Anthropic's Claude as a desktop app. It's made for Ubuntu, so KantanOS puts it in its own hidden Ubuntu helper: a window shows how it's going, a few minutes the first time.",
+        "undo": "Nothing else on the PC changes. Needs a Claude account to use.",
+        "cmd": ["/usr/libexec/kantanos/ubuntu-apps", "claude"], "background": True},
+    "find-app": {
+        "title": "Find an app in the App Store",
+        "why": "Opens the App Store, where any app installs with one click.",
+        "undo": "Nothing changes until you choose an app.",
+        "cmd": ["/usr/libexec/kantanos/app-store"], "background": True},
 }
 
 # Words → repairs, for when no AI is set up
@@ -138,6 +148,8 @@ KEYWORDS = [
     (r"won'?t (open|start)|crash|app", ["repair-apps"]),
     (r"windows (vm|program|app)|virtual machine", ["stop-windows-vm"]),
     (r"since (the|an?) update|after (the|an?) update", ["undo-update"]),
+    (r"\bclaude\b|anthropic", ["install-claude"]),
+    (r"\b(install|get|download)\b.*\b(app|program|game|software)\b|app store", ["find-app"]),
 ]
 
 SYSTEM_PROMPT = """You are the KantanOS Helper on a family PC. KantanOS is a Linux desktop (Fedora/Bazzite base, KDE Plasma, apps from Flathub, a dock and top bar).
@@ -208,6 +220,39 @@ def save_me(me):
 
 def name_words(name):
     return rf"(?<!\w){re.escape(name)}(?!\w)"
+
+
+PRONUNCIATION = os.path.join(os.path.dirname(CONF), "pronunciation.json")
+# Written word → how to say it. People change the list in Kan-chan's settings (Pronunciation…).
+DEFAULT_PRONUNCIATION = [["KantanOS", "Kahn-tahn O S"], ["Kantan", "Kahn-tahn"]]
+
+
+def load_pronunciation():
+    try:
+        with open(PRONUNCIATION, encoding="utf-8") as f:
+            pairs = json.load(f)
+        return [[str(a), str(b)] for a, b in pairs if str(a).strip()]
+    except (OSError, ValueError, TypeError):
+        return [list(p) for p in DEFAULT_PRONUNCIATION]
+
+
+def save_pronunciation(pairs):
+    os.makedirs(os.path.dirname(PRONUNCIATION), exist_ok=True)
+    with open(PRONUNCIATION, "w", encoding="utf-8") as f:
+        json.dump(pairs, f, ensure_ascii=False, indent=1)
+
+
+def pronounce(text, pairs=None):
+    """Swaps words for how they sound (KantanOS → Kahn-tahn O S). Longest words first, so
+    "KantanOS" wins over "Kantan"; a word inside a longer word is left alone, but a capital
+    after it starts a new word (KantanIPTV → Kahn-tahn IPTV)."""
+    pairs = load_pronunciation() if pairs is None else pairs
+    for written, say in sorted(pairs, key=lambda p: -len(p[0])):
+        w = written.strip()
+        if w and say.strip():
+            text = re.sub(r"(?<![A-Za-z])(?i:" + re.escape(w) + r")(?![a-z])(?=([A-Z]?))",
+                          lambda m, s=say.strip(): s + (" " if m.group(1) else ""), text)
+    return text
 
 
 def spoken(text, me):
@@ -468,7 +513,34 @@ FIX_TOPICS = {
     "stop-windows-vm": r"windows|virtual machine|qemu|memory",
     # damaged app files; not for a crash from processor instructions (signal 4), where it can't help
     "repair-apps": r"won'?t (open|start)|doesn'?t (open|start)|install|damaged|missing|signal (6|7|11)\b",
+    "install-claude": r"\bclaude\b|anthropic",
+    "find-app": r"install|download|\bget\b|app store|\bapp\b|program",
 }
+
+
+def plain_failure(out):
+    """Why a repair failed, in plain words (never the program's own text)."""
+    t = (out or "").lower()
+    if "not authorized" in t or "dismissed" in t or "authentication" in t or "cancel" in t:
+        return "the admin password wasn't given."
+    if any(w in t for w in ("could not resolve", "network is unreachable", "temporary failure", "timed out")):
+        return "the internet didn't answer. Check you're online and try again."
+    if "no space" in t:
+        return "the drive is full. Try “Free up disk space” first."
+    if "already" in t and ("staged" in t or "in progress" in t or "running" in t):
+        return "something else is already doing this. Try again in a few minutes."
+    return "something on the PC stopped it. Restarting the PC and trying again often helps."
+
+
+def log_fix_failure(title, out):
+    """Keeps the technical text for whoever helps later (~/.cache/kantanos/helper-fixes.log)."""
+    try:
+        d = os.path.join(os.path.expanduser("~"), ".cache", "kantanos")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "helper-fixes.log"), "a", encoding="utf-8") as f:
+            f.write(f"--- {time.strftime('%Y-%m-%d %H:%M')} {title}\n{(out or '').strip()[-4000:]}\n")
+    except OSError:
+        pass
 
 
 def fix_is_relevant(fix, problem, report):
@@ -716,6 +788,7 @@ class Voice:
             self.model = os.path.join(self.dir, name + ".onnx")
             self.files = [self.model, self.model + ".json"]
         self.player = None
+        self.fell_back = False      # the last reply was in her standard voice (natural one failed)
 
     @property
     def download_note(self):
@@ -799,17 +872,23 @@ class Voice:
             w.setframerate(rate)
             w.writeframes(pcm)
 
-    def synthesize(self, text):
-        """Returns (wav path, loudness per 40 ms) for the mouth to follow."""
+    def synthesize(self, text, pronunciation=None):
+        """Returns (wav path, loudness per 40 ms) for the mouth to follow. pronunciation: the
+        word list to use instead of the saved one (the Pronunciation window's Try)."""
         out = os.path.join(tempfile.gettempdir(), f"kantanos-helper-{os.getuid()}.wav")
+        text = pronounce(text, pronunciation)
+        self.fell_back = False
         if self.natural:
             text = re.sub(r"(?<!\w)Kan-?chan(?!\w)", "Kan-chan", text, flags=re.I)
             try:
+                # natural-voice allows up to 90 s to load plus time for the length (up to 15 min)
                 ok = subprocess.run([NATURAL_VOICE, "say", "--style", self.style, "--out", out], input=text,
-                                    text=True, capture_output=True, timeout=240).returncode == 0
+                                    text=True, capture_output=True, timeout=1000).returncode == 0
             except (OSError, subprocess.SubprocessError):
                 ok = False
             if not ok:
+                # her chosen voice stays chosen: only this reply is in her standard voice
+                self.fell_back = True
                 self.fallback.kokoro_wav(text, out)
         elif self.kokoro:
             self.kokoro_wav(text, out)
@@ -1507,7 +1586,10 @@ class Helper(QWidget):
         elif name == "fix":
             fid, ok, out = value if kind == "ok" else (None, False, value)
             title = FIXES[fid]["title"] if fid else "The repair"
-            self.status.setText(f"✓ {title}: done." if ok else f"{title} didn't work: {out[-300:]}")
+            if not ok:
+                log_fix_failure(title, out)
+            self.status.setText(f"✓ {title}: done." if ok else
+                                f"{title} didn't work this time: {plain_failure(out)}")
             self.mood("happy" if ok else "worried")
             self.say("Done! Is it working now?" if ok else "Hmm, that didn't work. Let's try something else.")
         elif name == "cmd-ai":
@@ -1561,6 +1643,9 @@ class Helper(QWidget):
                 self.level_i = 0
                 self.voice.play(path)
                 self.speech.start()
+                if self.voice.fell_back and not getattr(self, "told_fallback", False):
+                    self.told_fallback = True
+                    self.status.setText("My natural voice didn't answer in time (the graphics card may be busy), so I used my standard voice for that. Your choice is kept: I'll use the natural voice again next time.")
         elif name == "setup":
             self.bar.hide()
             if kind == "ok" and value is True:
@@ -1569,8 +1654,8 @@ class Helper(QWidget):
                 # Ollama's library refuses an engine that is too old; never send people hunting
                 # for downloads: KantanOS ships the engine and updates it
                 self.status.setText("This PC's AI engine is too old for that model. KantanOS brings a newer "
-                                    "one with its next update: restart the PC once it has updated (or run "
-                                    "\"ujust kantan-update\" now), then press Set up again.")
+                                    "one with its next update: restart the PC once it has updated (or press "
+                                    "Check for updates in KantanOS Tools now), then press Set up again.")
             else:
                 self.status.setText(f"Setting up the AI on this PC didn't finish: {value}")
 
@@ -1646,9 +1731,13 @@ class Helper(QWidget):
     # -- actions (always confirmed) --
     def do_fix(self, fid):
         fix = FIXES[fid]
-        ok = QMessageBox.question(self, TITLE, f"{fix['title']}?\n\n{fix['why']}\n\n{fix['undo']}",
-                                  QMessageBox.Yes | QMessageBox.No)
-        if ok != QMessageBox.Yes:
+        box = QMessageBox(QMessageBox.Question, TITLE, f"{fix['title']}?\n\n{fix['why']}\n\n{fix['undo']}",
+                          parent=self)
+        allow = box.addButton("Allow", QMessageBox.AcceptRole)
+        box.addButton("Not now", QMessageBox.RejectRole)
+        box.setDefaultButton(allow)
+        box.exec()
+        if box.clickedButton() is not allow:
             return
         if fix.get("background"):
             subprocess.Popen(fix["cmd"], start_new_session=True)

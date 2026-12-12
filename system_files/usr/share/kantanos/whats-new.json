@@ -1,5 +1,15 @@
 [
   {
+    "id": "2026-12-12-claude-one-click",
+    "title": "Claude installs with one click",
+    "text": "The Claude desktop app is in the App Store and in KantanOS Tools: click Install and a small window shows how it's going, with no typing. Claude is made for Ubuntu, so KantanOS keeps it in its own hidden Ubuntu helper and updates it once a week. Claude Code, for programmers, now comes built in. The same helper also installs .deb files: double-click one and it's added to your app menu."
+  },
+  {
+    "id": "2026-12-12-kanchan-asks-allow",
+    "title": "Kan-chan asks before she fixes",
+    "text": "When Kan-chan offers a fix, you now press Allow (or Not now). Ask her to \"install Claude\" or \"get an app\" and she offers to do it. If a fix doesn't work, she tells you why in plain words."
+  },
+  {
     "id": "2026-12-11-windows-file-servers",
     "title": "Real Windows can open files on your NAS",
     "text": "File servers on your home network, like a NAS, now show up in Real Windows under This PC → Network locations. That's in every program's Open window, so you can open a song or video on your NAS straight from a Windows program. The first time, Windows asks for the server's user name and password: tick \"Remember my credentials\" and it won't ask again."

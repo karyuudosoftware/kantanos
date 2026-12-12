@@ -50,8 +50,8 @@ screens:
         default: false
         script: "nohup setsid /usr/libexec/kantanos/task-window --title 'Undo the last update' --doing 'Getting the previous version ready' --done 'The previous version is ready. Restart the PC to go back to it.' --failed 'It couldn'\"'\"'t go back (the PC'\"'\"'s password wasn'\"'\"'t given, or there is no earlier version on this PC).' --ask 'Go back to the version of KantanOS from before the last update? Your files and apps stay as they are; only KantanOS itself goes back. This happens when the PC restarts.' --restart -- pkexec bootc rollback >&/dev/null"
       - id: "about"
-        title: "About this PC"
-        description: "Show the KantanOS version and system details."
+        title: "About KantanOS"
+        description: "Which version of KantanOS this is, and details about this PC."
         default: false
         script: "nohup setsid kinfocenter >&/dev/null"
   - title: "Look"
@@ -428,11 +428,16 @@ screens:
         description: "Screen reader (reads the screen out loud), everything bigger, bigger text and mouse pointer, a magnifier. Kan-chan can also read your email out loud and remind you about appointments."
         default: false
         script: "nohup setsid /usr/libexec/kantanos/accessibility >&/dev/null"
-      - id: "claudecode"
-        title: "Install Claude Code"
-        description: "Claude's coding assistant for the terminal, from Anthropic's official installer. Needs a Claude account. It goes into your home folder, so updates to KantanOS don't affect it."
+      - id: "claude"
+        title: "Install Claude (the app)"
+        description: "Anthropic's AI assistant as a desktop app: chat, write, and get help with code. Needs a Claude account. It's made only for Ubuntu, so KantanOS installs it in its own hidden Ubuntu helper; one click, a few minutes the first time."
         default: false
-        script: "xdg-terminal-exec -- bash -lc 'curl -fsSL https://claude.ai/install.sh | bash; echo; echo \"Press Enter to close...\"; read -r _'"
+        script: "nohup setsid /usr/libexec/kantanos/ubuntu-apps claude >&/dev/null"
+      - id: "claudecode"
+        title: "Claude Code (for programmers)"
+        description: "Claude's coding assistant, built into KantanOS and kept up to date with it. It works in a terminal window: this opens one with Claude Code running. Needs a Claude account."
+        default: false
+        script: "nohup setsid konsole -e claude >&/dev/null"
       - id: "backups"
         title: "Back up your files (recommended)"
         description: "Set it up once: choose a USB drive, your NAS, Google Drive or OneDrive, and your documents, photos, music and videos are backed up every 30 minutes, locked with your own backup key. Getting files back is in the same place."

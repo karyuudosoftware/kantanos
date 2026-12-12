@@ -55,7 +55,7 @@
      "apps": ["org.gimp.GIMP", "org.kde.krita", "org.inkscape.Inkscape", "org.kde.kdenlive", "org.audacityteam.Audacity",
               "com.obsproject.Studio", "org.darktable.Darktable", "org.blender.Blender"]},
     {"title": "From outside the store",
-     "apps": ["github:pear-devs/pear-desktop", "maker:nordvpn", "maker:mullvad", "web:artcraft"]},
+     "apps": ["ubuntu:claude", "github:pear-devs/pear-desktop", "maker:nordvpn", "maker:mullvad", "web:artcraft"]},
     {"title": "For your mouse, keyboard and lights",
      "apps": ["org.freedesktop.Piper", "io.github.pwr_solaar.solaar", "org.openrgb.OpenRGB"]}
   ],
@@ -98,6 +98,12 @@
     "g hub": {"name": "Logitech G Hub", "try": ["org.freedesktop.Piper", "io.github.pwr_solaar.solaar"]},
     "icue": {"name": "Corsair iCUE", "try": ["org.openrgb.OpenRGB"]},
     "synapse": {"name": "Razer Synapse", "try": ["org.openrgb.OpenRGB", "org.freedesktop.Piper"]}
+  },
+
+  "ubuntu": {
+    "claude": {"name": "Claude", "about": "Anthropic's AI assistant as a desktop app: chat, write, and get help with code. Needs a Claude account.",
+               "icon": "claude-desktop", "where": "From Anthropic", "desktop": "kantanos-ubuntu-com.anthropic.Claude",
+               "words": ["claude", "anthropic", "ai", "assistant", "chatbot"]}
   },
 
   "builtin": {

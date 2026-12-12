@@ -246,6 +246,108 @@ class VoiceChooser(QDialog):
             self.play(value)
 
 
+class PronunciationEditor(QDialog):
+    """Words she says wrong, and how to say them. Applies to every voice."""
+
+    def __init__(self, parent, voice):
+        from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableWidget, QTableWidgetItem
+        super().__init__(parent)
+        self.Item = QTableWidgetItem
+        self.voice = voice
+        self.player = None
+        self.setWindowTitle("Pronunciation")
+        self.resize(520, 420)
+        lay = QVBoxLayout(self)
+        intro = QLabel("If I say a word wrong, write it the way it sounds. For example, KantanOS → "
+                       "Kahn-tahn O S. Press Try to hear it.")
+        intro.setWordWrap(True)
+        lay.addWidget(intro)
+        self.table = QTableWidget(0, 2)
+        self.table.setHorizontalHeaderLabels(["Written", "Say it like"])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        for written, say in H.load_pronunciation():
+            self.add_row(written, say)
+        lay.addWidget(self.table, 1)
+        row = QHBoxLayout()
+        add = QPushButton(QIcon.fromTheme("list-add"), "Add a word")
+        add.clicked.connect(lambda: (self.add_row("", ""), self.table.editItem(self.table.item(self.table.rowCount() - 1, 0))))
+        remove = QPushButton(QIcon.fromTheme("list-remove"), "Remove")
+        remove.clicked.connect(lambda: self.table.removeRow(self.table.currentRow()) if self.table.currentRow() >= 0 else None)
+        try_it = QPushButton(QIcon.fromTheme("media-playback-start"), "Try")
+        try_it.clicked.connect(self.try_word)
+        reset = QPushButton("Back to the start list")
+        reset.clicked.connect(self.reset)
+        for b in (add, remove, try_it):
+            row.addWidget(b)
+        row.addStretch()
+        row.addWidget(reset)
+        lay.addLayout(row)
+        self.state = QLabel()
+        self.state.setWordWrap(True)
+        lay.addWidget(self.state)
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.save)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+        self.job = None
+        self.timer = QTimer(self, interval=300, timeout=self.check_job)
+        self.finished.connect(lambda _: self.player and self.player.poll() is None and self.player.terminate())
+
+    def add_row(self, written, say):
+        r = self.table.rowCount()
+        self.table.insertRow(r)
+        self.table.setItem(r, 0, self.Item(written))
+        self.table.setItem(r, 1, self.Item(say))
+
+    def pairs(self):
+        out = []
+        for r in range(self.table.rowCount()):
+            w, s = (self.table.item(r, c).text().strip() if self.table.item(r, c) else "" for c in (0, 1))
+            if w and s:
+                out.append([w, s])
+        return out
+
+    def reset(self):
+        self.table.setRowCount(0)
+        for written, say in H.DEFAULT_PRONUNCIATION:
+            self.add_row(written, say)
+
+    def save(self):
+        H.save_pronunciation(self.pairs())
+        self.accept()
+
+    def try_word(self):
+        r = self.table.currentRow()
+        pairs = self.pairs()
+        if r < 0 or not self.table.item(r, 0) or not self.table.item(r, 0).text().strip():
+            return self.state.setText("Click a word in the list first.")
+        if not self.voice.ready():
+            return self.state.setText("My voice isn't downloaded yet, so I can't say it.")
+        text = self.table.item(r, 0).text().strip() + "."
+        self.state.setText("Getting ready to talk…")
+        v = self.voice
+
+        def work():
+            try:
+                self.job = ("ok", v.synthesize(text, pairs)[0])      # with the list as edited
+            except Exception as e:  # noqa: BLE001 - shown in plain words
+                self.job = ("error", str(e))
+        self.job = None
+        threading.Thread(target=work, daemon=True).start()
+        self.timer.start()
+
+    def check_job(self):
+        if not self.job:
+            return
+        self.timer.stop()
+        kind, value = self.job
+        self.state.setText("" if kind == "ok" else "That didn't play. Try again in a moment.")
+        if kind == "ok":
+            self.player = subprocess.Popen(["pw-play", value], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 class CharacterMaker(QDialog):
     """Make your own character: name, look, personality style and voice."""
 
@@ -309,7 +411,7 @@ class CharacterMaker(QDialog):
         vrow = QHBoxLayout()
         self.voice = QComboBox()
         self.voice.addItems(list(maker.VOICES))
-        current = info.get("voice", "")
+        current = cfg.get("voice") or info.get("voice", "")     # the voice she has now
         for label, vid in maker.VOICES.items():
             if vid == current:
                 self.voice.setCurrentText(label)
@@ -412,7 +514,7 @@ class CharacterMaker(QDialog):
 
     def back(self):
         self.cfg["character"] = "kan-chan"
-        self.cfg.pop("voice", None)
+        # the voice chosen with Voice… stays: going back to Kan-chan's look reset it (2026-12-11)
         H.save(self.cfg)
         self.accept()
 
@@ -905,6 +1007,13 @@ class Companion(QWidget):
         voice_btn.setToolTip("Choose how I sound. With a strong graphics card I can sound much more natural.")
         voice_btn.clicked.connect(self.choose_voice)
         talk_row.addWidget(voice_btn)
+        say_btn = QPushButton("Pronunciation…")
+        say_btn.setFlat(True)
+        say_btn.setStyleSheet("color: palette(link);")
+        say_btn.setCursor(Qt.PointingHandCursor)
+        say_btn.setToolTip("Words I say wrong, and how to say them.")
+        say_btn.clicked.connect(lambda: PronunciationEditor(self, self.voice).exec())
+        talk_row.addWidget(say_btn)
         talk_row.addStretch()
         switches.addLayout(talk_row, 0, 0)
         self.hello_daily = QCheckBox("Say hello each day")
@@ -2093,6 +2202,9 @@ class Companion(QWidget):
             self.level_i = 0
             self.voice.play(path)
             self.speech.start()
+            if self.voice.fell_back and not getattr(self, "told_fallback", False):
+                self.told_fallback = True       # once per run: say why she sounds different
+                self.status.setText("My natural voice didn't answer in time (the graphics card may be busy), so I used my standard voice for that. Your choice is kept: I'll use the natural voice again next time.")
         elif name == "name-heard" and self.name_dialog:
             self.name_dialog.heard(kind, value)
         elif name == "setup":

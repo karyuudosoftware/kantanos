@@ -1,0 +1,385 @@
+#!/usr/bin/python3
+"""KantanOS: apps made only for Ubuntu, installed in a small window with no terminal.
+
+Some apps come only as Ubuntu/Debian packages (.deb), like the Claude desktop app. KantanOS keeps
+one hidden Ubuntu "box" (a Distrobox container named kantanos-ubuntu, sharing the home folder)
+and installs those apps inside it. Each app then shows in the app menu like any other.
+
+  ubuntu-apps claude            install the Claude desktop app (Anthropic's apt repository)
+  ubuntu-apps deb FILE          install a downloaded .deb file
+  ubuntu-apps update            bring the Ubuntu apps up to date, quietly (weekly timer)
+  ubuntu-apps installed claude  exit 0 if the Claude app is installed
+  ubuntu-apps --self-test
+"""
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+TITLE = "Apps"
+BOX = "kantanos-ubuntu"
+IMAGE = "docker.io/library/ubuntu:24.04"
+HOME = os.path.expanduser("~")
+APPS = os.path.join(HOME, ".local", "share", "applications")
+STATE = os.path.join(HOME, ".local", "share", "kantanos", "ubuntu-apps.json")
+CACHE = os.path.join(HOME, ".cache", "kantanos", "ubuntu-apps")
+
+# Anthropic's apt repository for the Claude desktop app (code.claude.com/docs/en/desktop-linux).
+CLAUDE_KEY = "https://downloads.claude.ai/claude-desktop/key.asc"
+CLAUDE_FPR = "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE"
+CLAUDE_LIST = ("deb [arch=amd64,arm64 signed-by=/usr/share/keyrings/claude-desktop-archive-keyring.asc] "
+               "https://downloads.claude.ai/claude-desktop/apt/stable stable main")
+
+APT = "DEBIAN_FRONTEND=noninteractive sudo -E apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+
+
+class Failed(Exception):
+    """A step that didn't work: .plain is what the person reads; the details go to Details."""
+    def __init__(self, plain):
+        super().__init__(plain)
+        self.plain = plain
+
+
+def run(cmd, log, plain, timeout=1800):
+    """Runs a command, sends its text to the log, raises Failed(plain) if it doesn't work."""
+    log(("$ " + " ".join(cmd))[:400])
+    try:
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                             errors="replace", stdin=subprocess.DEVNULL)
+    except OSError as e:
+        log(str(e))
+        raise Failed(plain)
+    out = []
+    end = time.time() + timeout
+    for line in p.stdout:
+        line = line.rstrip()
+        if line:
+            out.append(line)
+            log(line)
+        if time.time() > end:
+            p.kill()
+            raise Failed(plain + " It took too long.")
+    if p.wait() != 0:
+        text = "\n".join(out[-40:]).lower()
+        if any(w in text for w in ("could not resolve", "temporary failure", "network is unreachable",
+                                   "failed to fetch", "connection timed out", "no route to host")):
+            raise Failed(plain + " The internet connection didn't answer. Check you're online, then try again.")
+        if "no space left" in text:
+            raise Failed(plain + " The PC is out of space. Free some up, then try again.")
+        raise Failed(plain)
+    return "\n".join(out)
+
+
+def inside(script):
+    """A command that runs a bash script inside the Ubuntu box."""
+    return ["distrobox", "enter", "--no-tty", BOX, "--", "bash", "-c", "set -e\n" + script]
+
+
+def box_exists():
+    r = subprocess.run(["podman", "container", "exists", BOX], capture_output=True)
+    return r.returncode == 0
+
+
+def ensure_box(log, step):
+    if not box_exists():
+        step("Setting up the Ubuntu helper (only the first time, a few minutes)…", -1)
+        run(["distrobox", "create", "--yes", "--name", BOX, "--image", IMAGE, "--no-entry"],
+            log, "The Ubuntu helper couldn't be set up.")
+    step("Starting the Ubuntu helper…", -1)
+    # The first start inside a new box installs its basics; later starts take a second.
+    run(inside("true"), log, "The Ubuntu helper didn't start.", timeout=1800)
+    # Sign-ins are kept in KDE Wallet on this PC. GNOME's keyring inside the box would take
+    # them instead and lose them, so it must not be there (Anthropic's note for KDE).
+    run(inside(f"if dpkg -s gnome-keyring >/dev/null 2>&1; then {APT} remove gnome-keyring; fi"),
+        log, "The Ubuntu helper couldn't be prepared.")
+
+
+def load_state():
+    try:
+        with open(STATE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(st):
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    with open(STATE, "w") as f:
+        json.dump(st, f, indent=1)
+
+
+def tidy_entries(before):
+    """Distrobox names exported apps "Claude (on kantanos-ubuntu)": take that off, so the menu
+    just says "Claude". Returns the new menu entries."""
+    new = []
+    for path in glob.glob(os.path.join(APPS, f"{BOX}-*.desktop")):
+        try:
+            text = open(path, encoding="utf-8").read()
+        except OSError:
+            continue
+        fixed = re.sub(rf" \(on {re.escape(BOX)}\)", "", text)
+        if fixed != text:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(fixed)
+        if path not in before:
+            new.append(path)
+    subprocess.run(["update-desktop-database", APPS], capture_output=True)
+    return new
+
+
+def export_apps(pkg, log):
+    """Adds the package's apps to the app menu. Returns how many it had."""
+    before = set(glob.glob(os.path.join(APPS, f"{BOX}-*.desktop")))
+    out = run(inside(f"dpkg -L {pkg} | grep -E '^/usr/share/applications/[^/]+\\.desktop$' || true"),
+              log, "The app was installed, but couldn't be added to the app menu.")
+    files = [ln for ln in out.splitlines() if ln.startswith("/usr/share/applications/")]
+    for f in files:
+        run(inside(f"distrobox-export --app {f}"), log, "The app was installed, but couldn't be added to the app menu.")
+    new = tidy_entries(before)
+    # Links like claude:// (signing in) open the app: make the exported entry their handler.
+    for path in new:
+        m = re.search(r"^MimeType=(.*)$", open(path, encoding="utf-8").read(), re.M)
+        for mime in (m.group(1).split(";") if m else []):
+            if mime.startswith("x-scheme-handler/"):
+                subprocess.run(["xdg-mime", "default", os.path.basename(path), mime], capture_output=True)
+    return len(files)
+
+
+def install_claude(log, step):
+    ensure_box(log, step)
+    step("Getting Anthropic's app library ready…", -1)
+    run(inside(f"{APT} update && {APT} install curl gnupg ca-certificates"), log,
+        "Couldn't get the Ubuntu helper ready.")
+    run(inside(f"""
+k=/usr/share/keyrings/claude-desktop-archive-keyring.asc
+sudo curl -fsSL --retry 3 -o "$k.new" {CLAUDE_KEY}
+fpr=$(gpg --show-keys --with-colons "$k.new" | awk -F: '/^fpr/ {{print $10}}')
+[ "$fpr" = "{CLAUDE_FPR}" ] || {{ echo "key fingerprint is $fpr, expected {CLAUDE_FPR}"; exit 1; }}
+sudo mv "$k.new" "$k"
+echo '{CLAUDE_LIST}' | sudo tee /etc/apt/sources.list.d/claude-desktop.list >/dev/null
+"""), log, "Couldn't reach Anthropic's download site, or its signature didn't check out.")
+    step("Downloading and installing Claude…", -1)
+    # --no-install-recommends leaves out Cowork's virtual machine parts, which don't work in a box.
+    run(inside(f"{APT} update && {APT} install --no-install-recommends claude-desktop"), log,
+        "Claude couldn't be downloaded or installed.")
+    step("Adding Claude to the app menu…", -1)
+    export_apps("claude-desktop", log)
+    if not claude_installed():
+        raise Failed("Claude was installed, but its menu entry is missing.")
+    st = load_state()
+    st["claude-desktop"] = {"name": "Claude", "installed": time.strftime("%Y-%m-%d")}
+    save_state(st)
+    return "Claude is installed. Find it in the app menu, or open it now."
+
+
+def install_deb(path, log, step):
+    name = os.path.basename(path)
+    if not os.path.isfile(path):
+        raise Failed(f"{name} isn't there anymore.")
+    # The box sees the home folder; a file from elsewhere (a USB stick) is copied in first.
+    real = os.path.realpath(path)
+    if not real.startswith(HOME + os.sep) or "/.local/share/Trash/" in real:
+        os.makedirs(CACHE, exist_ok=True)
+        dest = os.path.join(CACHE, name)
+        shutil.copyfile(real, dest)
+        real = dest
+    ensure_box(log, step)
+    pkg = run(inside(f"dpkg-deb -f {sh(real)} Package"), log, f"{name} isn't a working package file.").strip().splitlines()[-1]
+    title = run(inside(f"dpkg-deb -f {sh(real)} Description | head -1 || true"), log, "").strip()
+    step(f"Installing {pkg}…", -1)
+    run(inside(f"{APT} update && {APT} install {sh(real)}"), log,
+        f"{name} couldn't be installed. It may need parts Ubuntu 24.04 doesn't have.")
+    step("Adding it to the app menu…", -1)
+    n = export_apps(pkg, log)
+    st = load_state()
+    st[pkg] = {"name": title or pkg, "installed": time.strftime("%Y-%m-%d"), "file": name}
+    save_state(st)
+    if not n:
+        return f"{pkg} is installed. It has no app menu entry: it's a tool other programs use."
+    return f"{pkg} is installed. Find it in the app menu."
+
+
+def sh(s):
+    return "'" + s.replace("'", "'\\''") + "'"
+
+
+def update(log):
+    """Quiet weekly update of everything in the box (the Claude app doesn't update itself on Linux)."""
+    if not box_exists():
+        return
+    run(inside(f"{APT} update && {APT} upgrade"), log, "Ubuntu apps couldn't be updated.", timeout=3600)
+    tidy_entries(set())
+
+
+def claude_installed():
+    # its menu entry is kantanos-ubuntu-com.anthropic.Claude.desktop
+    return any("claude" in os.path.basename(p).lower() for p in glob.glob(os.path.join(APPS, f"{BOX}-*.desktop")))
+
+
+def self_test():
+    assert sh("a b'c") == "'a b'\\''c'"
+    s = inside("true")
+    assert s[:5] == ["distrobox", "enter", "--no-tty", BOX, "--"], s
+    assert "claude-desktop" in CLAUDE_LIST and len(CLAUDE_FPR) == 40
+    print("ok")
+
+
+def window(job, label, icon):
+    from PySide6.QtCore import QObject, Signal
+    from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication, QIcon
+    from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar,
+                                   QPushButton, QVBoxLayout, QWidget)
+
+    class Bridge(QObject):
+        step = Signal(str, int)
+        done = Signal(bool, str)
+        log = Signal(str)
+
+    app = QApplication(sys.argv)
+    app.setApplicationName(TITLE)
+    app.setQuitOnLastWindowClosed(False)
+    win = QWidget()
+    win.setWindowTitle(f"{TITLE}: {label}")
+    win.setWindowIcon(QIcon.fromTheme(icon, QIcon.fromTheme("system-software-install")))
+    win.setMinimumWidth(520)
+    lay = QVBoxLayout(win)
+    lay.setContentsMargins(24, 20, 24, 20)
+    lay.setSpacing(12)
+    head = QLabel(f"Installing {label}…")
+    f = QFont()
+    f.setPointSizeF(f.pointSizeF() * 1.3)
+    f.setBold(True)
+    head.setFont(f)
+    head.setWordWrap(True)
+    detail = QLabel("Getting ready…")
+    detail.setWordWrap(True)
+    bar = QProgressBar()
+    bar.setRange(0, 0)
+    log = QPlainTextEdit()
+    log.setReadOnly(True)
+    log.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
+    log.setMinimumHeight(170)
+    log.setVisible(False)
+    row = QHBoxLayout()
+    more = QPushButton("Details ▾")
+    more.setCheckable(True)
+    copy = QPushButton(QIcon.fromTheme("edit-copy"), "Copy")
+    copy.setVisible(False)
+    copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(log.toPlainText()))
+
+    def toggle(on):
+        log.setVisible(on)
+        copy.setVisible(on)
+        more.setText("Details ▴" if on else "Details ▾")
+        win.adjustSize()
+    more.toggled.connect(toggle)
+    again = QPushButton(QIcon.fromTheme("view-refresh"), "Try again")
+    again.setVisible(False)
+    opener = QPushButton(QIcon.fromTheme(icon), "Open")
+    opener.setVisible(False)
+    close = QPushButton("Hide")
+    close.setToolTip("It carries on in the background")
+    row.addWidget(more)
+    row.addWidget(copy)
+    row.addStretch(1)
+    row.addWidget(again)
+    row.addWidget(opener)
+    row.addWidget(close)
+    for w in (head, detail, bar):
+        lay.addWidget(w)
+    lay.addLayout(row)
+    lay.addWidget(log)
+    bridge = Bridge()
+    bridge.log.connect(lambda line: log.appendPlainText(line))
+    state = {"over": False}
+
+    def step(text, pct):
+        detail.setText(text)
+        if pct < 0:
+            bar.setRange(0, 0)
+        else:
+            bar.setRange(0, 100)
+            bar.setValue(pct)
+
+    def done(ok, message):
+        state["over"] = True
+        head.setText(message)
+        close.setText("Close")
+        close.setToolTip("")
+        bar.setVisible(ok)
+        detail.setVisible(ok)
+        if ok:
+            bar.setRange(0, 100)
+            bar.setValue(100)
+            detail.setText("")
+            entries = sorted(glob.glob(os.path.join(APPS, f"{BOX}-*.desktop")), key=os.path.getmtime)
+            if entries:
+                state["open"] = os.path.basename(entries[-1])[:-len(".desktop")]
+                opener.setVisible(True)
+        else:
+            again.setVisible(True)
+        win.adjustSize()
+        if not win.isVisible():
+            subprocess.run(["notify-send", "-a", TITLE, "-i", icon, message], timeout=10)
+            app.quit()
+
+    bridge.step.connect(step)
+    bridge.done.connect(done)
+
+    def start():
+        state["over"] = False
+        again.setVisible(False)
+        bar.setVisible(True)
+        detail.setVisible(True)
+        head.setText(f"Installing {label}…")
+        close.setText("Hide")
+
+        def work():
+            try:
+                msg = job(bridge.log.emit, bridge.step.emit)
+                bridge.done.emit(True, msg)
+            except Failed as e:
+                bridge.done.emit(False, e.plain)
+            except Exception as e:   # anything unexpected still ends in plain words
+                bridge.log.emit(repr(e))
+                bridge.done.emit(False, f"{label} couldn't be installed. Try again in a minute.")
+        threading.Thread(target=work, daemon=True).start()
+
+    again.clicked.connect(start)
+    opener.clicked.connect(lambda: (subprocess.Popen(["gtk-launch", state["open"]]), app.quit()))
+    close.clicked.connect(lambda: app.quit() if state["over"] else win.hide())
+    win.closeEvent = lambda e: (e.accept(), app.quit()) if state["over"] else (e.ignore(), win.hide())
+    win.show()
+    start()
+    return app.exec()
+
+
+def main():
+    a = sys.argv[1:]
+    if a[:1] == ["--self-test"]:
+        return self_test()
+    if a[:1] == ["installed"]:
+        return 0 if (a[1:2] == ["claude"] and claude_installed()) else 1
+    if a[:1] == ["update"]:
+        try:
+            update(lambda _l: None)
+        except Failed:
+            return 1
+        return 0
+    if a[:1] == ["claude"]:
+        return window(install_claude, "Claude", "claude-desktop")
+    if a[:1] == ["deb"] and len(a) > 1:
+        path = a[1]
+        name = os.path.basename(path)
+        return window(lambda log, step: install_deb(path, log, step), name, "application-x-deb")
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

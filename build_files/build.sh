@@ -84,6 +84,24 @@ echo "$OLLAMA_TAG" > /usr/share/licenses/ollama/VERSION
 rm -rf /tmp/ollama /tmp/ollama.tar.zst /tmp/ollama-sums.txt
 test -f /usr/lib/ollama/vulkan/libggml-vulkan.so
 /usr/bin/ollama --version
+# Claude Code (Anthropic's coding assistant, run as "claude" in a terminal) comes with the
+# system, from Anthropic's own Fedora repository; the daily image build keeps it current.
+# The signing key is checked against the fingerprint Anthropic publishes
+# (code.claude.com/docs/en/setup) before anything from the repository is trusted.
+curl -fsSL --retry 3 -o /tmp/claude-code.asc https://downloads.claude.ai/keys/claude-code.asc
+GNUPGHOME=$(mktemp -d) gpg --show-keys --with-colons /tmp/claude-code.asc | grep '^fpr' | cut -d: -f10 | grep -qx 31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE
+install -D -m 0644 /tmp/claude-code.asc /etc/pki/rpm-gpg/claude-code.asc
+cat > /etc/yum.repos.d/claude-code.repo <<'REPO'
+[claude-code]
+name=Claude Code
+baseurl=https://downloads.claude.ai/claude-code/rpm/stable
+enabled=1
+gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/claude-code.asc
+REPO
+dnf5 -y install claude-code
+claude --version
+rm -f /tmp/claude-code.asc
 # The Helper's voice: Piper text-to-speech on this PC (the voice itself downloads on first use)
 dnf5 -y install python3-piper-tts pipewire-utils
 python3 -c "import piper"
@@ -210,6 +228,10 @@ firewall-offline-cmd --check-config >/dev/null
 systemctl --global mask ntfs-nag.service
 systemctl --global enable kantanos-windows-drive.service
 python3 /usr/libexec/kantanos/windows-drive --self-test | grep -qx ok
+# Apps made only for Ubuntu (the Claude desktop app, double-clicked .deb files) go in a hidden
+# Ubuntu box (ubuntu-apps); this keeps them up to date once a week.
+systemctl --global enable kantanos-ubuntu-apps-update.timer
+python3 /usr/libexec/kantanos/ubuntu-apps --self-test | grep -qx ok
 
 # Sleep, screen off and lock: off by default (/etc/xdg/powerdevilrc, kscreenlockerrc below);
 # power-settings asks each person once after their first login.
@@ -234,6 +256,17 @@ KANTAN_VERSION="${KANTAN_VERSION}"
 KANTAN_EDITION="${KANTAN_EDITION}"
 KANTAN_BUILD="${KANTAN_BUILD}"
 KANTAN_IMAGE="${KANTAN_IMAGE}"
+EOF
+# System Settings → About this System read "Bazzite" from the base's own file (2026-12-11)
+VARIANT_TEXT="Built on Bazzite"
+case "${KANTAN_IMAGE:-}" in *-nvidia-legacy) VARIANT_TEXT="Older NVIDIA edition, built on Bazzite" ;; esac
+cat > /etc/xdg/kcm-about-distrorc <<EOF
+[General]
+LogoPath=/usr/share/icons/hicolor/256x256/apps/kantanos.png
+Name=KantanOS
+Version=${KANTAN_VERSION}
+Website=https://github.com/karyuudosoftware/kantanos
+Variant=${VARIANT_TEXT}
 EOF
 
 ### 3b. Updates ---------------------------------------------------------------
@@ -335,7 +368,7 @@ if [ -f "$f" ]; then
 fi
 # Welcome ran every entry in a terminal window. KantanOS's entries all have their own windows
 # (install-window, task-window, update-window...), so run them directly; the one that needs a
-# terminal (Install Claude Code) opens its own.
+# terminal (Claude Code) opens its own.
 python3 - <<'PY'
 p = "/usr/bin/yafti_gtk.py"
 s = open(p, encoding="utf-8").read()
@@ -456,6 +489,7 @@ systemctl enable kantanos-graphics-edition-start.service
 
 # Starter apps (browser, viewers, media player) are installed on first boot.
 systemctl enable kantanos-flatpak-setup.service
+systemctl enable kantanos-flatpak-gpu.service
 
 # Apps that aren't in the app store (NordVPN, a downloaded .rpm): installed the KantanOS way by
 # /usr/libexec/kantanos/app-install, also when someone types dnf/rpm/yum or runs a maker's

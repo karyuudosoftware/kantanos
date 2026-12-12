@@ -11,6 +11,9 @@
 #   desktop-check           the check (autostart, as the signed-in person)
 #   desktop-check --status  what it sees, changing nothing
 set -u
+# Not in KDE's first-start wizard (account plasma-setup): giving that session the KantanOS look
+# would be copied into the new account and undo the wizard's own choices (its Dark Theme switch)
+[ "$(id -un)" = plasma-setup ] && exit 0
 MARK="$HOME/.config/kantanos/desktop-checked"
 log() { echo "desktop-check: $*"; }
 
@@ -100,10 +103,17 @@ sleep 5     # let the desktop finish its own first-start layout and updates
 if [ ! -e "$MARK" ]; then
     mkdir -p "$(dirname "$MARK")"
     theme=$(kreadconfig6 --file kdeglobals --group KDE --key LookAndFeelPackage)
+    # The "Dark Theme" switch in KDE's first-start wizard sets the colours (BreezeDark): keep that
+    # choice, or the KantanOS look below would turn the new desktop light again (seen 2026-12-11).
+    scheme=$(kreadconfig6 --file kdeglobals --group General --key ColorScheme)
     if new_account && [ "$theme" != "org.kantanos.desktop" ]; then
-        log "new account on $theme: switching to the KantanOS look and layout"
+        log "new account on $theme ($scheme): switching to the KantanOS look and layout"
         plasma-apply-lookandfeel --apply org.kantanos.desktop --resetLayout
         sleep 5
+        case "$theme $scheme" in *[Dd]ark*)
+            log "dark chosen at setup: using the Graphite look"
+            kantan-look set graphite ;;
+        esac
     fi
     touch "$MARK"
 fi

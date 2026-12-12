@@ -1,0 +1,10 @@
+[Unit]
+Description=KantanOS: update apps in the Ubuntu helper (like Claude)
+# Nothing to do until something has been installed there (ubuntu-apps)
+ConditionPathExists=%h/.local/share/kantanos/ubuntu-apps.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/kantanos/ubuntu-apps update
+Nice=19
+IOSchedulingClass=idle

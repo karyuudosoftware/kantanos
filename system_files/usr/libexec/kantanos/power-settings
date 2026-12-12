@@ -107,6 +107,9 @@ def main():
     first = "--first-start" in sys.argv
     if first and os.path.exists(ASKED):
         return
+    import pwd
+    if first and pwd.getpwuid(os.getuid()).pw_name == "plasma-setup":
+        return      # KDE's first-start wizard: ask the person once they've signed in
 
     from PySide6.QtCore import Qt, QTimer
     from PySide6.QtGui import QFont, QIcon

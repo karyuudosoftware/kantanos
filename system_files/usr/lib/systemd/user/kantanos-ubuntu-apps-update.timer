@@ -1,0 +1,11 @@
+[Unit]
+Description=KantanOS: keep apps in the Ubuntu helper (like Claude) up to date, weekly
+
+[Timer]
+OnStartupSec=20min
+OnCalendar=weekly
+RandomizedDelaySec=2h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

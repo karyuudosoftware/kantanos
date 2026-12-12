@@ -55,9 +55,6 @@ GADGETS = [
     ("org.openrgb.OpenRGB", "OpenRGB (coloured lights)", "Change or switch off the coloured lights on your keyboard, mouse, PC case, memory and graphics card from one place, for most brands."),
 ]
 
-# Welcome runs every entry without a terminal (build.sh); Claude Code, a programmer's tool,
-# opens its own terminal and waits there.
-PAUSE = 'echo; echo "Press Enter to close..."; read -r _'
 
 
 def task(title, doing, done, command, failed="That didn't work.", show=False, ask="", restart=False):
@@ -136,7 +133,7 @@ doc += screen("Welcome!", "Get started with KantanOS", "".join([
                 ["pkexec", "bootc", "rollback"], restart=True,
                 failed="It couldn't go back (the PC's password wasn't given, or there is no earlier version on this PC).",
                 ask="Go back to the version of KantanOS from before the last update? Your files and apps stay as they are; only KantanOS itself goes back. This happens when the PC restarts.")),
-    action("about", "About this PC", "Show the KantanOS version and system details.",
+    action("about", "About KantanOS", "Which version of KantanOS this is, and details about this PC.",
            "nohup setsid kinfocenter >&/dev/null"),
 ]), hidden=True)
 import looks as _looks  # tools/looks.py: the table of colour styles
@@ -191,8 +188,10 @@ doc += screen("Tools", "Disk space and system helpers", "".join([
            "nohup setsid kantan-money >&/dev/null"),
     action("access", "Make the PC easier to see and hear", "Screen reader (reads the screen out loud), everything bigger, bigger text and mouse pointer, a magnifier. Kan-chan can also read your email out loud and remind you about appointments.",
            "nohup setsid /usr/libexec/kantanos/accessibility >&/dev/null"),
-    action("claudecode", "Install Claude Code", "Claude's coding assistant for the terminal, from Anthropic's official installer. Needs a Claude account. It goes into your home folder, so updates to KantanOS don't affect it.",
-           "xdg-terminal-exec -- bash -lc " + shlex.quote(f"curl -fsSL https://claude.ai/install.sh | bash; {PAUSE}")),
+    action("claude", "Install Claude (the app)", "Anthropic's AI assistant as a desktop app: chat, write, and get help with code. Needs a Claude account. It's made only for Ubuntu, so KantanOS installs it in its own hidden Ubuntu helper; one click, a few minutes the first time.",
+           "nohup setsid /usr/libexec/kantanos/ubuntu-apps claude >&/dev/null"),
+    action("claudecode", "Claude Code (for programmers)", "Claude's coding assistant, built into KantanOS and kept up to date with it. It works in a terminal window: this opens one with Claude Code running. Needs a Claude account.",
+           "nohup setsid konsole -e claude >&/dev/null"),
     action("backups", "Back up your files (recommended)", "Set it up once: choose a USB drive, your NAS, Google Drive or OneDrive, and your documents, photos, music and videos are backed up every 30 minutes, locked with your own backup key. Getting files back is in the same place.",
            "nohup setsid /usr/libexec/kantanos/backup --setup >&/dev/null"),
     action("virusscan", "Scan Downloads for viruses", "Checks your Downloads folder with ClamAV. To check anything else, right-click it in Files and choose Scan for viruses.",

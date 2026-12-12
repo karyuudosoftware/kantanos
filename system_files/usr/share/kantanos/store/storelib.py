@@ -31,6 +31,7 @@ ODRS = "https://odrs.gnome.org/1.0/reviews/api/ratings/"
 AGENT = "KantanOS-AppStore/1"
 APP_INSTALL = "/usr/libexec/kantanos/app-install"
 INSTALL_WINDOW = "/usr/libexec/kantanos/install-window"
+UBUNTU_APPS = "/usr/libexec/kantanos/ubuntu-apps"     # apps made only for Ubuntu (Claude)
 DAY = 24 * 3600
 
 with open(CATALOG_FILE, encoding="utf-8") as _f:
@@ -211,6 +212,13 @@ def card(key, full=False):
         c.update(name=b["name"], about=b["about"], iconName=b["icon"], installed=True, where="Comes with KantanOS",
                  openLabel=b.get("openLabel", ""))
         return c
+    if kind == "ubuntu":
+        u = CATALOG["ubuntu"][ident]
+        c.update(name=u["name"], about=u["about"], iconName=u["icon"], where=u["where"],
+                 installed=subprocess.run([UBUNTU_APPS, "installed", ident]).returncode == 0,
+                 note="Made only for Ubuntu: KantanOS installs it in its own hidden Ubuntu helper, "
+                      "and it opens like any other app.")
+        return c
     if kind == "web":
         w = CATALOG["web"][ident]
         c.update(name=w["name"], about=w["about"], iconName="internet-web-browser", url=w["url"],
@@ -323,6 +331,9 @@ def search(query):
     if not q:
         return []
     found = []
+    for k, u in CATALOG["ubuntu"].items():
+        if any(q == x or (len(q) >= 4 and x.startswith(q)) for x in u["words"]) or q in u["name"].lower():
+            found.append(f"ubuntu:{k}")
     for k, w in CATALOG["web"].items():
         if any(q == x or q in x.split() for x in w["words"]) or q in w["name"].lower():
             found.append(f"web:{k}")
@@ -429,6 +440,8 @@ def install_command(c):
         return [APP_INSTALL, "--package", c["id"], "--name", c["name"]]
     if c["kind"] == "github":
         return [APP_INSTALL, "--github", c["id"], "--name", c["name"]]
+    if c["kind"] == "ubuntu":
+        return [UBUNTU_APPS, c["id"]]
     if c["kind"] == "web":
         return ["xdg-open", c["url"]]
     return []
@@ -451,6 +464,8 @@ def open_command(c):
     if c["kind"] == "github":
         slug = re.sub(r"[^a-z0-9]+", "-", c["name"].lower()).strip("-")
         return ["gtk-launch", f"appimage-{slug}"]
+    if c["kind"] == "ubuntu":
+        return ["gtk-launch", CATALOG["ubuntu"][c["id"]]["desktop"]]
     return []
 
 

@@ -97,7 +97,7 @@ Rectangle {
             }
             Text {
                 Layout.fillWidth: true
-                visible: (card.showWhere || ["maker", "fedora", "github", "web"].indexOf(card.app.kind) >= 0) && !!card.app.where
+                visible: (card.showWhere || ["maker", "fedora", "github", "web", "ubuntu"].indexOf(card.app.kind) >= 0) && !!card.app.where
                 text: card.app.where || ""
                 font.pixelSize: 12
                 color: "#7d93ab"

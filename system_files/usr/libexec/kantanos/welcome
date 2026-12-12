@@ -47,10 +47,17 @@ def self_test():
     return 0
 
 
+def setup_account():
+    import pwd
+    return pwd.getpwuid(os.getuid()).pw_name == "plasma-setup"
+
+
 def main():
     if "--self-test" in sys.argv:
         return self_test()
-    if "--login" in sys.argv and not login_once():
+    # never over KDE's first-start wizard (account plasma-setup), which makes the PC's first
+    # account: Welcome is for that person, once they sign in (it flashed up first, 2026-12-11)
+    if "--login" in sys.argv and (setup_account() or not login_once()):
         return 0
 
     from PySide6.QtCore import QUrl

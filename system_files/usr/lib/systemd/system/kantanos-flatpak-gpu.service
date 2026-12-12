@@ -1,0 +1,17 @@
+[Unit]
+Description=KantanOS: NVIDIA driver part for Flathub apps (Firefox)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/kantanos/flatpak-gpu
+# small and needed before Firefox works properly: no waiting, but stays out of the way
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+Restart=on-failure
+RestartSec=120
+
+[Install]
+WantedBy=multi-user.target

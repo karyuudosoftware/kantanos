@@ -38,6 +38,25 @@ READY = os.path.join(ROOT, "ready.json")
 VOICES = os.environ.get("KANTAN_NATURAL_VOICES", "/usr/share/kantanos/helper/natural-voices")
 SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "kantanos-natural-voice.sock")
 IDLE = 10 * 60
+LOG = os.path.join(HOME, ".cache", "kantanos", "natural-voice.log")
+BATCH = 3           # sentences made together on the card: all at once ran out of memory on long replies
+
+
+def log(text):
+    """What went wrong, for whoever helps later (the person only hears her standard voice)."""
+    try:
+        os.makedirs(os.path.dirname(LOG), exist_ok=True)
+        if os.path.exists(LOG) and os.path.getsize(LOG) > 200_000:
+            os.replace(LOG, LOG + ".old")
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + text.rstrip() + "\n")
+    except OSError:
+        pass
+
+
+def time_for(text):
+    """Seconds to allow for speaking this text: long replies take minutes on a busy card."""
+    return min(900, 90 + len(text) // 2)
 VERSION = 1
 STYLES = ("cheerful", "soft", "anime")
 SIZE_NOTE = "about 8 GB (12 GB of space)"
@@ -204,14 +223,19 @@ def serve():
                     conn.sendall(b"ok")
                     continue
                 pieces = sentences(str(req.get("text", ""))[:1200])
-                langs = ["Japanese" if is_japanese(p) else "English" for p in pieces]
                 p = prompt(req.get("style", ""))
-                wavs, rate = model.generate_voice_clone(text=pieces, language=langs, voice_clone_prompt=p * len(pieces))
+                wavs, rate = [], 24000
+                for i in range(0, len(pieces), BATCH):
+                    part = pieces[i:i + BATCH]
+                    langs = ["Japanese" if is_japanese(x) else "English" for x in part]
+                    got, rate = model.generate_voice_clone(text=part, language=langs, voice_clone_prompt=p * len(part))
+                    wavs += list(got)
                 gap = numpy.zeros(int(rate * 0.18), dtype=numpy.float32)
                 audio = numpy.concatenate([numpy.concatenate([w.astype(numpy.float32), gap]) for w in wavs])
                 pcm = (numpy.clip(audio, -1, 1) * 32767).astype("<i2").tobytes()
                 conn.sendall(json.dumps({"rate": rate}).encode() + b"\n" + pcm)
-            except Exception:  # noqa: BLE001 - one bad request never stops the voice (the caller falls back)
+            except Exception as e:  # noqa: BLE001 - one bad request never stops the voice (the caller falls back)
+                log(f"speaking failed: {e!r}")
                 if DEVICE != "cpu":
                     torch.cuda.empty_cache()
     try:
@@ -263,11 +287,16 @@ def request(req, wait=90, timeout=120):
 
 def say_to_file(text, style, out, wait=90):
     import wave
-    data = request({"text": text, "style": style}, wait=wait)
+    try:
+        data = request({"text": text, "style": style}, wait=wait, timeout=time_for(text))
+    except OSError as e:            # socket.timeout included: it took longer than time_for()
+        log(f"no answer from the voice ({len(text)} characters): {e!r}")
+        return 1
     head, _, pcm = data.partition(b"\n")
     try:
         rate = int(json.loads(head)["rate"])
     except (ValueError, KeyError, TypeError):
+        log("the voice didn't start, or couldn't speak that (more above, if it said why)")
         return 1
     if not pcm:
         return 1

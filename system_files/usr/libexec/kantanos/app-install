@@ -9,7 +9,8 @@ with "Read-only file system". This does it the way that works here:
   library (NordVPN, Mullvad): added to KantanOS with rpm-ostree ("layering"); it's ready
   after the next restart and stays through updates;
 - an AppImage: put in ~/Applications and added to the app menu, ready at once;
-- a .deb (made for Ubuntu): says so, and offers to look the app up instead;
+- a .deb (made for Ubuntu): installed in KantanOS's hidden Ubuntu box (ubuntu-apps), and added
+  to the app menu, ready at once;
 - apps in the app store (Flathub): the usual Flatpak install (install-window).
 
 After the restart, kantanos-app-finish.service does what the app's own installer would have
@@ -556,14 +557,6 @@ def window(argv):
         state["plan"] = doit
         go.show()
 
-    def plan_deb(path):
-        name = plain_name(path)
-        head.setText(f"{name}: this file is made for Ubuntu")
-        sub.setText("A .deb file is for Ubuntu and Debian, and doesn't install on KantanOS. Most apps "
-                    "also come in a version that does: look it up here.")
-        show_search(True)
-        box.setText(name)
-
     def pick(item):
         if item["kind"] == "store":
             subprocess.Popen(["/usr/libexec/kantanos/install-window", "install", item["id"], "--name", item["name"]])
@@ -714,10 +707,10 @@ def window(argv):
         elif low.endswith(".appimage"):
             plan_appimage(path)
         elif low.endswith(".deb"):
-            plan_deb(path)
+            os.execv("/usr/libexec/kantanos/ubuntu-apps", ["ubuntu-apps", "deb", path])
         else:
             head.setText("This kind of file can't be installed here")
-            sub.setText("KantanOS installs apps from the app store, .rpm files and AppImages.")
+            sub.setText("KantanOS installs apps from the app store, .rpm and .deb files and AppImages.")
     win.show()
     shot = os.environ.get("KANTAN_WINDOW_SHOT", "")
     if shot:
@@ -809,6 +802,8 @@ def main():
             return root_remove(a[1:], say)
         return finish()
     if a[:1] == ["--ready-notice"]:
+        if pwd.getpwuid(os.getuid()).pw_name == "plasma-setup":
+            return 0    # KDE's first-start wizard
         return ready_notice()
     if a[:1] == ["--terminal"]:
         return terminal(a[1:])
