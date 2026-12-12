@@ -15,6 +15,7 @@ downloads or ships Windows. Not for anti-cheat games (those need a real Windows 
   windows-vm desktop         the whole Windows desktop in a window
   windows-vm app <id>        one Windows program (ids come from the app list)
   windows-vm run-file FILE   open a Windows program file (an installer, say) in Windows
+  windows-vm uninstall       Windows' list of installed programs, to remove some
   windows-vm scan            refresh the Windows programs in the KantanOS app menu
   windows-vm start | stop | status | password | remove
 """
@@ -517,10 +518,12 @@ WAIT_LIMIT = 300             # seconds the "please wait" window stays up at most
 
 
 def windows_windows():
-    """How many Windows program windows are on screen (FreeRDP's, through XWayland)."""
-    r = subprocess.run(["xdotool", "search", "--onlyvisible", "--class", "kantanos-windows"],
-                       capture_output=True, text=True)
-    return len(r.stdout.split())
+    """How many Windows program windows are on screen (FreeRDP's, through XWayland). FreeRDP
+    also keeps 1×1 helper windows "visible" once a program window has been open: not counted."""
+    r = subprocess.run(["xdotool", "search", "--onlyvisible", "--class", "kantanos-windows",
+                        "getwindowgeometry", "--shell", "%@"], capture_output=True, text=True)
+    sizes = re.findall(r"WIDTH=(\d+)\s+HEIGHT=(\d+)", r.stdout)
+    return sum(1 for w, h in sizes if int(w) > 8 and int(h) > 8)
 
 
 def wait_window(name, cold):
@@ -542,7 +545,7 @@ def wait_window(name, cold):
     head.setStyleSheet("font-size: 17pt; font-weight: 600;")
     text = QLabel("Windows is starting in the background. The first time after starting the PC this "
                   "takes a minute or two. Please wait: nothing is frozen." if cold else
-                  "Windows programs take a few seconds longer to open than other apps. Please wait.")
+                  "Windows programs take a little longer to open than other apps. Please wait.")
     text.setWordWrap(True)
     text.setMinimumWidth(420)
     bar = QProgressBar()
@@ -613,6 +616,35 @@ def open_app(app_id):
     folder = path.rsplit("\\", 1)[0].replace("'", "''")
     script = f"Start-Process -FilePath '{exe}' -WorkingDirectory '{folder}'\n"
     run_with_wait(cfg, name, SHARED_HOME + [powershell_app(script, name), "/wm-class:kantanos-windows"])
+
+
+def uninstall():
+    """Windows' own "Installed apps" list (Settings), where a program is removed with ⋯ →
+    Uninstall. Once every Windows window is closed again, the app menu is brought up to date."""
+    cfg = need_installed()
+    name = "Uninstall Windows programs"
+    wait = show_wait(name)
+    try:
+        ensure_running(cfg, quiet=wait is not None)
+        close_other_connections()
+        p = connect(cfg, [powershell_app("Start-Process 'ms-settings:appsfeatures'\n", name),
+                          "/wm-class:kantanos-windows"])
+        start = time.time()
+        while wait and wait.poll() is None and p.poll() is None and time.time() - start < WAIT_LIMIT:
+            if windows_windows() > 0:
+                break
+            time.sleep(0.5)
+    finally:
+        if wait and wait.poll() is None:
+            wait.terminate()
+    # The list, and any uninstaller started from it, are windows of this connection: done once
+    # none has been on screen for a few seconds.
+    gone = 0
+    while p.poll() is None and gone < 6:
+        gone = gone + 1 if windows_windows() == 0 else 0
+        time.sleep(1)
+    end_connection(p)
+    scan(quiet=True)
 
 
 def windows_path(path):
@@ -752,7 +784,9 @@ def desktop_entry(path, name, comment, exec_line, icon):
     with open(path, "w", encoding="utf-8") as f:
         f.write("[Desktop Entry]\nType=Application\n"
                 f"Name={name}\nComment={comment}\nExec={exec_line}\nIcon={icon}\n"
-                "Categories=Utility;\nKeywords=windows;\nX-KantanOS-WindowsVM=true\n")
+                # Their own "Windows Apps" section of the app menu
+                # (/etc/xdg/menus/applications-merged/kantanos-windows-apps.menu)
+                "Categories=X-KantanOS-WindowsApps;\nKeywords=windows;\nX-KantanOS-WindowsVM=true\n")
 
 
 def write_entries():
@@ -762,6 +796,8 @@ def write_entries():
             os.unlink(os.path.join(APPS, f))
     desktop_entry(os.path.join(APPS, "kantanos-winvm-desktop.desktop"), "Windows",
                   "The whole Windows desktop in a window", "kantan-windows vm desktop", "computer")
+    desktop_entry(os.path.join(APPS, "kantanos-winvm-uninstall.desktop"), "Uninstall Windows programs",
+                  "Remove programs installed in Real Windows", "kantan-windows vm uninstall", "edit-delete")
     quick = wine_names()
     for app_id, (name, _path) in read_apps().items():
         clean = re.sub(r"[\r\n]", " ", name).strip() or "Windows program"
@@ -1298,6 +1334,8 @@ def main():
         open_app(sys.argv[2])
     elif cmd == "run-file" and len(sys.argv) > 2:
         sys.exit(run_file(sys.argv[2]))
+    elif cmd == "uninstall":
+        uninstall()
     elif cmd == "scan":
         scan()
     elif cmd == "start":

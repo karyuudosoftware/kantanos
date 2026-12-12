@@ -1,0 +1,13 @@
+<!DOCTYPE Menu PUBLIC "-//freedesktop//DTD Menu 1.0//EN"
+ "http://www.freedesktop.org/standards/menu-spec/menu-1.0.dtd">
+<!-- KantanOS: programs installed in Real Windows get their own "Windows Apps" section. -->
+<Menu>
+  <Name>Applications</Name>
+  <Menu>
+    <Name>kantanos-windows-apps</Name>
+    <Directory>kantanos-windows-apps.directory</Directory>
+    <Include>
+      <Category>X-KantanOS-WindowsApps</Category>
+    </Include>
+  </Menu>
+</Menu>

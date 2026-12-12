@@ -10,7 +10,7 @@
 #   kantan-windows c-drive                            open C: in Files
 #   kantan-windows settings                           Wine settings (Windows version, drives)
 #   kantan-windows install-notepadpp                  download and install Notepad++
-#   kantan-windows vm [setup|desktop|app|scan|stop]   the Windows virtual machine, for programs
+#   kantan-windows vm [setup|desktop|app|uninstall|scan|stop] the Windows virtual machine, for programs
 #                                                     Wine cannot run (/usr/libexec/kantanos/windows-vm)
 set -u
 export WINEPREFIX="${KANTAN_WINEPREFIX:-$HOME/.wine}"
