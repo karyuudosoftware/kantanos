@@ -1,5 +1,10 @@
 [
   {
+    "id": "2026-12-11-windows-file-servers",
+    "title": "Real Windows can open files on your NAS",
+    "text": "File servers on your home network, like a NAS, now show up in Real Windows under This PC → Network locations. That's in every program's Open window, so you can open a song or video on your NAS straight from a Windows program. The first time, Windows asks for the server's user name and password: tick \"Remember my credentials\" and it won't ask again."
+  },
+  {
     "id": "2026-12-11-windows-apps-section",
     "title": "Windows Apps have their own place in the menu",
     "text": "Programs you install in Real Windows now sit together in a \"Windows Apps\" section of the app menu, apart from the rest of KantanOS. The whole Windows desktop is there too, and so is the new \"Uninstall Windows programs\": it opens Windows' own list of installed programs, where you click ⋯ next to a program and choose Uninstall. Close the list when you're done, and the menu updates by itself."

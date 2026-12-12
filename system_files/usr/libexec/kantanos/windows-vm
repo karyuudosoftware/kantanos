@@ -19,6 +19,8 @@ downloads or ships Windows. Not for anti-cheat games (those need a real Windows 
   windows-vm scan            refresh the Windows programs in the KantanOS app menu
   windows-vm start | stop | status | password | remove
 """
+import base64
+import gzip
 import json
 import os
 import re
@@ -578,7 +580,8 @@ def show_wait(name):
 def run_with_wait(cfg, name, extra, before=None, kind="program", done=None):
     """Starts Windows if needed and opens one connection, with the "please wait" window up
     until the program's window shows. With done (a done_note() path) it returns once that
-    file appears, and leaves the connection open for whatever the program opened."""
+    file appears, and leaves the connection open for whatever the program opened. extra can be
+    a function that returns the options, called once Windows is running."""
     wait = show_wait(name)
 
     def finished():
@@ -588,7 +591,7 @@ def run_with_wait(cfg, name, extra, before=None, kind="program", done=None):
         close_other_connections()
         if before:
             before()
-        p = connect(cfg, extra, kind)
+        p = connect(cfg, extra() if callable(extra) else extra, kind)
         while wait and wait.poll() is None and p.poll() is None and not finished():
             time.sleep(0.5)
     finally:
@@ -608,6 +611,7 @@ def open_app(app_id):
         error("That Windows program is no longer in the list. Refresh the Windows apps in KantanOS Welcome → Windows.")
         sys.exit(1)
     name, path = apps[app_id]
+    servers = ServerLookup()
     name = name.replace(",", " ")          # FreeRDP's /app option separates fields with commas
     # Started by PowerShell, in its own folder: started directly as the connection's program,
     # Windows signed the connection off within a second and the program never opened (seen
@@ -615,7 +619,8 @@ def open_app(app_id):
     exe = path.replace("'", "''")
     folder = path.rsplit("\\", 1)[0].replace("'", "''")
     script = f"Start-Process -FilePath '{exe}' -WorkingDirectory '{folder}'\n"
-    run_with_wait(cfg, name, SHARED_HOME + [powershell_app(script, name), "/wm-class:kantanos-windows"])
+    run_with_wait(cfg, name, lambda: SHARED_HOME + [powershell_app(script + servers.script(), name),
+                                                    "/wm-class:kantanos-windows"])
 
 
 def uninstall():
@@ -623,11 +628,12 @@ def uninstall():
     Uninstall. Once every Windows window is closed again, the app menu is brought up to date."""
     cfg = need_installed()
     name = "Uninstall Windows programs"
+    servers = ServerLookup()
     wait = show_wait(name)
     try:
         ensure_running(cfg, quiet=wait is not None)
         close_other_connections()
-        p = connect(cfg, [powershell_app("Start-Process 'ms-settings:appsfeatures'\n", name),
+        p = connect(cfg, [powershell_app("Start-Process 'ms-settings:appsfeatures'\n" + servers.script(), name),
                           "/wm-class:kantanos-windows"])
         start = time.time()
         while wait and wait.poll() is None and p.poll() is None and time.time() - start < WAIT_LIMIT:
@@ -752,7 +758,7 @@ def run_pending():
 def sign_out_programs(cfg):
     """Signs out the session that shows single program windows, so the whole desktop can start
     (it stays black otherwise). Windows programs that are open close."""
-    freerdp(cfg, [powershell_app("logoff.exe\n")], timeout=45)
+    freerdp(cfg, [powershell_app(ServerLookup().script() + "logoff.exe\n")], timeout=45)
     time.sleep(PROGRAMS_SIGN_OUT_WAIT)
 
 
@@ -763,6 +769,151 @@ def open_desktop():
                   before=lambda: sign_out_programs(cfg), kind="desktop")
     time.sleep(DESKTOP_SIGN_OUT_WAIT)  # Windows signs out after the desktop closes (signout-task.ps1)
     scan(quiet=True)          # programs installed in the desktop show up in the app menu
+
+
+# --- File servers on the home network ------------------------------------------------------
+# Windows sits behind KantanOS's network (QEMU user networking), so it never hears the network's
+# announcements: a NAS doesn't show under Network and names like truenas.local don't resolve
+# ("No such host is known", seen 2026-12-11). KantanOS hears them (Avahi), so it hands every SMB
+# server it sees to Windows: a line in Windows' hosts file (so \\truenas works) and an entry
+# under This PC → Network locations, which every program's Open window shows. Windows asks for
+# the server's login the first time; "Remember my credentials" keeps it.
+
+SERVERS = os.path.join(DATA, "servers.json")
+SERVER_FORGET = 60 * 86400   # a server not seen for 60 days is taken out again
+
+
+def find_servers():
+    """SMB servers Avahi sees now, as {short name: [IPv4 addresses]}. This PC's own shares are left out."""
+    try:
+        out = subprocess.run(["avahi-browse", "-tprkl", "_smb._tcp"], capture_output=True,
+                             text=True, timeout=8).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    found = {}
+    for line in out.splitlines():
+        f = line.split(";")
+        if len(f) < 9 or f[0] != "=" or f[2] != "IPv4":
+            continue
+        name = f[6].removesuffix(".local").split(".")[0]
+        ip = f[7]
+        if (re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,62}", name)
+                and re.fullmatch(r"(\d{1,3}\.){3}\d{1,3}", ip) and not ip.startswith(("127.", "169.254."))):
+            ips = found.setdefault(name.lower(), [])
+            if ip not in ips:
+                ips.append(ip)
+    # Avahi gives one address per server; a NAS with two network ports has another, which
+    # the system's own lookup also knows.
+    for name, ips in found.items():
+        try:
+            more = socket.getaddrinfo(name + ".local", 445, socket.AF_INET, socket.SOCK_STREAM)
+        except OSError:
+            more = []
+        for *_x, addr in more:
+            if addr[0] not in ips:
+                ips.append(addr[0])
+    return found
+
+
+def known_servers(found):
+    """Servers seen now or in the last SERVER_FORGET seconds: a NAS that is asleep or switched
+    off for a while keeps its place in Windows."""
+    try:
+        with open(SERVERS) as f:
+            known = json.load(f)
+    except (OSError, ValueError):
+        known = {}
+    now = time.time()
+    for name, ips in found.items():
+        # A NAS with two network ports answers on both, in either order: keep the address
+        # Windows already has while it still answers, so Windows isn't changed every time.
+        old = known.get(name, {}).get("ip")
+        known[name] = {"ip": old if old in ips else ips[0], "seen": now}
+    known = {n: s for n, s in known.items() if now - s.get("seen", 0) < SERVER_FORGET}
+    try:
+        os.makedirs(DATA, exist_ok=True)
+        with open(SERVERS, "w") as f:
+            json.dump(known, f)
+    except OSError:
+        pass
+    return {n: s["ip"] for n, s in known.items()}
+
+
+# PowerShell that puts the servers in Windows. Writing the hosts file needs admin rights: the
+# Windows account is an administrator that Windows doesn't ask (firstlogon.ps1), so it is done
+# by an elevated copy of PowerShell, only when the file needs to change. If that fails, the
+# entries under This PC use the address instead of the name.
+SERVERS_PS = r"""
+try {
+$servers = @()
+__LIST__
+$hosts = "$env:SystemRoot\System32\drivers\etc\hosts"
+$old = @(Get-Content -LiteralPath $hosts -ErrorAction SilentlyContinue)
+$keep = @(); $skip = $false
+foreach ($l in $old) {
+  if ($l -eq '# KantanOS file servers') { $skip = $true; continue }
+  if ($l -eq '# KantanOS file servers end') { $skip = $false; continue }
+  if (-not $skip) { $keep += $l }
+}
+$new = $keep
+if ($servers.Count) { $new += @('# KantanOS file servers') + @($servers | ForEach-Object { "$($_[1]) $($_[0]) $($_[0]).local" }) + @('# KantanOS file servers end') }
+$named = $true
+if (($old -join "`n") -ne ($new -join "`n")) {
+  $tmp = "$env:TEMP\kantanos-hosts"
+  Set-Content -LiteralPath $tmp $new -Encoding ASCII
+  if ((whoami /groups) -match 'S-1-5-32-544') {
+    try { Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList '-NoProfile', '-Command', "Copy-Item -LiteralPath '$tmp' -Destination '$hosts' -Force" } catch { }
+  }
+  $named = ((@(Get-Content -LiteralPath $hosts -ErrorAction SilentlyContinue)) -join "`n") -eq ($new -join "`n")
+}
+$ns = "$env:APPDATA\Microsoft\Windows\Network Shortcuts"
+New-Item -ItemType Directory -Force -Path $ns | Out-Null
+$shell = New-Object -ComObject WScript.Shell
+foreach ($s in $servers) {
+  $d = Join-Path $ns $s[0]
+  $target = if ($named) { '\\' + $s[0] } else { '\\' + $s[1] }
+  if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d | Out-Null }
+  $ini = Join-Path $d 'desktop.ini'
+  if (-not (Test-Path -LiteralPath $ini)) {
+    Set-Content -LiteralPath $ini "[.ShellClassInfo]`r`nCLSID2={0AFACED1-E828-11D1-9187-B532F1E9575D}`r`nFlags=2`r`n[KantanOS]`r`nFileServer=1" -Encoding ASCII
+    attrib +h +s "$ini"; attrib +r "$d"
+  }
+  $link = $shell.CreateShortcut((Join-Path $d 'target.lnk'))
+  if ($link.TargetPath -ne $target) { $link.TargetPath = $target; $link.Save() }
+}
+$names = @($servers | ForEach-Object { $_[0] })
+Get-ChildItem -LiteralPath $ns -Directory -Force | ForEach-Object {
+  $ini = Join-Path $_.FullName 'desktop.ini'
+  if ($names -notcontains $_.Name -and (Test-Path -LiteralPath $ini) -and (Select-String -LiteralPath $ini -SimpleMatch '[KantanOS]' -Quiet)) {
+    attrib -r "$($_.FullName)"; Remove-Item -LiteralPath $_.FullName -Recurse -Force
+  }
+}
+} catch { }
+"""
+
+
+class ServerLookup(threading.Thread):
+    """Looks for file servers while Windows starts, so opening a program doesn't wait for it."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.found = {}
+        self.start()
+
+    def run(self):
+        self.found = find_servers()
+
+    def script(self):
+        """The PowerShell to run after the program has started (it doesn't hold the program up)."""
+        self.join(3)
+        servers = known_servers(self.found)
+        # One "+= ," line each: written as @(@(a, b)), one server would flatten into two strings.
+        items = "".join(f"$servers += ,@('{n}', '{ip}')\n" for n, ip in sorted(servers.items()))
+        # Sent packed: a connection's whole command must stay under about 8,000 characters
+        # (8,460 failed, 7,660 worked, measured 2026-12-11), and this alone would take 6,000.
+        packed = base64.b64encode(gzip.compress(SERVERS_PS.replace("__LIST__", items).encode())).decode()
+        return ("iex ([IO.StreamReader]::new([IO.Compression.GZipStream]::new([IO.MemoryStream]::new("
+                f"[Convert]::FromBase64String('{packed}')), [IO.Compression.CompressionMode]::Decompress)).ReadToEnd())\n")
 
 
 # --- Windows programs in the KantanOS app menu -----------------------------------------
@@ -826,10 +977,11 @@ def wine_names():
 
 def scan(quiet=False):
     cfg = need_installed()
+    servers = ServerLookup()
     ensure_running(cfg)
     out = prepare_scan()
     done, done_win = done_note()
-    script = "try {\n" + scan_script(os.path.basename(out)) + f"}} finally {{ Set-Content '{done_win}' done }}\n"
+    script = "try {\n" + scan_script(os.path.basename(out)) + servers.script() + f"}} finally {{ Set-Content '{done_win}' done }}\n"
     close_other_connections()
     p = connect(cfg, KANTAN_DRIVE + [powershell_app(script)])
     end = time.time() + 180
