@@ -434,7 +434,12 @@ systemctl enable kantanos-local-clock.service
 # If the installer finished without a normal user account (only the Root Account page filled
 # in), KDE's first-start wizard asks for one before the login screen; on every other PC it
 # marks itself done (/usr/libexec/kantanos/first-user-check, plasma-setup.service.d).
+# The base pins plasma-setup to one exact build; once Fedora replaces that build, the pin
+# matches nothing and the install fails (2026-12-12: pinned 6.8.4-1 was gone, 6.8.4-2 needs a
+# newer Qt than the base has). Without the pin dnf takes the newest that fits (6.8.3 then).
+dnf5 versionlock delete plasma-setup >/dev/null 2>&1 || true
 dnf5 -y install plasma-setup efibootmgr
+rpm -q plasma-setup
 systemctl enable plasma-setup.service
 # A firmware start-up entry for KantanOS when the installer didn't make one (seen on a real PC)
 systemctl enable kantanos-boot-entry.service
