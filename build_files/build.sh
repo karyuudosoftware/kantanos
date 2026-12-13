@@ -156,6 +156,26 @@ sha256sum -c - <<'SUMS'
 SUMS
 systemctl disable ollama.service 2>/dev/null || true
 
+# Kan-chan's standard voice (Kokoro, Apache 2.0, about 200 MB) and her speech recognition
+# (whisper.cpp "small", MIT, about 190 MB) come with the system, so "Hear it" and "Hold to talk"
+# work from the very first start, before anything has downloaded (2026-12-13: the name step
+# offered "Hear it" with no voice on the PC yet). The Helper looks here before the home folder.
+KVOICE=/usr/share/kantanos/helper/voices
+KSPEECH=/usr/share/kantanos/helper/speech
+mkdir -p "$KVOICE" "$KSPEECH"
+curl -fsSL --retry 3 -o "$KVOICE/kokoro-v1.0.fp16.onnx" \
+    https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.fp16.onnx
+curl -fsSL --retry 3 -o "$KVOICE/voices-v1.0.bin" \
+    https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin
+curl -fsSL --retry 3 -o "$KSPEECH/ggml-small-q5_1.bin" \
+    https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin
+sha256sum -c - <<'SUMS'
+c1610a859f3bdea01107e73e50100685af38fff88f5cd8e5c56df109ec880204  /usr/share/kantanos/helper/voices/kokoro-v1.0.fp16.onnx
+bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d  /usr/share/kantanos/helper/voices/voices-v1.0.bin
+ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb  /usr/share/kantanos/helper/speech/ggml-small-q5_1.bin
+SUMS
+chmod 644 "$KVOICE"/* "$KSPEECH"/*
+
 # Picture helper, "Make a picture" / "Fix a photo": stable-diffusion.cpp (MIT), its official
 # Linux Vulkan build (NVIDIA, AMD and Intel graphics), pinned and checked. The picture model
 # itself (FLUX.2 klein, Apache 2.0) downloads on first use, after asking.
@@ -490,8 +510,45 @@ dnf5 versionlock delete plasma-setup >/dev/null 2>&1 || true
 dnf5 -y install plasma-setup efibootmgr
 rpm -q plasma-setup
 systemctl enable plasma-setup.service
+# Its "Dark Theme" switch only colours the wizard itself: the start-up screen after it stays light,
+# so people thought it was broken (2026-12-13). The switch is hidden; the light or dark look is
+# picked later in Settings. Checked, so a new plasma-setup can't bring it back.
+PREP=/usr/share/plasma/packages/org.kde.plasmasetup.prepare/contents/ui/main.qml
+python3 - "$PREP" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+old = "id: darkThemeCard\n"
+assert s.count(old) == 1, "plasma-setup changed: check the Dark Theme switch in " + p
+s = s.replace(old, old + "                    visible: false\n", 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+grep -A1 "id: darkThemeCard" "$PREP" | grep -q "visible: false"
+
+# The app menu's Favorites: KantanOS's own list, not the base system's (which pinned the Bazzite
+# Portal, Lutris, Bazaar and the Konsole terminal; seen 2026-12-13). Read once per new account.
+FAVS=/usr/share/kde-settings/kde-profile/default/xdg/kicker-extra-favoritesrc
+test -f "$FAVS"
+cat > "$FAVS" <<'FAV'
+[General]
+Prepend=kantanos-modes.desktop;preferred://browser;kantanos-app-store.desktop;org.kde.dolphin.desktop;steam.desktop;kantanos-kanchan.desktop;kantanos-welcome.desktop;systemsettings.desktop;
+IgnoreDefaults=true
+FAV
 # A firmware start-up entry for KantanOS when the installer didn't make one (seen on a real PC)
 systemctl enable kantanos-boot-entry.service
+# ...and the names the installer and the firmware give KantanOS from the start, so the F12 menu
+# never shows "Bazzite" and "Fedora" (seen right after installing, 2026-12-13; boot-entry only
+# fixes it at the first start). The installer (bootupd) names its entry after the first word of
+# /etc/system-release ("Bazzite release 45" made "Bazzite"); the firmware's fallback names its
+# entry from shim's BOOTX64.CSV, which Fedora's shim fills in as "Fedora".
+rm -f /etc/system-release
+echo "KantanOS release $(. /usr/lib/os-release && echo "$VERSION_ID") (Kinoite)" > /etc/system-release
+grep -q "^KantanOS release " /etc/system-release
+for csv in /usr/lib/efi/shim/*/EFI/fedora/BOOTX64.CSV; do
+    test -f "$csv" || continue
+    python3 -c 'import sys; open(sys.argv[1], "wb").write("shimx64.efi,KantanOS,,This is the boot entry for KantanOS\n".encode("utf-16"))' "$csv"
+done
+python3 -c 'import glob; fs = glob.glob("/usr/lib/efi/shim/*/EFI/fedora/BOOTX64.CSV"); assert fs and all("KantanOS" in open(f, "rb").read().decode("utf-16") for f in fs), fs'
 
 # The system drive is called "KantanOS" in Files, not the installer's label "root" (once).
 systemctl enable kantanos-drive-label.service

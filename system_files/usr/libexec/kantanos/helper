@@ -63,6 +63,16 @@ NATURAL_SAMPLES = "/usr/share/kantanos/helper/natural-voices"   # her natural vo
 STT_MODEL = "ggml-small-q5_1.bin"
 STT_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/" + STT_MODEL
 STT_SIZE = "about 190 MB"
+# Her standard voice and the speech model come with the system (build_files/build.sh), so they
+# work before anything downloads; the home folder is only used on older images without them.
+SYSTEM_VOICES = "/usr/share/kantanos/helper/voices"
+SYSTEM_SPEECH = "/usr/share/kantanos/helper/speech"
+
+
+def built_in(folder, fname, fallback):
+    """The system's copy of a voice or speech file when the image has it, else the home folder's."""
+    path = os.path.join(folder, fname)
+    return path if os.path.isfile(path) else os.path.join(fallback, fname)
 LISTEN_MAX = 30                     # seconds; recording stops by itself after this
 OLLAMA = "http://127.0.0.1:11434"
 OLLAMA_UNIT = "kantanos-ollama.service"
@@ -765,12 +775,18 @@ def natural_voice(what):
         return False, "The natural voice isn't available."
 
 
+class VoiceBusy(OSError):
+    """The natural voice couldn't speak this (graphics card busy): show the reply as text only."""
+
+
 class Voice:
     """Speech on this PC. Three engines: the natural voice (Qwen3-TTS, PCs with a strong NVIDIA
     graphics card, ids like "natural-cheerful"; see /usr/libexec/kantanos/natural-voice), Kokoro
     (Kan-chan's standard voice, ids like "kokoro-jf_tebukuro") and Piper (the other voices, ids
     like "en_US-hfc_female-medium"). The voice files download once into the home folder, after
-    asking. When the natural voice can't speak (graphics card busy, not set up), Kokoro does."""
+    asking. Her standard voice comes with the system. When the natural voice can't speak (graphics
+    card busy), that reply is shown as text only: she never switches to another voice mid-chat
+    (it sounded broken, 2026-12-13)."""
 
     def __init__(self, name):
         self.name = name
@@ -783,12 +799,12 @@ class Voice:
             self.fallback = Voice(DEFAULT_VOICE)
         elif self.kokoro:
             self.style = name.split("-", 1)[1]
-            self.files = [os.path.join(self.dir, f) for f in KOKORO_FILES]
+            self.files = [built_in(SYSTEM_VOICES, f, self.dir) for f in KOKORO_FILES]
         else:
             self.model = os.path.join(self.dir, name + ".onnx")
             self.files = [self.model, self.model + ".json"]
         self.player = None
-        self.fell_back = False      # the last reply was in her standard voice (natural one failed)
+        self.fell_back = False      # the last reply couldn't be spoken (natural voice busy): text only
 
     @property
     def download_note(self):
@@ -829,7 +845,7 @@ class Voice:
         if self.kokoro:
             for fname, digest in KOKORO_FILES.items():
                 path = os.path.join(self.dir, fname)
-                if os.path.isfile(path):
+                if os.path.isfile(path) or os.path.isfile(os.path.join(SYSTEM_VOICES, fname)):
                     continue
                 urllib.request.urlretrieve(f"{KOKORO_BASE}/{fname}", path + ".part")
                 h = hashlib.sha256()
@@ -887,9 +903,9 @@ class Voice:
             except (OSError, subprocess.SubprocessError):
                 ok = False
             if not ok:
-                # her chosen voice stays chosen: only this reply is in her standard voice
+                # Never a different voice: this reply stays text only (VoiceBusy), her voice stays chosen
                 self.fell_back = True
-                self.fallback.kokoro_wav(text, out)
+                raise VoiceBusy("my natural voice is busy right now")
         elif self.kokoro:
             self.kokoro_wav(text, out)
         else:
@@ -1031,7 +1047,7 @@ class Ears:
 
     def __init__(self):
         self.dir = os.path.join(DATA, "speech")
-        self.model_path = os.path.join(self.dir, STT_MODEL)
+        self.model_path = built_in(SYSTEM_SPEECH, STT_MODEL, self.dir)
         self.wav = os.path.join(tempfile.gettempdir(), f"kantanos-helper-mic-{os.getuid()}.wav")
         self.fake = os.environ.get("KANTAN_HELPER_FAKE_MIC", "")
         self.rec = None
@@ -1643,9 +1659,9 @@ class Helper(QWidget):
                 self.level_i = 0
                 self.voice.play(path)
                 self.speech.start()
-                if self.voice.fell_back and not getattr(self, "told_fallback", False):
-                    self.told_fallback = True
-                    self.status.setText("My natural voice didn't answer in time (the graphics card may be busy), so I used my standard voice for that. Your choice is kept: I'll use the natural voice again next time.")
+            elif self.voice.fell_back:
+                # natural voice busy: the reply stays on screen as text, never in another voice
+                self.status.setText("My voice is busy right now (the graphics card is in use), so I wrote my answer instead of saying it. I'll talk again as soon as it's free.")
         elif name == "setup":
             self.bar.hide()
             if kind == "ok" and value is True:

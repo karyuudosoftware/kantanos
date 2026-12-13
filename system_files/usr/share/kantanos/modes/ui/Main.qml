@@ -66,6 +66,11 @@ Window {
             backend.activate(index)
         }
     }
+    function lookName() {
+        for (var i = 0; i < backend.looks.length; i++)
+            if (backend.looks[i].ID === look.ID) return backend.looks[i].label
+        return ""
+    }
     function iconFor(mode) { return mode.iconFile !== "" ? mode.iconFile : look.icons + "/" + mode.icon + ".svg" }
 
     Connections {
@@ -159,24 +164,39 @@ Window {
                 onTriggered: clock.text = Qt.formatDateTime(new Date(), Qt.locale().timeFormat(Locale.ShortFormat)) }
     }
 
+    // The page is centred in the space above the bottom bar, never behind it. With two rows of
+    // tiles the logo and gaps are smaller, so everything fits on a 1080p screen too.
+    readonly property bool twoRows: tileCount > columns
     Column {
-        anchors.centerIn: parent
-        spacing: 46 * root.u
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.verticalCenterOffset: -bottomBar.height / 2
+        spacing: (root.twoRows ? 30 : 46) * root.u
         opacity: launchCard.pageOpacity
 
         Image {
             anchors.horizontalCenter: parent.horizontalCenter
             source: look.logo
-            height: 190 * root.u
+            height: (root.twoRows ? 130 : 190) * root.u
             fillMode: Image.PreserveAspectFit
             smooth: true; mipmap: true
         }
-        Text {
+        Column {
             anchors.horizontalCenter: parent.horizontalCenter
-            text: backend.text.title
-            color: root.ink
-            font.pixelSize: 40 * root.u
-            font.weight: Font.Light
+            spacing: 10 * root.u
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: backend.text.title
+                color: root.ink
+                font.pixelSize: 40 * root.u
+                font.weight: Font.Light
+            }
+            Text {          // the keyboard hint (it used to sit over the bottom row of tiles)
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: backend.text.hint
+                color: root.ink; opacity: 0.6
+                font.pixelSize: 16 * root.u
+            }
         }
 
         Grid {
@@ -270,13 +290,17 @@ Window {
         }
     }
 
-    // The keyboard hint sits just above the look picker. (It used to end the tile column, and
-    // with two rows of tiles it landed on top of the colour swatches.)
-    Text {
-        anchors { horizontalCenter: parent.horizontalCenter; bottom: lookRow.top; bottomMargin: 12 * root.u }
-        text: backend.text.hint
-        color: root.ink; opacity: 0.5 * launchCard.pageOpacity
-        font.pixelSize: 15 * root.u
+    // Bottom bar: one calm band for the startup switch, the looks and the power buttons, so
+    // nothing on it overlaps the tiles (2026-12-13: the hint text sat on the tiles, and a look's
+    // name only appeared, floating, while the mouse was over its dot).
+    Rectangle {
+        id: bottomBar
+        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+        height: 104 * root.u
+        color: root.dark ? "#000000" : "#ffffff"
+        opacity: (root.dark ? 0.28 : 0.35) * launchCard.pageOpacity
+        Rectangle { anchors { left: parent.left; right: parent.right; top: parent.top }
+                    height: 1; color: root.ink; opacity: 0.25 }
     }
 
     // A tile's opening effect: the tile presses in, turns over like a card and grows to fill
@@ -412,7 +436,7 @@ Window {
 
     // Bottom left: "show at startup" switch
     Row {
-        anchors { left: parent.left; bottom: parent.bottom; margins: 36 * root.u }
+        anchors { left: parent.left; leftMargin: 36 * root.u; verticalCenter: bottomBar.verticalCenter }
         spacing: 12 * root.u
         Rectangle {
             width: 26 * root.u; height: width; radius: 6 * root.u
@@ -425,7 +449,7 @@ Window {
                color: root.ink; opacity: 0.8; font.pixelSize: 18 * root.u }
     }
     MouseArea {
-        anchors { left: parent.left; bottom: parent.bottom; margins: 24 * root.u }
+        anchors { left: parent.left; leftMargin: 24 * root.u; verticalCenter: bottomBar.verticalCenter }
         width: 420 * root.u; height: 52 * root.u
         enabled: !root.blocked
         onClicked: backend.setShowAtLogin(!backend.showAtLogin)
@@ -434,8 +458,9 @@ Window {
     // Bottom centre: look picker, one swatch per colour style
     Row {
         id: lookRow
-        anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 34 * root.u }
+        anchors { horizontalCenter: parent.horizontalCenter; verticalCenter: bottomBar.verticalCenter }
         spacing: 14 * root.u
+        property string hovered: ""      // the name shown: the dot under the mouse, else the current look
         Text { anchors.verticalCenter: parent.verticalCenter; text: backend.text.look
                color: root.ink; opacity: 0.8; font.pixelSize: 18 * root.u; rightPadding: 6 * root.u }
         Repeater {
@@ -469,19 +494,27 @@ Window {
                 }
                 MouseArea { id: swatchArea; anchors.fill: parent; hoverEnabled: true; enabled: !root.blocked
                             onClicked: backend.setLook(swatch.modelData.ID) }
-                Text {            // name on hover or when active
-                    visible: swatchArea.containsMouse
-                    anchors { bottom: parent.top; horizontalCenter: parent.horizontalCenter; bottomMargin: 6 * root.u }
-                    text: swatch.modelData.label
-                    color: root.ink; font.pixelSize: 15 * root.u
+                Connections {
+                    target: swatchArea
+                    function onContainsMouseChanged() {
+                        if (swatchArea.containsMouse) lookRow.hovered = swatch.modelData.label
+                        else if (lookRow.hovered === swatch.modelData.label) lookRow.hovered = ""
+                    }
                 }
             }
+        }
+        Text {            // the look's name, always beside the dots (fixed width: nothing jumps)
+            anchors.verticalCenter: parent.verticalCenter
+            width: 170 * root.u; leftPadding: 6 * root.u
+            elide: Text.ElideRight
+            text: lookRow.hovered !== "" ? lookRow.hovered : root.lookName()
+            color: root.ink; font.pixelSize: 18 * root.u; font.weight: Font.DemiBold
         }
     }
 
     // Bottom right: power
     Row {
-        anchors { right: parent.right; bottom: parent.bottom; margins: 36 * root.u }
+        anchors { right: parent.right; rightMargin: 36 * root.u; verticalCenter: bottomBar.verticalCenter }
         spacing: 14 * root.u
         Repeater {
             model: [ { key: "restart", label: backend.text.restart }, { key: "shutdown", label: backend.text.shutdown } ]

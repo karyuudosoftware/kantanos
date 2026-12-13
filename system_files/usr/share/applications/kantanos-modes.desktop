@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
-Name=Modes
-Name[ja]=モード
+Name=Start Screen
+Name[ja]=スタート画面
 GenericName=Desktop, TV, games
 Comment=Choose what to do: Desktop, KantanIPTV, Game Mode, Retro Games or your own shortcuts
 Exec=/usr/libexec/kantanos/modes
 Icon=kantanos-modes
-Categories=System;
-Keywords=mode;tv;game;retro;steam;start;home;
+Categories=Utility;
+Keywords=start;screen;home;mode;modes;tv;game;retro;steam;
 StartupNotify=false

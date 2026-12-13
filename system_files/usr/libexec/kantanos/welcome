@@ -66,7 +66,11 @@ def main():
     import storelib
     import storeui
 
+    from PySide6.QtQuick import QQuickWindow
     app = QGuiApplication(sys.argv)
+    # The pages are scaled to fit the screen (Welcome.qml): KDE's usual text drawing goes blurry
+    # when scaled (seen 2026-12-13 on a 3440x1440 screen); curve text stays sharp at any size.
+    QQuickWindow.setTextRenderType(QQuickWindow.TextRenderType.CurveTextRendering)
     app.setApplicationName("Welcome")
     app.setDesktopFileName("kantanos-welcome")
     app.setWindowIcon(QIcon.fromTheme("kantanos"))

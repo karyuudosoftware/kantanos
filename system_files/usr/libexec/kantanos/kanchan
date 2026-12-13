@@ -1324,6 +1324,8 @@ class Companion(QWidget):
         greet = {"morning": "Good morning", "afternoon": "Hi", "evening": "Good evening",
                  "night": "Hi"}[brain.part_of_day()]
         ep, private = self.ai()
+        if ep and private is True:         # start loading the AI now, while she says hello
+            threading.Thread(target=brain.warm, args=(ep,), daemon=True).start()
         noticed = (self.cfg.get("kanchan_notice_games") or self.cfg.get("kanchan_notice_shows")) and self.acts.recent()
         if ep and private is True and (self.mem.all() or noticed or any(p["pid"] for p in self.in_view)):
             self.mood("think")
@@ -2202,9 +2204,9 @@ class Companion(QWidget):
             self.level_i = 0
             self.voice.play(path)
             self.speech.start()
-            if self.voice.fell_back and not getattr(self, "told_fallback", False):
-                self.told_fallback = True       # once per run: say why she sounds different
-                self.status.setText("My natural voice didn't answer in time (the graphics card may be busy), so I used my standard voice for that. Your choice is kept: I'll use the natural voice again next time.")
+        elif name == "voice-synth" and self.voice.fell_back:
+            # natural voice busy: the reply stays on screen as text, never in another voice
+            self.status.setText("My voice is busy right now (the graphics card is in use), so I wrote my answer instead of saying it. I'll talk again as soon as it's free.")
         elif name == "name-heard" and self.name_dialog:
             self.name_dialog.heard(kind, value)
         elif name == "setup":

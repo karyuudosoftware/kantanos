@@ -94,7 +94,7 @@ A USB 2 stick is too slow for this OS; use USB 3 or, better, an SSD.
   Windows-apps drive once Wine is set up). Window titles say "Files" through
   `/usr/libexec/kantanos/files-name`, installed as `/usr/bin/dolphin`.
 - Mode chooser (`/usr/libexec/kantanos/modes`, Python + QML): a full-screen "What would you
-  like to do?" overlay after login and from the Modes dock icon. Tiles are `*.mode` files in
+  like to do?" overlay after login and from the Start Screen dock icon. Tiles are `*.mode` files in
   `/usr/share/kantanos/modes` (Desktop, Game Mode = Steam Big Picture, Retro Games = Boxshelf
   and Flathub emulators set up on first use by `/usr/libexec/kantanos/retro`; KantanIPTV =
   `/usr/libexec/kantanos/tv`; no Kodi) plus the

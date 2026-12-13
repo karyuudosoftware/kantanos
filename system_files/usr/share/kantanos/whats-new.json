@@ -1,5 +1,10 @@
 [
   {
+    "id": "2026-12-13-kanchan-voice-ready",
+    "title": "Kan-chan talks and listens from the first start",
+    "text": "Kan-chan's voice and \"Hold to talk\" now come with KantanOS, so \"Hear it\" works right away instead of after a download. She answers the first question quicker, never switches to a different voice when the graphics card is busy (she writes her answer instead), the Welcome tour fits on any screen without scrolling, and the start screen's help line and color choices no longer sit on top of the tiles. The boot menu says KantanOS from the start, and the app menu's Favorites list only KantanOS apps. The \"What would you like to do?\" screen is now called Start Screen, first in Favorites."
+  },
+  {
     "id": "2026-12-13-steadier",
     "title": "Steadier first start and fewer false alarms",
     "text": "The Movie Player no longer closes by itself on some PCs when you open a video. At the first sign-in, Welcome and the sleep settings now come one after the other, not on top of each other. The dock has the Helper where the terminal used to be. Without internet, the App Store says it can't connect (instead of \"nothing found\") and the daily update simply waits instead of saying updates failed. Slow first starts on older disks no longer stop parts of the system, and the start screen's tile names and hint fit at any screen size."

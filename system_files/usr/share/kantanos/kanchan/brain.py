@@ -333,6 +333,18 @@ def endpoint(cfg, default_model):
     return {"kind": "ollama", "url": OLLAMA, "model": cfg.get("local_model") or default_model}
 
 
+def warm(ep):
+    """Loads the local AI onto the graphics card in the background, so the first question is
+    quick: the first "Good morning" took 30 seconds while the model loaded, the next ones about
+    3 (RTX 4080, 2026-12-13). Nothing is asked; Ollama only loads the model."""
+    if ep.get("kind") != "ollama" or not ep.get("model"):
+        return
+    try:
+        _post(ep["url"] + "/api/generate", {"model": ep["model"]}, timeout=300)
+    except (OSError, ValueError):
+        pass                    # not running yet, or no model: the first question will say so
+
+
 def _post(url, body, headers=None, timeout=120):
     req = urllib.request.Request(url, data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json", **(headers or {})})

@@ -88,6 +88,66 @@ with open(P + "/kantanos-logo.png", "wb") as f:
 with open(P + "/fedora.css", "w") as f:
     f.write(CSS)
 %end
+
+# The boot menu (F12) says "KantanOS" from the very first restart. The installer program is stock
+# Fedora and its own steps named the entries "Fedora" and "Bazzite" (fresh install, 2026-12-13);
+# the installed system's boot-entry service only fixed that after the first start. Here, at the
+# end of installing: every entry that starts the new system's files (\EFI\fedora\ on the disk
+# just installed to) becomes one entry called KantanOS, in the first of their places in the
+# order. Windows and anything else are never touched; if anything goes wrong, nothing changes.
+%post --nochroot --interpreter=/usr/bin/python3
+import os, re, subprocess
+
+def sh(*cmd):
+    return subprocess.run(cmd, capture_output=True, text=True).stdout
+
+def entries():
+    out = sh("efibootmgr", "-v")
+    m = re.search(r"BootOrder:\s*(\S+)", out)
+    order = [x.upper() for x in m.group(1).split(",")] if m else []
+    found = {}
+    for line in out.splitlines():
+        m = re.match(r"Boot([0-9A-Fa-f]{4})\*?\s+(.*)$", line)
+        if m:
+            found[m.group(1).upper()] = m.group(2)
+    return order, found
+
+try:
+    if os.path.isdir("/sys/firmware/efi/efivars"):
+        order, found = entries()
+        ours = {}
+        for i, rest in found.items():
+            low = rest.lower()
+            g = re.search(r"hd\(\d+,gpt,([0-9a-f-]{36})", low)
+            if g and "\\efi\\fedora\\" in low:
+                ours[i] = g.group(1)
+        if ours and not any(found[i].startswith("KantanOS") and len(ours) == 1 for i in ours):
+            puuid = next(iter(ours.values()))
+            mine = [i for i, p in ours.items() if p == puuid]
+            dev = sh("blkid", "-t", "PARTUUID=" + puuid, "-o", "device").split()[0]
+            disk = sh("lsblk", "-no", "PKNAME", dev).split()[0]
+            part = open("/sys/class/block/%s/partition" % os.path.basename(os.path.realpath(dev))).read().strip()
+            subprocess.run(["efibootmgr", "-q", "-c", "-d", "/dev/" + disk, "-p", part, "-L", "KantanOS",
+                            "-l", "\\EFI\\fedora\\shimx64.efi"], check=True)
+            new = [i for i in entries()[1] if i not in found]
+            if len(new) == 1:
+                for i in mine:
+                    subprocess.run(["efibootmgr", "-q", "-b", i, "-B"], check=True)
+                neworder, placed = [], False
+                for i in order:
+                    if i in mine:
+                        if not placed:
+                            neworder.append(new[0])
+                            placed = True
+                    elif i != new[0]:
+                        neworder.append(i)
+                if not placed:
+                    neworder.insert(0, new[0])
+                subprocess.run(["efibootmgr", "-q", "-o", ",".join(neworder)], check=True)
+                print("KantanOS boot entry %s replaces %s" % (new[0], ",".join(mine)))
+except Exception as e:
+    print("KantanOS boot entry: left as it was (%r)" % (e,))
+%end
 '''
 TOML
 } > "$OUT"

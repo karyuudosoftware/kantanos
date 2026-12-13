@@ -224,12 +224,31 @@ def serve():
                     continue
                 pieces = sentences(str(req.get("text", ""))[:1200])
                 p = prompt(req.get("style", ""))
-                wavs, rate = [], 24000
-                for i in range(0, len(pieces), BATCH):
-                    part = pieces[i:i + BATCH]
-                    langs = ["Japanese" if is_japanese(x) else "English" for x in part]
-                    got, rate = model.generate_voice_clone(text=part, language=langs, voice_clone_prompt=p * len(part))
-                    wavs += list(got)
+
+                def speak(batch):
+                    wavs, rate = [], 24000
+                    for i in range(0, len(pieces), batch):
+                        part = pieces[i:i + batch]
+                        langs = ["Japanese" if is_japanese(x) else "English" for x in part]
+                        got, rate = model.generate_voice_clone(text=part, language=langs,
+                                                               voice_clone_prompt=p * len(part))
+                        wavs += list(got)
+                    return wavs, rate
+                # The card is shared with her AI (Ollama): on a 16 GB card the two together ran out
+                # of memory and she went quiet (2026-12-13). Then: one sentence at a time (less
+                # memory), and if that still doesn't fit, the AI gives the card back for a moment
+                # (it reloads for the next question, a few seconds).
+                try:
+                    wavs, rate = speak(BATCH)
+                except torch.cuda.OutOfMemoryError:
+                    torch.cuda.empty_cache()
+                    try:
+                        wavs, rate = speak(1)
+                    except torch.cuda.OutOfMemoryError:
+                        torch.cuda.empty_cache()
+                        log("graphics card full: asking the AI to give its memory back, then trying again")
+                        free_ai_memory()
+                        wavs, rate = speak(1)
                 gap = numpy.zeros(int(rate * 0.18), dtype=numpy.float32)
                 audio = numpy.concatenate([numpy.concatenate([w.astype(numpy.float32), gap]) for w in wavs])
                 pcm = (numpy.clip(audio, -1, 1) * 32767).astype("<i2").tobytes()
@@ -242,6 +261,22 @@ def serve():
         os.unlink(SOCK)
     except OSError:
         pass
+
+
+def free_ai_memory():
+    """Asks the local AI (Ollama) to unload its models from the graphics card right away."""
+    import urllib.request
+    base = "http://127.0.0.1:11434"
+    try:
+        with urllib.request.urlopen(base + "/api/ps", timeout=5) as r:
+            names = [m.get("name") for m in json.load(r).get("models", []) if m.get("name")]
+        for name in names:
+            body = json.dumps({"model": name, "keep_alive": 0}).encode()
+            urllib.request.urlopen(urllib.request.Request(base + "/api/generate", data=body,
+                                   headers={"Content-Type": "application/json"}), timeout=30).read()
+        time.sleep(1)
+    except (OSError, ValueError) as e:
+        log(f"couldn't ask the AI to free the card: {e!r}")
 
 
 # ---- talking to the server ------------------------------------------------------------------
@@ -258,7 +293,9 @@ def ask(req, timeout):
 
 
 def start_server():
-    env = dict(os.environ, HF_HOME=MODELS)
+    # expandable_segments: less wasted card memory between replies (PyTorch's own advice in the
+    # out-of-memory message seen 2026-12-13)
+    env = dict(os.environ, HF_HOME=MODELS, PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True")
     subprocess.Popen([PY, os.path.abspath(__file__), "serve"], start_new_session=True, env=env,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 

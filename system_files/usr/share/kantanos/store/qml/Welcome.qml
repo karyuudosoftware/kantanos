@@ -7,10 +7,16 @@ import QtQuick.Window
 ApplicationWindow {
     id: win
     title: "Welcome to KantanOS"
-    width: Math.min(1180, Screen.desktopAvailableWidth * 0.94)
-    height: Math.min(740, Screen.desktopAvailableHeight * 0.92)
-    minimumWidth: 900
-    minimumHeight: 600
+    // Every page is laid out once at baseWidth x baseHeight and then scaled to fit the window,
+    // so nothing hangs off the bottom on any screen (a 3440x1440 screen cut off page 1 and
+    // needed scrolling, 2026-12-13). The window takes most of the screen, keeping that shape.
+    readonly property int baseWidth: 1240
+    readonly property int baseHeight: 960
+    width: Math.round(Math.min(Screen.desktopAvailableWidth * 0.92,
+                               Screen.desktopAvailableHeight * 0.88 * baseWidth / baseHeight))
+    height: Math.round(width * baseHeight / baseWidth)
+    minimumWidth: 640
+    minimumHeight: 465
     visible: true
     color: "#0f1c2e"
 
@@ -140,6 +146,15 @@ ApplicationWindow {
     }
 
     // ---------- the box ----------
+
+    Item {                                             // the whole page, scaled to the window
+        id: stage
+        width: win.baseWidth
+        height: win.baseHeight
+        scale: Math.min(win.width / win.baseWidth, win.height / win.baseHeight)
+        transformOrigin: Item.TopLeft
+        x: Math.round((win.width - width * scale) / 2)
+        y: Math.round((win.height - height * scale) / 2)
 
     ColumnLayout {
         anchors.fill: parent
@@ -327,5 +342,6 @@ ApplicationWindow {
             Btn { ghost: true; text: "Back"; enabled: win.page > 0; onClicked: win.go(win.page - 1) }
             Btn { text: win.page === 4 ? "Done" : "Next"; onClicked: win.page === 4 ? win.close() : win.go(win.page + 1) }
         }
+    }
     }
 }

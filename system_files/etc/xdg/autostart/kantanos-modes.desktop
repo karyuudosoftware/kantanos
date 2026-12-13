@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=KantanOS mode chooser
+Name=KantanOS Start Screen
 Comment=Shows the "What would you like to do?" screen after login
 Exec=/usr/libexec/kantanos/modes --login
 Icon=kantanos-modes
