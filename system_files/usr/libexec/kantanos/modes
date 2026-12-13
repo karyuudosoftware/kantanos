@@ -7,7 +7,9 @@ Tiles come from *.mode files (INI, section [Mode]):
 
 Keys: Name, Name[ja], Comment, Comment[ja], Icon (desktop, tv, game, retro, web; or a full
 path), Exec (shell command; empty = just go to the desktop), Flatpak (app that is installed
-on first use), Order (number), Hidden (true/false), OnlyIf (command; the tile shows only when it\nsucceeds, e.g. the Windows tile only on PCs with Windows).
+on first use), Order (number), Live + LiveKind (a picture shown inside the tile: "video" for a
+stream or camera, "image" for a camera snapshot that is fetched again every few seconds, "page"
+for a web page such as a YouTube live stream), Hidden (true/false), OnlyIf (command; the tile shows only when it\nsucceeds, e.g. the Windows tile only on PCs with Windows).
 
   modes            show the chooser
   modes --login    same, but stay quiet if the user turned "show at startup" off
@@ -147,6 +149,21 @@ STRINGS = {
         "aiNone": "No AI is set up, so your words are matched to your apps and well-known websites.",
         "addIt": "Add it",
         "tryAgain": "Try again",
+        "noMatchWeb": "That isn't one of your apps, so here's a web search. Click the page you want, then press \"Use this page\".",
+        "searchWeb": "Search the web",
+        "searchNote": "Searches with DuckDuckGo. Only the words you type are sent.",
+        "usePage": "Use this page",
+        "back": "Back",
+        "closeSearch": "Close search",
+        "live": "Show it live on the tile (a video, camera or live stream)",
+        "liveNote": "Plays without sound inside the tile. Select the tile to watch it full screen.",
+        "arrange": "Arrange tiles",
+        "arrangeHint": "Drag a tile to move it. Use its size button to make it bigger or smaller. Arrow keys move the selected tile, + and - change its size.",
+        "done": "Done",
+        "size1": "Small",
+        "size2": "Wide",
+        "size4": "Large",
+        "liveOffline": "The live picture isn't available right now",
     },
     "ja": {
         "title": "何をしますか？",
@@ -190,6 +207,21 @@ STRINGS = {
         "aiNone": "AI が設定されていないため、アプリ名やよく知られたサイトと照合します。",
         "addIt": "追加",
         "tryAgain": "やり直す",
+        "noMatchWeb": "アプリには見つからなかったので、ウェブで検索しました。目的のページをクリックして「このページを使う」を押してください。",
+        "searchWeb": "ウェブで検索",
+        "searchNote": "DuckDuckGo で検索します。入力した言葉だけが送られます。",
+        "usePage": "このページを使う",
+        "back": "戻る",
+        "closeSearch": "検索を閉じる",
+        "live": "タイルでライブ表示する（動画、カメラ、ライブ配信）",
+        "liveNote": "タイルの中で音なしで再生します。タイルを選ぶと全画面で見られます。",
+        "arrange": "タイルを並べ替え",
+        "arrangeHint": "タイルをドラッグして移動します。サイズボタンで大きさを変えます。矢印キーで選んだタイルを移動、＋と－で大きさを変えます。",
+        "done": "完了",
+        "size1": "小",
+        "size2": "横長",
+        "size4": "大",
+        "liveOffline": "ライブ映像は今見られません",
     },
 }
 
@@ -236,6 +268,9 @@ def read_mode(path, custom):
         order = int(section.get("Order", "50"))
     except ValueError:
         order = 50
+    live, live_kind = section.get("Live", "").strip(), section.get("LiveKind", "").strip()
+    if live_kind not in LIVE_KINDS or not LIVE_RE.match(live):
+        live, live_kind = "", ""
     return {
         "id": path.stem,
         "hidden": False,
@@ -248,7 +283,70 @@ def read_mode(path, custom):
         "order": order,
         "custom": custom,
         "installed": True,
+        "live": live,
+        "liveKind": live_kind,
+        "size": 2 if live else 1,
     }
+
+
+LIVE_KINDS = ("video", "image", "page")
+LIVE_RE = re.compile(r"^(https?|rtsps?|rtmps?)://[^\s'\"`$\\<>]+$", re.I)
+SIZES = (1, 2, 4)          # small (1 x 1), wide (2 x 1), large (2 x 2)
+YOUTUBE_RE = re.compile(r"^https?://(?:www\.|m\.)?(?:youtube\.com/(?:watch\?(?:.*&)?v=|live/|embed/|shorts/)"
+                        r"|youtu\.be/)([A-Za-z0-9_-]{11})")
+
+
+def classify(address):
+    """What a link is, for a live tile: (kind, what the tile shows, command that opens it full).
+    kind: "video" (a stream or camera: RTSP, HLS .m3u8, MJPEG, a video file), "image" (a camera
+    snapshot, fetched again every few seconds), "youtube" or "page" (shown as a web page)."""
+    low = address.lower()
+    path = urllib.parse.urlparse(low).path
+    firefox = f"flatpak run org.mozilla.firefox --kiosk {shlex.quote(address)}"
+    yt = YOUTUBE_RE.match(address)
+    if yt:
+        embed = (f"https://www.youtube-nocookie.com/embed/{yt.group(1)}"
+                 "?autoplay=1&mute=1&controls=0&playsinline=1&rel=0&modestbranding=1")
+        return "youtube", embed, firefox
+    if re.match(r"^(rtsps?|rtmps?)://", low) or path.endswith((".m3u8", ".mpd", ".mp4", ".webm", ".mjpg", ".mjpeg")) \
+            or re.search(r"mjpe?g|video\.cgi|videostream|/stream(\.|$|/)", path):
+        return "video", address, f"mpv --force-window=yes --fs --loop=inf {shlex.quote(address)}"
+    if path.endswith((".jpg", ".jpeg", ".png", ".webp", ".gif")) or re.search(r"snapshot|snap\.cgi|image\.cgi", path):
+        return "image", address, firefox
+    return "page", address, firefox
+
+
+def read_layout():
+    """The person's tile order and sizes (Arrange tiles), from modes.conf."""
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        parser.read(PREFS, encoding="utf-8")
+    except configparser.Error:
+        return [], {}
+    order = [x for x in parser.get("Layout", "Order", fallback="").split(",") if x]
+    sizes = {}
+    for pair in parser.get("Layout", "Sizes", fallback="").split(","):
+        tid, _, size = pair.partition(":")
+        if tid and size.isdigit() and int(size) in SIZES:
+            sizes[tid] = int(size)
+    return order, sizes
+
+
+def write_prefs(section, values):
+    """Changes some keys of modes.conf, keeping the rest."""
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.optionxform = str
+    try:
+        parser.read(PREFS, encoding="utf-8")
+    except configparser.Error:
+        pass
+    if not parser.has_section(section):
+        parser.add_section(section)
+    for key, value in values.items():
+        parser.set(section, key, value)
+    USER_BASE.mkdir(parents=True, exist_ok=True)
+    with open(PREFS, "w", encoding="utf-8") as f:
+        parser.write(f)
 
 
 def flatpak_installed(app_id):
@@ -280,7 +378,17 @@ def load_modes():
     for mode in modes:
         if mode["flatpak"]:
             mode["installed"] = flatpak_installed(mode["flatpak"])
-    return sorted(modes, key=lambda m: (m["order"], m["name"].lower()))
+    modes.sort(key=lambda m: (m["order"], m["name"].lower()))
+    # The person's own arrangement: their order first (new tiles keep their usual place after
+    # it), and the sizes they picked
+    order, sizes = read_layout()
+    if order:
+        place = {tid: i for i, tid in enumerate(order)}
+        natural = {m["id"]: i for i, m in enumerate(modes)}
+        modes.sort(key=lambda m: (place.get(m["id"], len(order) + natural[m["id"]]),))
+    for mode in modes:
+        mode["size"] = sizes.get(mode["id"], mode["size"])
+    return modes
 
 
 def motion_factor():
@@ -294,7 +402,7 @@ def motion_factor():
 
 
 def read_show_at_login():
-    parser = configparser.ConfigParser()
+    parser = configparser.ConfigParser(interpolation=None)
     try:
         parser.read(PREFS, encoding="utf-8")
         return parser.getboolean("General", "ShowAtLogin", fallback=True)
@@ -425,15 +533,26 @@ class Backend(QObject):
         else:
             self.failed.emit(self.text["failed"].replace("%1", mode["name"]))
 
-    @Slot(str, str, result=bool)
-    def addShortcut(self, name, address):
+    @Slot(str, result=str)
+    def liveKindFor(self, address):
+        """For the "Show it live" box: video, image, youtube or page ("" for no usable link)."""
+        address = address.strip()
+        if address and not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", address):
+            address = "https://" + address
+        return classify(address)[0] if LIVE_RE.match(address) else ""
+
+    @Slot(str, str, bool, result=bool)
+    def addShortcut(self, name, address, live=False):
         name, address = name.strip(), address.strip()
         if not name or not address or any(c in address for c in " \t\n'\"\\`$"):
             return False
         if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", address):
             address = "https://" + address
-        if not address.lower().startswith(("http://", "https://")):
+        if not LIVE_RE.match(address):
             return False
+        kind, shows, opens = classify(address)
+        if kind == "video":
+            live = True                       # a stream can't be shown any other way
         slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "shortcut"
         USER_DIR.mkdir(parents=True, exist_ok=True)
         path = USER_DIR / f"80-{slug}.mode"
@@ -441,16 +560,13 @@ class Backend(QObject):
         while path.exists():
             path = USER_DIR / f"80-{slug}-{number}.mode"
             number += 1
-        path.write_text(
-            "[Mode]\n"
-            f"Name={name.replace(chr(10), ' ')}\n"
-            f"Comment={address}\n"
-            "Icon=web\n"
-            f"Exec=flatpak run org.mozilla.firefox --kiosk {shlex.quote(address)}\n"
-            "Flatpak=org.mozilla.firefox\n"
-            "Order=80\n",
-            encoding="utf-8",
-        )
+        lines = ["[Mode]", f"Name={name.replace(chr(10), ' ')}", f"Comment={address}",
+                 "Icon=tv" if live else "Icon=web", f"Exec={opens}", "Order=80"]
+        if opens.startswith("flatpak run org.mozilla.firefox"):
+            lines.append("Flatpak=org.mozilla.firefox")
+        if live:
+            lines += [f"Live={shows}", f"LiveKind={'page' if kind == 'youtube' else kind}"]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         self._modes = load_modes()
         self.modesChanged.emit()
         return True
@@ -533,11 +649,33 @@ class Backend(QObject):
         self._modes = load_modes()
         self.modesChanged.emit()
 
+    def _save_layout(self):
+        write_prefs("Layout", {"Order": ",".join(m["id"] for m in self._modes),
+                               "Sizes": ",".join(f"{m['id']}:{m['size']}" for m in self._modes)})
+
+    @Slot(int, int)
+    def moveTile(self, index, to):
+        """Arrange tiles: puts tile `index` at place `to` (the Add shortcut tile stays last)."""
+        n = len(self._modes)
+        if not (0 <= index < n) or index == to:
+            return
+        to = max(0, min(n - 1, to))
+        self._modes.insert(to, self._modes.pop(index))
+        self._save_layout()
+        self.modesChanged.emit()
+
+    @Slot(int, int)
+    def setTileSize(self, index, size):
+        if not 0 <= index < len(self._modes) or size not in SIZES:
+            return
+        self._modes[index]["size"] = size
+        self._save_layout()
+        self.modesChanged.emit()
+
     @Slot(bool)
     def setShowAtLogin(self, value):
         self._show = bool(value)
-        USER_BASE.mkdir(parents=True, exist_ok=True)
-        PREFS.write_text(f"[General]\nShowAtLogin={'true' if self._show else 'false'}\n", encoding="utf-8")
+        write_prefs("General", {"ShowAtLogin": "true" if self._show else "false"})   # keeps the tile layout
         self.showAtLoginChanged.emit()
 
     @Slot(str)
@@ -554,6 +692,25 @@ class Backend(QObject):
         self._app.quit()
 
 
+def network_factory():
+    """Pictures for live tiles are fetched with a name ("KantanOS Start Screen"): some camera and
+    picture servers refuse requests that don't say what they are (seen 2026-12-13)."""
+    from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
+    from PySide6.QtQml import QQmlNetworkAccessManagerFactory
+
+    class Named(QNetworkAccessManager):
+        def createRequest(self, op, request, data=None):
+            request = QNetworkRequest(request)
+            request.setHeader(QNetworkRequest.KnownHeaders.UserAgentHeader,
+                              "KantanOS-StartScreen/1.0 (live picture tile)")
+            return super().createRequest(op, request, data)
+
+    class Factory(QQmlNetworkAccessManagerFactory):
+        def create(self, parent):
+            return Named(parent)
+    return Factory()
+
+
 def main():
     # Never over KDE's first-start wizard (plasma-setup), which asks for the PC's first account
     import pwd
@@ -562,12 +719,19 @@ def main():
     # Always shown to root, so the warning about the root login is never missed.
     if "--login" in sys.argv and not read_show_at_login() and os.geteuid() != 0:
         return 0
+    try:      # the web search in "Add shortcut" and live web tiles (loaded only when used)
+        from PySide6.QtWebEngineQuick import QtWebEngineQuick
+        QtWebEngineQuick.initialize()
+    except ImportError:
+        pass
     app = QGuiApplication(sys.argv)
     app.setApplicationName("kantanos-modes")
     app.setApplicationDisplayName("KantanOS")
     app.setDesktopFileName("kantanos-modes")
     backend = Backend(app)
     engine = QQmlApplicationEngine()
+    factory = network_factory()
+    engine.setNetworkAccessManagerFactory(factory)
     engine.rootContext().setContextProperty("backend", backend)
     engine.load(QUrl.fromLocalFile(str(SYS_DIR / "ui" / "Main.qml")))
     if not engine.rootObjects():

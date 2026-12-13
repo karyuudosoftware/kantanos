@@ -1,5 +1,10 @@
 [
   {
+    "id": "2026-12-13-start-screen-live-tiles",
+    "title": "Start Screen: live camera tiles, web search and tiles you arrange",
+    "text": "\"Add shortcut\" now searches the web when you type something like \"Algonquin Park live feed\": the results open right in the window, you click the page you want and choose \"Use this page\". A shortcut can be a live tile that shows a park, traffic or home camera, or a YouTube live stream, right on the Start Screen (muted, and it opens full screen when you click it). Choose \"Arrange tiles\" (or right-click a tile) to drag tiles into a new order and make each one Small, Wide or Large. The tiles grow or shrink to fit your screen."
+  },
+  {
     "id": "2026-12-13-kanchan-voice-ready",
     "title": "Kan-chan talks and listens from the first start",
     "text": "Kan-chan's voice and \"Hold to talk\" now come with KantanOS, so \"Hear it\" works right away instead of after a download. She answers the first question quicker, never switches to a different voice when the graphics card is busy (she writes her answer instead), the Welcome tour fits on any screen without scrolling, and the start screen's help line and color choices no longer sit on top of the tiles. The boot menu says KantanOS from the start, and the app menu's Favorites list only KantanOS apps. The \"What would you like to do?\" screen is now called Start Screen, first in Favorites."
@@ -39,91 +44,149 @@
     "title": "The dock looks right as soon as you sign in",
     "text": "Right after signing in, the first dock icon could look blurry and stretched until you moved the pointer over the dock. The dock now draws itself again once all its icons are in place."
   },
-  {"id": "2026-12-11-windows-installs-work",
-   "title": "Installing Windows programs works again",
-   "text": "Picking Real Windows for an installer no longer sits on \"Opening…\" and then stops. Newer Windows 11 started KantanOS's helper in its slow new terminal, which could hang, and Windows could get stuck between the whole Windows desktop and single program windows. Installers now open without the \"Do you want to allow this app to make changes?\" box (on new Windows setups; Windows set up earlier can turn it off in User Account Control settings), and what you install shows up in your app menu as soon as the installer finishes. A program the installer opens at the end stays open, and installed programs now open from the menu in a few seconds instead of a minute or more. Opening the whole Windows desktop first closes any Windows programs that are open, and closing it signs Windows out of the desktop, so single programs open normally again."},
-  {"id": "2026-12-10-wakaru-tv-0-56-5",
-   "title": "Wakaru TV 0.56.5: smoother, better on older PCs, and ABEMA plays",
-   "text": "Wakaru TV's lists of Japanese shows load again from outside Japan, ABEMA's lists fill in even on slower PCs, and ABEMA shows play again: Play opens the show's page, and the episode you pick there plays with subtitles. Older processors with a graphics card (like a GTX 900 series) now use the graphics card for speech, so subtitles for shows without captions are far better, and reading on-screen titles no longer makes the picture stutter. The setup guide adds an optional free Microsoft Translator step after DeepL, and sign-up pages open in your normal web browser. The first time you open Wakaru TV it now downloads by itself and shows a small \"Opening…\" window. Japanese TV offers the new version the next time it opens."},
-  {"id": "2026-12-10-kanchan-and-fixes",
-   "title": "Kan-chan talks more naturally, and small fixes",
-   "text": "When Kan-chan talks, only her mouth moves now, and you only see her reply even if the AI keeps writing. Recipes she finds always reach the Recipe book. The App Store search finds as many apps as the old app store did, the Stats widget shows your graphics card, and the KantanOS logo now reads \"By Karyuudo Software\" and \"Built with Claude\"."},
-  {"id": "2026-12-10-windows-programs-choice",
-   "title": "Windows programs: pick Quick start or Real Windows",
-   "text": "Double-click a Windows program (.exe or .msi) and a window now asks how to open it, in plain words. Quick start uses Wine, a free helper built into KantanOS: it starts in seconds but doesn't work with every program. Real Windows uses the Windows 11 that runs hidden in the background: almost everything works, and what you install appears in your app menu, with no Windows desktop to deal with. The best choice is marked. If Windows isn't set up yet, picking Real Windows sets it up once and then opens the program in it by itself. If a program doesn't work one way, double-click it again and pick the other, or right-click it and choose \"Open this Windows program\"."},
-  {"id": "2026-12-09-welcome-and-app-store",
-   "title": "A new Welcome tour, and the App Store",
-   "text": "Kan-chan now shows you around in a new Welcome tour: what KantanOS is, apps to watch, listen, work and create, how your Windows programs come along, and what she can help with. It opens the first time you sign in, and any time from the app menu (Welcome). The dock's app store icon is now the KantanOS App Store: one search finds apps from the app store, from their makers (like NordVPN) and from Fedora, and shows star ratings, how many people use an app and how big it is before you install. Look up a Windows-only program like Photoshop and it suggests apps that do the same job. The long list of settings and helpers that used to be the Welcome app is now called KantanOS Tools."},
-  {"id": "2026-12-09-sound-and-fixes",
-   "title": "Sound goes to the right place, and Kan-chan listens on older PCs",
-   "text": "When you haven't picked a speaker or microphone yourself, KantanOS now chooses better: USB first, then headphones, then the TV or receiver, and the PC's own speaker jack last; video capture devices are never picked as the microphone. The sound pop-up in the top bar is taller, so every speaker and microphone shows without scrolling, and scroll bars are easier to see. Kan-chan can now listen on older processors too, the Helper names the app that crashed and why, and Watch TV's window always fits the screen."},
-  {"id": "2026-12-09-windows-programs-wait",
-   "title": "Windows programs: a \"please wait\" window, and memory back when idle",
-   "text": "Opening a Windows program that runs in the Windows virtual machine now shows a small \"Opening…\" window until the program appears, so a slow first start never looks frozen. Windows also shuts itself down after 30 minutes without any Windows programs open, giving its memory back to the rest of the PC."},
-  {"id": "2026-12-08-bars-come-back",
-   "title": "The top bar and dock always come back",
-   "text": "If the top bar or the dock goes missing, KantanOS now puts it back by itself when you sign in, and the Helper's \"Restart the top bar and dock\" does the same straight away."},
-  {"id": "2026-12-08-tile-opening",
-   "title": "Tiles open with a little flourish",
-   "text": "Picking a tile on the start screen now presses it in, turns it over and grows it to fill the screen with the app's name while the app opens; with animations turned off in System Settings it is just a quick fade."},
-  {"id": "2026-12-07-older-nvidia",
-   "title": "Older NVIDIA graphics cards work",
-   "text": "PCs with a GTX 900 or GTX 1000 series card (or a GTX 750 or Titan V) now get the NVIDIA driver that supports them: KantanOS notices the card by itself and moves to the edition made for it, then restarts once."},
-  {"id": "2026-12-05-kanchan-desktop-full",
-   "title": "Kan-chan stands on the desktop, head to shoes",
-   "text": "With \"Sit on my desktop\" ticked you now see all of her, not just the top half; if she is already there, untick and tick the box once to give her the taller space."},
-  {"id": "2026-12-05-kanchan-weather-town",
-   "title": "Kan-chan asks which town for the weather",
-   "text": "She no longer guesses a town for the weather: she asks once, remembers it, and a town with its region (like \"Springfield, Ohio\") now finds the right place."},
-  {"id": "2026-12-05-kantaniptv-controls",
-   "title": "KantanIPTV works with a game controller",
-   "text": "An Xbox-style controller now changes channels and opens the guide, the hints at the bottom match whatever you last used (remote, keyboard, mouse or controller), and Controls in the guide lists every button."},
-  {"id": "2026-12-05-kantaniptv",
-   "title": "Watch TV is now KantanIPTV",
-   "text": "The TV app has a new name, KantanIPTV; your channels, favorites and recordings stay just as they were."},
-  {"id": "2026-12-03-money",
-   "title": "Money: balances and budget on your desktop",
-   "text": "The new Money app shows your bank and credit card balances and how this month’s food budget and savings are going, from the statement files you download from your bank, with a widget for the desktop; everything stays on this PC."},
-  {"id": "2026-11-29-wakaru-tv-0-56",
-   "title": "Wakaru TV keeps translating",
-   "text": "When Wakaru TV's DeepL translation runs out, a free Microsoft Translator key (Settings → Translation) takes over, and it can also be picked for subtitles, with the programme's names and whole sentences; lines already translated are kept so they cost nothing again. Japanese TV offers the new version the next time it opens."},
-  {"id": "2026-11-29-kanchan-drawings",
-   "title": "Kan-chan has new drawings",
-   "text": "Seventeen of Kan-chan’s outfits have new drawings with her hands down, and she no longer wiggles when she blinks or talks."},
-  {"id": "2026-11-29-sleep-lock",
-   "title": "The PC stays awake unless you choose",
-   "text": "The screen no longer turns off and the PC doesn't sleep or lock by itself; a small window asks once whether you'd like any of these, and Welcome → Tools → Sleep, screen off and lock changes it later."},
-  {"id": "2026-11-29-windows-drives-guides",
-   "title": "Windows drives, internet guides and gaming mice",
-   "text": "A Windows drive that opens read-only now says why and can be fixed with one click; the Helper explains commands from internet guides (Got a command from the internet?); and Welcome → Tools has apps for gaming mice, Logitech wireless and coloured lights."},
-  {"id": "2026-11-28-wakaru-tv-0-55",
-   "title": "Wakaru TV: programmes play again, and categories",
-   "text": "TVer programmes play in full again in Wakaru TV (they stopped after 30 seconds), and its menu has Drama, Variety, Anime, News, Sports and more; Japanese TV offers the new version the next time it opens."},
-  {"id": "2026-11-28-natural-voice",
-   "title": "Kan-chan can sound much more natural",
-   "text": "On PCs with a strong graphics card, Kan-chan has three new natural voices (cheerful, soft and anime-style): click Voice… next to Talk out loud to hear and choose one."},
-  {"id": "2026-11-28-wakaru-tv-0-54",
-   "title": "Wakaru TV: a setup guide and much more",
-   "text": "Wakaru TV now has a setup guide for its keys and accounts, ABEMA, FOD, Niconico, YouTube news and live TV, on-screen text, and speech on the graphics card; Japanese TV offers the new version the next time it opens."},
-  {"id": "2026-11-28-other-apps",
-   "title": "Install apps that aren't in the app store",
-   "text": "\"Install other apps\" in the app menu finds apps like NordVPN by name. Downloaded .rpm files and AppImages install with a double-click, and makers' install commands now work too."},
-  {"id": "2026-11-28-memory-warning",
-   "title": "A warning before memory runs out",
-   "text": "When the PC's memory is nearly full, a message says so and names the app that would be closed, so there's time to save your work."},
-  {"id": "2026-11-27-memory-guard",
-   "title": "Fewer freezes",
-   "text": "When the PC runs out of memory, KantanOS closes the app using the most of it, instead of the whole PC freezing, and says which app it was."},
-  {"id": "2026-11-28-wakaru-tv",
-   "title": "Japanese TV on the start screen",
-   "text": "Wakaru TV has its own tile and menu entry. The first time, it downloads itself."},
-  {"id": "2026-11-27-android-hidden",
-   "title": "Android apps tidied away",
-   "text": "Android apps are no longer in the menu or Welcome: most Play Store games don't work with them."},
-  {"id": "2026-11-26-shortcut-lookup",
-   "title": "Easier shortcuts",
-   "text": "Making a shortcut on the start screen: type a website's name (\"CBC News\") and press Look it up, no web address needed."},
-  {"id": "2026-11-26-kanchan-full-body",
-   "title": "Kan-chan from head to toe",
-   "text": "The Kan-chan app shows her whole body, like the Helper does."}
+  {
+    "id": "2026-12-11-windows-installs-work",
+    "title": "Installing Windows programs works again",
+    "text": "Picking Real Windows for an installer no longer sits on \"Opening…\" and then stops. Newer Windows 11 started KantanOS's helper in its slow new terminal, which could hang, and Windows could get stuck between the whole Windows desktop and single program windows. Installers now open without the \"Do you want to allow this app to make changes?\" box (on new Windows setups; Windows set up earlier can turn it off in User Account Control settings), and what you install shows up in your app menu as soon as the installer finishes. A program the installer opens at the end stays open, and installed programs now open from the menu in a few seconds instead of a minute or more. Opening the whole Windows desktop first closes any Windows programs that are open, and closing it signs Windows out of the desktop, so single programs open normally again."
+  },
+  {
+    "id": "2026-12-10-wakaru-tv-0-56-5",
+    "title": "Wakaru TV 0.56.5: smoother, better on older PCs, and ABEMA plays",
+    "text": "Wakaru TV's lists of Japanese shows load again from outside Japan, ABEMA's lists fill in even on slower PCs, and ABEMA shows play again: Play opens the show's page, and the episode you pick there plays with subtitles. Older processors with a graphics card (like a GTX 900 series) now use the graphics card for speech, so subtitles for shows without captions are far better, and reading on-screen titles no longer makes the picture stutter. The setup guide adds an optional free Microsoft Translator step after DeepL, and sign-up pages open in your normal web browser. The first time you open Wakaru TV it now downloads by itself and shows a small \"Opening…\" window. Japanese TV offers the new version the next time it opens."
+  },
+  {
+    "id": "2026-12-10-kanchan-and-fixes",
+    "title": "Kan-chan talks more naturally, and small fixes",
+    "text": "When Kan-chan talks, only her mouth moves now, and you only see her reply even if the AI keeps writing. Recipes she finds always reach the Recipe book. The App Store search finds as many apps as the old app store did, the Stats widget shows your graphics card, and the KantanOS logo now reads \"By Karyuudo Software\" and \"Built with Claude\"."
+  },
+  {
+    "id": "2026-12-10-windows-programs-choice",
+    "title": "Windows programs: pick Quick start or Real Windows",
+    "text": "Double-click a Windows program (.exe or .msi) and a window now asks how to open it, in plain words. Quick start uses Wine, a free helper built into KantanOS: it starts in seconds but doesn't work with every program. Real Windows uses the Windows 11 that runs hidden in the background: almost everything works, and what you install appears in your app menu, with no Windows desktop to deal with. The best choice is marked. If Windows isn't set up yet, picking Real Windows sets it up once and then opens the program in it by itself. If a program doesn't work one way, double-click it again and pick the other, or right-click it and choose \"Open this Windows program\"."
+  },
+  {
+    "id": "2026-12-09-welcome-and-app-store",
+    "title": "A new Welcome tour, and the App Store",
+    "text": "Kan-chan now shows you around in a new Welcome tour: what KantanOS is, apps to watch, listen, work and create, how your Windows programs come along, and what she can help with. It opens the first time you sign in, and any time from the app menu (Welcome). The dock's app store icon is now the KantanOS App Store: one search finds apps from the app store, from their makers (like NordVPN) and from Fedora, and shows star ratings, how many people use an app and how big it is before you install. Look up a Windows-only program like Photoshop and it suggests apps that do the same job. The long list of settings and helpers that used to be the Welcome app is now called KantanOS Tools."
+  },
+  {
+    "id": "2026-12-09-sound-and-fixes",
+    "title": "Sound goes to the right place, and Kan-chan listens on older PCs",
+    "text": "When you haven't picked a speaker or microphone yourself, KantanOS now chooses better: USB first, then headphones, then the TV or receiver, and the PC's own speaker jack last; video capture devices are never picked as the microphone. The sound pop-up in the top bar is taller, so every speaker and microphone shows without scrolling, and scroll bars are easier to see. Kan-chan can now listen on older processors too, the Helper names the app that crashed and why, and Watch TV's window always fits the screen."
+  },
+  {
+    "id": "2026-12-09-windows-programs-wait",
+    "title": "Windows programs: a \"please wait\" window, and memory back when idle",
+    "text": "Opening a Windows program that runs in the Windows virtual machine now shows a small \"Opening…\" window until the program appears, so a slow first start never looks frozen. Windows also shuts itself down after 30 minutes without any Windows programs open, giving its memory back to the rest of the PC."
+  },
+  {
+    "id": "2026-12-08-bars-come-back",
+    "title": "The top bar and dock always come back",
+    "text": "If the top bar or the dock goes missing, KantanOS now puts it back by itself when you sign in, and the Helper's \"Restart the top bar and dock\" does the same straight away."
+  },
+  {
+    "id": "2026-12-08-tile-opening",
+    "title": "Tiles open with a little flourish",
+    "text": "Picking a tile on the start screen now presses it in, turns it over and grows it to fill the screen with the app's name while the app opens; with animations turned off in System Settings it is just a quick fade."
+  },
+  {
+    "id": "2026-12-07-older-nvidia",
+    "title": "Older NVIDIA graphics cards work",
+    "text": "PCs with a GTX 900 or GTX 1000 series card (or a GTX 750 or Titan V) now get the NVIDIA driver that supports them: KantanOS notices the card by itself and moves to the edition made for it, then restarts once."
+  },
+  {
+    "id": "2026-12-05-kanchan-desktop-full",
+    "title": "Kan-chan stands on the desktop, head to shoes",
+    "text": "With \"Sit on my desktop\" ticked you now see all of her, not just the top half; if she is already there, untick and tick the box once to give her the taller space."
+  },
+  {
+    "id": "2026-12-05-kanchan-weather-town",
+    "title": "Kan-chan asks which town for the weather",
+    "text": "She no longer guesses a town for the weather: she asks once, remembers it, and a town with its region (like \"Springfield, Ohio\") now finds the right place."
+  },
+  {
+    "id": "2026-12-05-kantaniptv-controls",
+    "title": "KantanIPTV works with a game controller",
+    "text": "An Xbox-style controller now changes channels and opens the guide, the hints at the bottom match whatever you last used (remote, keyboard, mouse or controller), and Controls in the guide lists every button."
+  },
+  {
+    "id": "2026-12-05-kantaniptv",
+    "title": "Watch TV is now KantanIPTV",
+    "text": "The TV app has a new name, KantanIPTV; your channels, favorites and recordings stay just as they were."
+  },
+  {
+    "id": "2026-12-03-money",
+    "title": "Money: balances and budget on your desktop",
+    "text": "The new Money app shows your bank and credit card balances and how this month’s food budget and savings are going, from the statement files you download from your bank, with a widget for the desktop; everything stays on this PC."
+  },
+  {
+    "id": "2026-11-29-wakaru-tv-0-56",
+    "title": "Wakaru TV keeps translating",
+    "text": "When Wakaru TV's DeepL translation runs out, a free Microsoft Translator key (Settings → Translation) takes over, and it can also be picked for subtitles, with the programme's names and whole sentences; lines already translated are kept so they cost nothing again. Japanese TV offers the new version the next time it opens."
+  },
+  {
+    "id": "2026-11-29-kanchan-drawings",
+    "title": "Kan-chan has new drawings",
+    "text": "Seventeen of Kan-chan’s outfits have new drawings with her hands down, and she no longer wiggles when she blinks or talks."
+  },
+  {
+    "id": "2026-11-29-sleep-lock",
+    "title": "The PC stays awake unless you choose",
+    "text": "The screen no longer turns off and the PC doesn't sleep or lock by itself; a small window asks once whether you'd like any of these, and Welcome → Tools → Sleep, screen off and lock changes it later."
+  },
+  {
+    "id": "2026-11-29-windows-drives-guides",
+    "title": "Windows drives, internet guides and gaming mice",
+    "text": "A Windows drive that opens read-only now says why and can be fixed with one click; the Helper explains commands from internet guides (Got a command from the internet?); and Welcome → Tools has apps for gaming mice, Logitech wireless and coloured lights."
+  },
+  {
+    "id": "2026-11-28-wakaru-tv-0-55",
+    "title": "Wakaru TV: programmes play again, and categories",
+    "text": "TVer programmes play in full again in Wakaru TV (they stopped after 30 seconds), and its menu has Drama, Variety, Anime, News, Sports and more; Japanese TV offers the new version the next time it opens."
+  },
+  {
+    "id": "2026-11-28-natural-voice",
+    "title": "Kan-chan can sound much more natural",
+    "text": "On PCs with a strong graphics card, Kan-chan has three new natural voices (cheerful, soft and anime-style): click Voice… next to Talk out loud to hear and choose one."
+  },
+  {
+    "id": "2026-11-28-wakaru-tv-0-54",
+    "title": "Wakaru TV: a setup guide and much more",
+    "text": "Wakaru TV now has a setup guide for its keys and accounts, ABEMA, FOD, Niconico, YouTube news and live TV, on-screen text, and speech on the graphics card; Japanese TV offers the new version the next time it opens."
+  },
+  {
+    "id": "2026-11-28-other-apps",
+    "title": "Install apps that aren't in the app store",
+    "text": "\"Install other apps\" in the app menu finds apps like NordVPN by name. Downloaded .rpm files and AppImages install with a double-click, and makers' install commands now work too."
+  },
+  {
+    "id": "2026-11-28-memory-warning",
+    "title": "A warning before memory runs out",
+    "text": "When the PC's memory is nearly full, a message says so and names the app that would be closed, so there's time to save your work."
+  },
+  {
+    "id": "2026-11-27-memory-guard",
+    "title": "Fewer freezes",
+    "text": "When the PC runs out of memory, KantanOS closes the app using the most of it, instead of the whole PC freezing, and says which app it was."
+  },
+  {
+    "id": "2026-11-28-wakaru-tv",
+    "title": "Japanese TV on the start screen",
+    "text": "Wakaru TV has its own tile and menu entry. The first time, it downloads itself."
+  },
+  {
+    "id": "2026-11-27-android-hidden",
+    "title": "Android apps tidied away",
+    "text": "Android apps are no longer in the menu or Welcome: most Play Store games don't work with them."
+  },
+  {
+    "id": "2026-11-26-shortcut-lookup",
+    "title": "Easier shortcuts",
+    "text": "Making a shortcut on the start screen: type a website's name (\"CBC News\") and press Look it up, no web address needed."
+  },
+  {
+    "id": "2026-11-26-kanchan-full-body",
+    "title": "Kan-chan from head to toe",
+    "text": "The Kan-chan app shows her whole body, like the Helper does."
+  }
 ]

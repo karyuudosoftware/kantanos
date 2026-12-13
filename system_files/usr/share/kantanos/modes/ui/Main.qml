@@ -28,11 +28,61 @@ Window {
     readonly property color ink: look.TEXT                        // text colour
     readonly property real u: Math.max(0.6, height / 1080)       // 1 unit = 1 px on a 1080p screen
     readonly property int tileCount: backend.modes.length + 1     // + "Add shortcut"
-    // Up to six tiles sit in one row; more than that split evenly over two rows.
-    readonly property int columns: tileCount <= 6 ? tileCount : Math.ceil(tileCount / 2)
     readonly property real gap: 28 * u
-    readonly property real tileWidth: Math.min(250 * u, (width - 120 * u - (columns - 1) * gap) / columns)
+    // Tiles are Small (1 x 1), Wide (2 x 1) or Large (2 x 2) and are packed in order into a grid.
+    // The grid picks the number of columns that gives the biggest tiles in the space between the
+    // heading and the bottom bar: one long row on a wide screen, more rows on a narrow one.
+    function spanOf(i) {
+        if (i >= backend.modes.length) return [1, 1]
+        var size = backend.modes[i].size
+        return size === 4 ? [2, 2] : (size === 2 ? [2, 1] : [1, 1])
+    }
+    function pack(cols) {
+        var taken = ({}), pos = [], rows = 0, lastR = 0, lastC = -1
+        for (var i = 0; i < tileCount; i++) {
+            var sp = spanOf(i), w = Math.min(sp[0], cols), h = sp[1], placed = false
+            var isAdd = i === backend.modes.length          // "Add shortcut" always comes after the rest
+            for (var r = isAdd ? lastR : 0; !placed; r++) {
+                for (var c = (isAdd && r === lastR) ? lastC + 1 : 0; c + w <= cols && !placed; c++) {
+                    var free = true
+                    for (var dr = 0; dr < h && free; dr++)
+                        for (var dc = 0; dc < w; dc++)
+                            if (taken[(r + dr) + ":" + (c + dc)]) { free = false; break }
+                    if (!free) continue
+                    for (dr = 0; dr < h; dr++) for (dc = 0; dc < w; dc++) taken[(r + dr) + ":" + (c + dc)] = true
+                    pos.push({ c: c, r: r, w: w, h: h })
+                    if (r > lastR || (r === lastR && c > lastC)) { lastR = r; lastC = c + w - 1 }
+                    rows = Math.max(rows, r + h)
+                    placed = true
+                }
+            }
+        }
+        return { pos: pos, rows: rows, cols: cols }
+    }
+    readonly property real availWidth: width - 120 * u
+    readonly property real availHeight: height - 104 * u - 330 * u      // bottom bar, heading
+    readonly property var layout: {
+        var units = 0
+        for (var i = 0; i < tileCount; i++) units += spanOf(i)[0] * spanOf(i)[1]
+        var best = null
+        for (var cols = Math.max(1, Math.min(8, units)); cols >= 1; cols--) {
+            var L = pack(cols)
+            var used = 0
+            for (var j = 0; j < L.pos.length; j++) used = Math.max(used, L.pos[j].c + L.pos[j].w)
+            if (used < cols) continue                                  // an empty column: pointless
+            var byWidth = (availWidth - (cols - 1) * gap) / cols
+            var byHeight = (availHeight - (L.rows - 1) * gap) / L.rows * 250 / 270
+            L.cellW = Math.max(60 * u, Math.min(250 * u, byWidth, byHeight))
+            L.cellH = L.cellW * 270 / 250
+            if (!best || L.cellW > best.cellW + 0.5) best = L
+        }
+        return best
+    }
+    readonly property int columns: layout.cols
     property int current: 0
+    property bool arranging: false       // "Arrange tiles": drag to move, size buttons
+    property int dragging: -1            // the tile being dragged
+    property bool searchingWeb: false    // the web search inside "Add shortcut"
     property string message: ""
     property bool adding: false
     property bool making: false          // the AI is choosing
@@ -52,11 +102,11 @@ Window {
 
     function clampCurrent() { if (current >= tileCount) current = tileCount - 1; if (current < 0) current = 0 }
     function open(index) {
-        if (blocked || launching) return
+        if (blocked || launching || arranging) return
         if (index === backend.modes.length) {
             adding = true; suggestion = null; making = false
             askField.text = ""; nameField.text = ""; addressField.text = ""
-            sites = []; findNote = ""; finding = false
+            sites = []; findNote = ""; finding = false; searchingWeb = false; arranging = false
             backend.prepareAdd(); askField.forceActiveFocus()
         }
         else {
@@ -65,6 +115,33 @@ Window {
             if (!mode.flatpak || mode.installed) launchCard.play(index)
             backend.activate(index)
         }
+    }
+    // Arrow keys: to the nearest tile that way (tiles have different sizes, so not "+ columns")
+    function step(dx, dy) {
+        var P = layout.pos, cur = P[current]
+        if (!cur) return
+        var cx = cur.c + cur.w / 2, cy = cur.r + cur.h / 2, best = -1, bestD = 1e9
+        for (var i = 0; i < P.length; i++) {
+            if (i === current) continue
+            var ddx = P[i].c + P[i].w / 2 - cx, ddy = P[i].r + P[i].h / 2 - cy
+            if ((dx > 0 && ddx <= 0.01) || (dx < 0 && ddx >= -0.01) || (dy > 0 && ddy <= 0.01) || (dy < 0 && ddy >= -0.01)) continue
+            var d = dx !== 0 ? Math.abs(ddx) + 2 * Math.abs(ddy) : Math.abs(ddy) + 2 * Math.abs(ddx)
+            if (d < bestD) { bestD = d; best = i }
+        }
+        if (best >= 0) current = best
+        else if (dx !== 0) current = (current + dx + tileCount) % tileCount
+    }
+    function resize(i, way) {
+        var sizes = [1, 2, 4], at = sizes.indexOf(backend.modes[i].size)
+        backend.setTileSize(i, sizes[(at + way + 3) % 3])
+    }
+    function sizeName(size) { return backend.text["size" + size] }
+    function startWebSearch(q) {
+        q = q.trim()
+        if (q === "") return
+        root.searchingWeb = true
+        if (webSearch.item) webSearch.item.start(q)
+        else webSearch.pending = q
     }
     function lookName() {
         for (var i = 0; i < backend.looks.length; i++)
@@ -82,12 +159,15 @@ Window {
             root.making = false
             root.suggestion = s
             if (!s.none) { previewName.text = s.name; previewName.forceActiveFocus() }
+            else root.startWebSearch(askField.text)           // not an app: look on the web
         }
         function onSitesFound(found) {
             if (!root.adding) return
             root.finding = false
             root.sites = found.items
             root.findNote = found.note
+            if (found.items.length === 0 && found.note === backend.text.findNone)
+                root.startWebSearch(addressField.text.trim() !== "" ? addressField.text : nameField.text)
         }
     }
 
@@ -106,10 +186,21 @@ Window {
         focus: !root.adding
         Keys.onPressed: (event) => {
             if (root.blocked || root.launching) return
-            if (event.key === Qt.Key_Right) { root.current = (root.current + 1) % root.tileCount; event.accepted = true }
-            else if (event.key === Qt.Key_Left) { root.current = (root.current + root.tileCount - 1) % root.tileCount; event.accepted = true }
-            else if (event.key === Qt.Key_Down) { if (root.current + root.columns < root.tileCount) root.current += root.columns; event.accepted = true }
-            else if (event.key === Qt.Key_Up) { if (root.current - root.columns >= 0) root.current -= root.columns; event.accepted = true }
+            var dx = event.key === Qt.Key_Right ? 1 : (event.key === Qt.Key_Left ? -1 : 0)
+            var dy = event.key === Qt.Key_Down ? 1 : (event.key === Qt.Key_Up ? -1 : 0)
+            if (root.arranging) {
+                var last = backend.modes.length - 1
+                if ((dx || dy) && root.current <= last) {
+                    var to = Math.max(0, Math.min(last, root.current + (dx || dy)))
+                    backend.moveTile(root.current, to); root.current = to
+                }
+                else if ((event.key === Qt.Key_Plus || event.key === Qt.Key_Equal) && root.current <= last) root.resize(root.current, 1)
+                else if (event.key === Qt.Key_Minus && root.current <= last) root.resize(root.current, -1)
+                else if (event.key === Qt.Key_Escape || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) root.arranging = false
+                event.accepted = true
+                return
+            }
+            if (dx || dy) { root.step(dx, dy); event.accepted = true }
             else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) { root.open(root.current); event.accepted = true }
             else if (event.key === Qt.Key_Escape) { backend.desktop(); event.accepted = true }
         }
@@ -166,7 +257,7 @@ Window {
 
     // The page is centred in the space above the bottom bar, never behind it. With two rows of
     // tiles the logo and gaps are smaller, so everything fits on a 1080p screen too.
-    readonly property bool twoRows: tileCount > columns
+    readonly property bool twoRows: layout.rows > 1
     Column {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.verticalCenter: parent.verticalCenter
@@ -193,17 +284,21 @@ Window {
             }
             Text {          // the keyboard hint (it used to sit over the bottom row of tiles)
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: backend.text.hint
-                color: root.ink; opacity: 0.6
+                width: Math.min(implicitWidth, root.width * 0.7)
+                horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
+                text: root.arranging ? backend.text.arrangeHint : backend.text.hint
+                color: root.ink; opacity: root.arranging ? 0.9 : 0.6
                 font.pixelSize: 16 * root.u
             }
         }
 
-        Grid {
-            id: grid
+        Item {
+            id: board
             anchors.horizontalCenter: parent.horizontalCenter
-            columns: root.columns
-            spacing: root.gap
+            readonly property real cw: root.layout.cellW
+            readonly property real ch: root.layout.cellH
+            width: root.layout.cols * cw + (root.layout.cols - 1) * root.gap
+            height: root.layout.rows * ch + (root.layout.rows - 1) * root.gap
 
             Repeater {
                 id: tiles
@@ -214,29 +309,72 @@ Window {
                     readonly property bool isAdd: index === backend.modes.length
                     readonly property var mode: isAdd ? null : backend.modes[index]
                     readonly property bool selected: root.current === index
-                    width: root.tileWidth
-                    height: 270 * root.u
+                    readonly property var spot: root.layout.pos[index] || ({ c: 0, r: 0, w: 1, h: 1 })
+                    readonly property bool isLive: !isAdd && mode.live !== ""
+                    readonly property real k: board.cw / (250 * root.u)           // smaller tiles, smaller text
+                    property real dragX: 0
+                    property real dragY: 0
+                    x: spot.c * (board.cw + root.gap)
+                    y: spot.r * (board.ch + root.gap)
+                    width: spot.w * board.cw + (spot.w - 1) * root.gap
+                    height: spot.h * board.ch + (spot.h - 1) * root.gap
+                    z: root.dragging === index ? 10 : 0
                     opacity: root.launched === index ? 0 : 1
+                    transform: Translate { x: tile.dragX; y: tile.dragY }
+                    Behavior on x { enabled: root.dragging < 0; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                    Behavior on y { enabled: root.dragging < 0; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                    Behavior on width { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                    Behavior on height { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
 
                     Rectangle {
                         id: glass
                         anchors.fill: parent
-                        radius: 30 * root.u
+                        radius: 30 * root.u * Math.min(1, tile.k)
                         color: tile.selected ? look.TILE_SELECTED : look.TILE
                         border.width: (tile.selected ? 3 : 1) * root.u
                         border.color: tile.selected ? look.ACCENT_HEX : look.TILE_BORDER
-                        scale: tile.selected ? 1.06 : 1.0
+                        scale: root.dragging === tile.index ? 1.04 : (tile.selected && !root.arranging ? 1.06 : 1.0)
                         Behavior on scale { NumberAnimation { duration: 120 } }
                         Behavior on color { ColorAnimation { duration: 120 } }
 
+                        // A live tile: the picture fills it, with the name along the bottom
+                        Loader {
+                            id: liveView
+                            visible: !(item && item.failed)
+                            anchors.fill: parent
+                            anchors.margins: 8 * root.u
+                            active: tile.isLive
+                            clip: true
+                            Component.onCompleted: if (tile.isLive) setSource(tile.mode.liveKind === "page" ? "LivePage.qml" : "LiveVideo.qml",
+                                                                             { kind: tile.mode.liveKind, url: tile.mode.live })
+                        }
+                        Rectangle {
+                            visible: tile.isLive && !root.arranging && !(liveView.item && liveView.item.failed)
+                            anchors { left: liveView.left; right: liveView.right; bottom: liveView.bottom }
+                            height: liveName.implicitHeight + 18 * root.u
+                            gradient: Gradient {
+                                GradientStop { position: 0; color: "#00000000" }
+                                GradientStop { position: 1; color: "#cc000000" }
+                            }
+                            Text {
+                                id: liveName
+                                anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 12 * root.u }
+                                text: tile.isLive ? "● " + tile.mode.name : ""
+                                color: "white"; font.pixelSize: 21 * root.u * Math.min(1, tile.k); font.weight: Font.DemiBold
+                                elide: Text.ElideRight
+                            }
+                        }
+
                         Column {
+                            visible: !tile.isLive || (liveView.item && liveView.item.failed)
                             anchors.centerIn: parent
-                            width: parent.width - 36 * root.u
-                            spacing: 14 * root.u
+                            anchors.verticalCenterOffset: root.arranging && !tile.isAdd ? -24 * root.u : 0
+                            width: parent.width - 36 * root.u * tile.k
+                            spacing: 14 * root.u * tile.k
                             Image {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 source: tile.isAdd ? look.icons + "/add.svg" : root.iconFor(tile.mode)
-                                width: 96 * root.u; height: 96 * root.u
+                                width: 96 * root.u * tile.k; height: width
                                 sourceSize.width: 192; sourceSize.height: 192
                                 fillMode: Image.PreserveAspectFit
                                 opacity: tile.isAdd ? 0.7 : 1.0
@@ -246,20 +384,22 @@ Window {
                                 horizontalAlignment: Text.AlignHCenter
                                 text: tile.isAdd ? backend.text.add : tile.mode.name
                                 color: root.ink
-                                font.pixelSize: 25 * root.u
+                                font.pixelSize: 25 * root.u * tile.k
                                 font.weight: Font.DemiBold
                                 // long names ("Vintage Computers") shrink a little instead of being cut off
                                 fontSizeMode: Text.HorizontalFit
-                                minimumPixelSize: 17 * root.u
+                                minimumPixelSize: 14 * root.u
                                 elide: Text.ElideRight
                             }
                             Text {
                                 width: parent.width
+                                visible: !root.arranging || tile.isAdd     // the size button takes its place
                                 horizontalAlignment: Text.AlignHCenter
                                 text: tile.isAdd ? backend.text.addHint
-                                      : (tile.mode.installed ? tile.mode.comment : backend.text.install)
+                                      : (tile.isLive ? backend.text.liveOffline
+                                         : (tile.mode.installed ? tile.mode.comment : backend.text.install))
                                 color: root.ink; opacity: 0.7
-                                font.pixelSize: 15 * root.u
+                                font.pixelSize: 15 * root.u * Math.max(0.8, tile.k)
                                 wrapMode: Text.WordWrap
                                 maximumLineCount: 3
                                 elide: Text.ElideRight
@@ -268,16 +408,57 @@ Window {
                     }
 
                     MouseArea {
+                        id: tileArea
                         anchors.fill: parent
                         hoverEnabled: true
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
                         enabled: !root.blocked && !root.launching
+                        property point start
                         onEntered: root.current = tile.index
-                        onClicked: root.open(tile.index)
+                        onPressed: (mouse) => {
+                            start = mapToItem(board, mouse.x, mouse.y)
+                            if (root.arranging && !tile.isAdd) root.dragging = tile.index
+                        }
+                        onPositionChanged: (mouse) => {
+                            if (root.dragging !== tile.index) return
+                            var p = mapToItem(board, mouse.x, mouse.y)
+                            tile.dragX = p.x - start.x; tile.dragY = p.y - start.y
+                        }
+                        onReleased: (mouse) => {
+                            if (root.dragging !== tile.index) return
+                            // dropped on another tile: take its place
+                            var cx = tile.x + tile.width / 2 + tile.dragX, cy = tile.y + tile.height / 2 + tile.dragY
+                            var to = -1
+                            for (var i = 0; i < backend.modes.length; i++) {
+                                var o = tiles.itemAt(i)
+                                if (i !== tile.index && o && cx >= o.x && cx <= o.x + o.width && cy >= o.y && cy <= o.y + o.height) to = i
+                            }
+                            tile.dragX = 0; tile.dragY = 0
+                            root.dragging = -1
+                            if (to >= 0) { backend.moveTile(tile.index, to); root.current = to }
+                        }
+                        onClicked: (mouse) => {
+                            if (mouse.button === Qt.RightButton) { if (!tile.isAdd) { root.arranging = true; root.current = tile.index } }
+                            else if (!root.arranging) root.open(tile.index)
+                        }
+                    }
+
+                    // Arrange tiles: the size button
+                    Rectangle {
+                        visible: root.arranging && !tile.isAdd
+                        anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 14 * root.u }
+                        width: sizeText.implicitWidth + 34 * root.u; height: 40 * root.u; radius: height / 2
+                        color: sizeArea.containsMouse ? look.ACCENT_HEX : "#cc000000"
+                        border.color: "#80ffffff"; border.width: 1
+                        Text { id: sizeText; anchors.centerIn: parent; color: "white"; font.pixelSize: 17 * root.u
+                               text: tile.isAdd ? "" : "⤢  " + root.sizeName(tile.mode.size) }
+                        MouseArea { id: sizeArea; anchors.fill: parent; hoverEnabled: true
+                                    onClicked: root.resize(tile.index, 1) }
                     }
 
                     // Remove button on the user's own shortcuts
                     Rectangle {
-                        visible: !tile.isAdd && tile.mode.custom && tile.selected && !root.blocked
+                        visible: !tile.isAdd && tile.mode.custom && (tile.selected || root.arranging) && !root.blocked
                         anchors { top: parent.top; right: parent.right; margins: 4 * root.u }
                         width: 36 * root.u; height: width; radius: width / 2
                         color: removeArea.containsMouse ? "#e0c0392b" : "#80000000"
@@ -512,12 +693,13 @@ Window {
         }
     }
 
-    // Bottom right: power
+    // Bottom right: arrange the tiles, power
     Row {
         anchors { right: parent.right; rightMargin: 36 * root.u; verticalCenter: bottomBar.verticalCenter }
         spacing: 14 * root.u
         Repeater {
-            model: [ { key: "restart", label: backend.text.restart }, { key: "shutdown", label: backend.text.shutdown } ]
+            model: [ { key: "arrange", label: root.arranging ? "✓  " + backend.text.done : backend.text.arrange },
+                     { key: "restart", label: backend.text.restart }, { key: "shutdown", label: backend.text.shutdown } ]
             delegate: Rectangle {
                 required property var modelData
                 width: label.implicitWidth + 36 * root.u; height: 44 * root.u; radius: height / 2
@@ -525,7 +707,10 @@ Window {
                 border.color: look.TILE_BORDER; border.width: 1
                 Text { id: label; anchors.centerIn: parent; text: modelData.label; color: root.ink; font.pixelSize: 17 * root.u }
                 MouseArea { id: powerArea; anchors.fill: parent; hoverEnabled: true; enabled: !root.blocked
-                            onClicked: backend.power(modelData.key) }
+                            onClicked: {
+                                if (modelData.key === "arrange") { root.arranging = !root.arranging; keys.forceActiveFocus() }
+                                else backend.power(modelData.key)
+                            } }
             }
         }
     }
@@ -539,7 +724,7 @@ Window {
 
         Rectangle {
             anchors.centerIn: parent
-            width: 640 * root.u
+            width: root.searchingWeb ? Math.min(root.width * 0.86, 1500 * root.u) : 640 * root.u
             height: content.implicitHeight + 72 * root.u
             radius: 28 * root.u
             color: look.DIALOG
@@ -568,9 +753,9 @@ Window {
                 Text { visible: root.adding; text: backend.text.addTitle; color: root.ink; font.pixelSize: 28 * root.u; font.weight: Font.DemiBold }
 
                 // Made from a few words: the AI picks an app, game or site; the tile is shown before it's added
-                Text { visible: root.adding; text: backend.text.smartTitle; color: root.ink; opacity: 0.8; font.pixelSize: 17 * root.u }
+                Text { visible: root.adding && !root.searchingWeb; text: backend.text.smartTitle; color: root.ink; opacity: 0.8; font.pixelSize: 17 * root.u }
                 Row {
-                    visible: root.adding
+                    visible: root.adding && !root.searchingWeb
                     width: parent.width
                     spacing: 12 * root.u
                     TextField { id: askField; width: parent.width - makeButton.width - parent.spacing; font.pixelSize: 20 * root.u
@@ -581,7 +766,7 @@ Window {
                              enabled: askField.text.trim() !== "" && !root.making
                              onClicked: { root.making = true; root.suggestion = null; backend.suggest(askField.text) } }
                 }
-                Text { visible: root.adding && backend.aiNote !== ""; width: parent.width; text: backend.aiNote; color: root.ink
+                Text { visible: root.adding && !root.searchingWeb && backend.aiNote !== ""; width: parent.width; text: backend.aiNote; color: root.ink
                        opacity: 0.65; font.pixelSize: 14 * root.u; wrapMode: Text.WordWrap }
                 Row {
                     visible: root.adding && root.making
@@ -624,27 +809,75 @@ Window {
                     }
                 }
                 Text { visible: root.adding && root.suggestion !== null && root.suggestion.none; width: parent.width
-                       text: backend.text.noMatch; color: root.ink; font.pixelSize: 17 * root.u; wrapMode: Text.WordWrap }
+                       text: backend.text.noMatchWeb; color: root.ink; font.pixelSize: 17 * root.u; wrapMode: Text.WordWrap }
 
-                Text { visible: root.adding; text: backend.text.orAddress; color: root.ink; opacity: 0.8; font.pixelSize: 17 * root.u
+                Text { visible: root.adding && !root.searchingWeb; text: backend.text.orAddress; color: root.ink; opacity: 0.8; font.pixelSize: 17 * root.u
                        topPadding: 10 * root.u }
-                Text { visible: root.adding; text: backend.text.name; color: root.ink; opacity: 0.8; font.pixelSize: 17 * root.u }
-                TextField { id: nameField; visible: root.adding; width: parent.width; font.pixelSize: 20 * root.u
+                Text { visible: root.adding && !root.searchingWeb; text: backend.text.name; color: root.ink; opacity: 0.8; font.pixelSize: 17 * root.u }
+                TextField { id: nameField; visible: root.adding && !root.searchingWeb; width: parent.width; font.pixelSize: 20 * root.u
                             Keys.onReturnPressed: addressField.forceActiveFocus()
                             Keys.onEscapePressed: cancelButton.clicked() }
-                Text { visible: root.adding; text: backend.text.address; color: root.ink; opacity: 0.8; font.pixelSize: 17 * root.u }
+                Text { visible: root.adding && !root.searchingWeb; text: backend.text.address; color: root.ink; opacity: 0.8; font.pixelSize: 17 * root.u }
                 Row {
-                    visible: root.adding
+                    visible: root.adding && !root.searchingWeb
                     width: parent.width
                     spacing: 12 * root.u
-                    TextField { id: addressField; width: parent.width - findButton.width - parent.spacing; font.pixelSize: 20 * root.u
+                    TextField { id: addressField; width: parent.width - findButton.width - webButton.width - 2 * parent.spacing
+                                font.pixelSize: 20 * root.u
                                 Keys.onReturnPressed: saveButton.clicked()
-                                Keys.onEscapePressed: cancelButton.clicked() }
+                                Keys.onEscapePressed: cancelButton.clicked()
+                                onTextChanged: {
+                                    var kind = backend.liveKindFor(text)
+                                    liveBox.kind = kind
+                                    liveBox.checked = kind === "video" || kind === "image" || kind === "youtube"
+                                } }
                     Button { id: findButton; text: backend.text.find; font.pixelSize: 18 * root.u
                              enabled: (addressField.text.trim() !== "" || nameField.text.trim() !== "") && !root.finding
                              onClicked: root.findSite() }
+                    Button { id: webButton; text: backend.text.searchWeb; font.pixelSize: 18 * root.u
+                             enabled: addressField.text.trim() !== "" || nameField.text.trim() !== "" || askField.text.trim() !== ""
+                             onClicked: root.startWebSearch(addressField.text.trim() !== "" && addressField.text.indexOf("://") < 0 ? addressField.text
+                                                            : (nameField.text.trim() !== "" ? nameField.text : askField.text)) }
                 }
-                Text { visible: root.adding && root.sites.length === 0 && !root.finding && root.findNote === ""
+                CheckBox {
+                    id: liveBox
+                    property string kind: ""
+                    visible: root.adding && !root.searchingWeb && kind !== ""
+                    enabled: kind !== "video"                   // a stream can only be shown live
+                    text: backend.text.live
+                    font.pixelSize: 17 * root.u
+                }
+                Text { visible: liveBox.visible && liveBox.checked; width: parent.width; text: backend.text.liveNote
+                       color: root.ink; opacity: 0.65; font.pixelSize: 14 * root.u; wrapMode: Text.WordWrap }
+
+                // The web search, inside the panel
+                Loader {
+                    id: webSearch
+                    property string pending: ""
+                    visible: root.adding && root.searchingWeb
+                    active: root.adding && root.searchingWeb
+                    width: parent.width
+                    height: active ? root.height * 0.72 : 0
+                    source: "WebSearch.qml"
+                    onLoaded: {
+                        item.u = root.u; item.ink = root.ink; item.accent = look.ACCENT_HEX; item.text = backend.text
+                        if (pending !== "") { item.start(pending); pending = "" }
+                    }
+                    Connections {
+                        target: webSearch.item
+                        function onPicked(url, title) {
+                            addressField.text = url
+                            var name = title.replace(/\s*[-|–—·:]\s*(YouTube|Facebook|Twitch)\s*$/i, "").trim()
+                            if (nameField.text.trim() === "" || nameField.text === askField.text)
+                                nameField.text = name.length > 0 && name.length < 50 ? name : askField.text
+                            root.searchingWeb = false
+                            root.suggestion = null
+                            nameField.forceActiveFocus()
+                        }
+                        function onClosed() { root.searchingWeb = false }
+                    }
+                }
+                Text { visible: root.adding && !root.searchingWeb && root.sites.length === 0 && !root.finding && root.findNote === ""
                        width: parent.width; text: backend.text.findHint; color: root.ink
                        opacity: 0.65; font.pixelSize: 14 * root.u; wrapMode: Text.WordWrap }
                 Row {
@@ -653,9 +886,9 @@ Window {
                     BusyIndicator { running: parent.visible; width: 30 * root.u; height: 30 * root.u }
                     Text { anchors.verticalCenter: parent.verticalCenter; text: backend.text.finding; color: root.ink; font.pixelSize: 16 * root.u }
                 }
-                Text { visible: root.adding && root.findNote !== ""; width: parent.width; text: root.findNote; color: root.ink
+                Text { visible: root.adding && !root.searchingWeb && root.findNote !== ""; width: parent.width; text: root.findNote; color: root.ink
                        font.pixelSize: 16 * root.u; wrapMode: Text.WordWrap }
-                Text { visible: root.adding && root.sites.length > 0; text: backend.text.findPick; color: root.ink
+                Text { visible: root.adding && !root.searchingWeb && root.sites.length > 0; text: backend.text.findPick; color: root.ink
                        font.pixelSize: 16 * root.u }
                 Column {
                     visible: root.adding && root.sites.length > 0
@@ -689,17 +922,17 @@ Window {
                     anchors.right: parent.right
                     spacing: 14 * root.u
                     Button { id: cancelButton; text: backend.text.cancel; font.pixelSize: 18 * root.u
-                             onClicked: { root.adding = false; root.making = false; root.suggestion = null; keys.forceActiveFocus() } }
+                             onClicked: { root.adding = false; root.making = false; root.suggestion = null; root.searchingWeb = false; keys.forceActiveFocus() } }
                     Button { id: addItButton; text: backend.text.addIt; font.pixelSize: 18 * root.u
                              visible: preview.visible; highlighted: true
                              onClicked: { if (backend.addSuggested(previewName.text)) { root.adding = false; root.suggestion = null; keys.forceActiveFocus() } } }
                     Button { id: saveButton; text: backend.text.save; font.pixelSize: 18 * root.u
-                             visible: !preview.visible
+                             visible: !preview.visible && !root.searchingWeb
                              enabled: nameField.text.trim() !== "" && addressField.text.trim() !== ""
                              onClicked: {
                                  // a name rather than an address ("cbc news"): look it up instead
                                  if (addressField.text.indexOf(".") < 0 && addressField.text.indexOf("://") < 0) { root.findSite(); return }
-                                 if (backend.addShortcut(nameField.text, addressField.text)) { root.adding = false; keys.forceActiveFocus() }
+                                 if (backend.addShortcut(nameField.text, addressField.text, liveBox.visible && liveBox.checked)) { root.adding = false; keys.forceActiveFocus() }
                                  else addressField.forceActiveFocus()
                              } }
                 }
