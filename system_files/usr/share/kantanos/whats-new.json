@@ -1,5 +1,10 @@
 [
   {
+    "id": "2026-12-12-any-linux-download",
+    "title": "Downloads from other kinds of Linux just install",
+    "text": "Double-click almost any Linux app you download and KantanOS installs it in a window: Flatpak files from websites, Arch Linux packages, and apps in compressed folders (.tar.gz), which go in your Applications folder and the app menu. A setup program (.sh or .run) asks you first, then runs in a hidden helper, away from the system itself. A Snap points you to the same app in the App Store, and a compressed folder with no app in it opens as usual."
+  },
+  {
     "id": "2026-12-12-claude-one-click",
     "title": "Claude installs with one click",
     "text": "The Claude desktop app is in the App Store and in KantanOS Tools: click Install and a small window shows how it's going, with no typing. Claude is made for Ubuntu, so KantanOS keeps it in its own hidden Ubuntu helper and updates it once a week. Claude Code, for programmers, now comes built in. The same helper also installs .deb files: double-click one and it's added to your app menu."

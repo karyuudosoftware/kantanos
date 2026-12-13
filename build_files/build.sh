@@ -431,10 +431,17 @@ for m in ("application/x-ms-dos-executable", "application/x-msdownload", "applic
     c.set("Default Applications", m, "kantanos-windows-program.desktop")
 # Double-clicking an Android app (.apk) starts Android if needed and installs it (kantan-android).
 c.set("Default Applications", "application/vnd.android.package-archive", "kantanos-android-install.desktop")
-# Double-clicking a Linux app (.rpm, AppImage) installs it the KantanOS way; a .deb says it's
-# for Ubuntu and offers to look the app up (/usr/libexec/kantanos/app-install).
+# Double-clicking a Linux app installs it the KantanOS way (/usr/libexec/kantanos/app-install):
+# .rpm, AppImage, .deb (Ubuntu box), Arch packages (Arch box), Flatpak files from websites,
+# Snaps (points to the App Store), setup scripts (after "Allow?", in the Ubuntu box) and apps in
+# compressed folders. A compressed folder with no app in it opens in Ark as before.
 for m in ("application/x-rpm", "application/x-redhat-package-manager", "application/vnd.appimage",
-          "application/x-iso9660-appimage", "application/vnd.debian.binary-package", "application/x-deb"):
+          "application/x-iso9660-appimage", "application/vnd.debian.binary-package", "application/x-deb",
+          "application/vnd.flatpak.ref", "application/vnd.flatpak", "application/vnd.flatpak.repo",
+          "application/vnd.snap", "application/x-shellscript", "text/x-shellscript",
+          "application/x-tar", "application/x-compressed-tar", "application/x-xz-compressed-tar",
+          "application/x-bzip2-compressed-tar", "application/x-bzip-compressed-tar",
+          "application/x-zstd-compressed-tar"):
     c.set("Default Applications", m, "kantanos-app-install.desktop")
 with open(path, "w", encoding="utf-8") as fh:
     c.write(fh, space_around_delimiters=False)

@@ -119,8 +119,15 @@ def explain(line):
             remove(names)
     elif cmd == "dpkg" and any(a in ("-i", "--install") for a in args):
         install([], f"This installs a .deb file, a package made for {where}.")
-        out["kantanos"] = ("KantanOS can't use .deb files. Get the app's .rpm file, Flatpak or AppImage "
-                           f"from the maker instead, or look for it in {STORE}.")
+        out["kantanos"] = ("On KantanOS, double-click the .deb file instead: it installs in a window, "
+                           f"no typing needed. Or look for the app in {STORE}.")
+    elif re.search(r"\b(curl|wget)\b.*\|\s*(sudo\s+)?(ba|z)?sh\b", line) or (
+            cmd in ("sh", "bash") and plain and plain[0].endswith((".sh", ".run"))):
+        out.update(kind="script", action="store",
+                   said="This downloads or runs a setup program, which can change anything on the PC.",
+                   kantanos=f"On KantanOS, look for the app in {STORE} first. If it isn't there, save the setup "
+                            "program (.sh or .run file) and double-click it: KantanOS asks first, then runs it "
+                            "in its hidden Ubuntu helper, away from the system itself.")
     elif cmd == "add-apt-repository" or (cmd == "apt-key") or "sources.list" in line:
         out.update(kind="source", action="store",
                    said=f"This adds a software source (a “repository” or PPA) to {where}.",
@@ -173,12 +180,15 @@ def self_test():
     assert explain("sudo pacman -S steam")["names"] == ["steam"]
     assert explain("snap install spotify")["names"] == ["spotify"]
     assert explain("sudo dpkg -i discord.deb")["kind"] == "install"
-    assert "can't use .deb" in explain("sudo dpkg -i discord.deb")["kantanos"]
+    assert "double-click the .deb" in explain("sudo dpkg -i discord.deb")["kantanos"]
     assert explain("sudo apt install ./discord.deb")["names"] == []
     assert explain("flatpak install flathub org.gimp.GIMP")["kind"] == "works"
     assert explain("sudo zypper in vlc")["kind"] == "install"
     assert explain("dnf install htop")["kind"] == "install"
-    assert explain("curl -fsSL x | sh")["kind"] == "unknown"
+    assert explain("curl -fsSL https://x.example/install.sh | sh")["kind"] == "script"
+    assert explain("wget -qO- https://x.example/i | sudo bash")["kind"] == "script"
+    assert explain("sudo bash ./game-installer.run")["kind"] == "script"
+    assert explain("curl -O https://x.example/file.zip")["kind"] == "unknown"
     assert len(explain_all("sudo apt update\n\nsudo apt install vlc\n")) == 2
     print("ok")
 

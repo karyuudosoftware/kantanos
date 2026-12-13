@@ -11,6 +11,13 @@ with "Read-only file system". This does it the way that works here:
 - an AppImage: put in ~/Applications and added to the app menu, ready at once;
 - a .deb (made for Ubuntu): installed in KantanOS's hidden Ubuntu box (ubuntu-apps), and added
   to the app menu, ready at once;
+- an Arch Linux package (.pkg.tar.zst): the same, in a hidden Arch box (ubuntu-apps arch);
+- a Flatpak file from a website (.flatpakref, .flatpak, .flatpakrepo): installed with Flatpak;
+- an app in a compressed folder (.tar.gz, .tar.xz…): unpacked into ~/Applications and added to
+  the app menu. One that holds no app opens in Ark instead; source code says so;
+- a setup program (.sh, .run, or install.sh inside a compressed folder): after "Allow?", run
+  inside the hidden Ubuntu box, never on KantanOS itself (ubuntu-apps script);
+- a Snap (.snap, Ubuntu only): says so and looks the app up in the App Store;
 - apps in the app store (Flathub): the usual Flatpak install (install-window).
 
 After the restart, kantanos-app-finish.service does what the app's own installer would have
@@ -103,7 +110,8 @@ def trouble(text):
 def plain_name(path):
     """'NordVPN-6.1.1-x86_64.AppImage' -> 'NordVPN'."""
     base = os.path.basename(path)
-    base = re.sub(r"\.(appimage|rpm|deb)$", "", base, flags=re.I)
+    base = re.sub(r"\.(appimage|rpm|deb|flatpak|flatpakref|flatpakrepo|snap|run|sh|"
+                  r"pkg\.tar\.\w+|tar\.\w+|tgz|txz|tbz2?|tar)$", "", base, flags=re.I)
     base = re.sub(r"[-_ .]v?\d[\w.+~-]*$", "", base)
     base = re.sub(r"[-_.](x86[-_]64|amd64|aarch64|arm64|linux|x64)$", "", base, flags=re.I)
     return base.replace("_", " ").strip() or os.path.basename(path)
@@ -344,6 +352,213 @@ def install_appimage(path, home=None, name=None):
     return name
 
 
+# ---------- other kinds of download ----------
+
+TARBALL = re.compile(r"\.(tar\.(gz|xz|bz2|zst)|tgz|txz|tbz2?|tar)$", re.I)
+ARCH_PKG = re.compile(r"\.pkg\.tar\.(zst|xz|gz)$", re.I)
+FLATPAK = re.compile(r"\.(flatpakref|flatpak|flatpakrepo)$", re.I)
+SCRIPT = re.compile(r"\.(sh|run)$", re.I)
+# Signs a compressed folder is a program's source code (a recipe for programmers), not an app.
+SOURCE_MARKS = {"configure", "configure.ac", "cmakelists.txt", "makefile", "meson.build", "setup.py",
+                "pyproject.toml", "cargo.toml", "package.json", "go.mod", "build.gradle", "sconstruct"}
+BUILD_TOOLS = {"configure", "autogen.sh", "config.guess", "config.sub", "install-sh", "missing", "depcomp",
+               "compile", "bootstrap", "gradlew", "mvnw", "ltmain.sh", "mkinstalldirs", "test-driver"}
+NOT_THE_APP = re.compile(r"(uninstall|chrome[-_]sandbox|crashpad|crash[-_]?(handler|reporter)|^update(r|\.sh)?$|"
+                         r"helper|^xdg-|\.so(\.\d+)*$|\.(py|pl|rb|js|desktop|txt|md|png|svg|json|xml|dll|exe)$)", re.I)
+SETUP_NAME = re.compile(r"^(install|setup|installer|install-\w+)(\.sh)?$|\.run$", re.I)
+
+
+def origin_url(path):
+    """Where a download came from (the browser and Dolphin note it on the file), or ""."""
+    try:
+        return os.getxattr(path, "user.xdg.origin.url").decode("utf-8", "replace")
+    except (OSError, AttributeError):
+        return ""
+
+
+def from_where(path):
+    url = origin_url(path)
+    host = re.sub(r"^\w+://([^/]+).*$", r"\1", url) if url else ""
+    return f"It came from {host}." if host else ""
+
+
+def tar_listing(path):
+    """[(name, is_file, executable, size)] of a compressed folder, from tar -tvf; None if it isn't one."""
+    try:
+        p = subprocess.run(["tar", "-tvf", path], capture_output=True, text=True, errors="replace", timeout=900)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if p.returncode != 0:
+        return None
+    return parse_listing(p.stdout)
+
+
+def parse_listing(text):
+    items = []
+    for ln in text.splitlines():
+        parts = ln.split(None, 5)
+        if len(parts) < 6 or len(parts[0]) < 10:
+            continue
+        perms, size, name = parts[0], parts[2], parts[5]
+        if perms[0] == "l":
+            name = name.split(" -> ")[0]
+        name = re.sub(r"^\./", "", name).rstrip("/")
+        if not name or name == ".":
+            continue
+        items.append((name, perms[0] == "-", "x" in perms[1:4], int(size) if size.isdigit() else 0))
+    return items
+
+
+def slug_of(name):
+    return re.sub(r"[^a-z0-9]+", "", name.lower())
+
+
+def tar_plan(items, name):
+    """What a compressed folder holds: ("appimage"|"app"|"script", member), ("source", None) or
+    ("none", None) when it holds no program at all (photos, documents…)."""
+    slug = slug_of(name)
+    files = [(n, x, s) for n, f, x, s in items if f]
+    for n, _x, _s in files:
+        if n.lower().endswith(".appimage") and n.count("/") <= 2:
+            return "appimage", n
+    depth = lambda n: n.count("/")
+    base = lambda n: n.rsplit("/", 1)[-1]
+    tops = {n.split("/")[0] for n, _x, _s in files}
+    lead = len(tops) == 1 and all("/" in n for n, _x, _s in files)    # everything in one folder
+    rel = lambda n: depth(n) - (1 if lead else 0)
+    progs = [n for n, x, _s in files if x and rel(n) <= 2 and base(n).lower() not in BUILD_TOOLS]
+    setups = [n for n in progs if SETUP_NAME.search(base(n))]
+    apps = [n for n in progs if n not in setups and not NOT_THE_APP.search(base(n))]
+    marks = any(base(n).lower() in SOURCE_MARKS and rel(n) == 0 for n, _x, _s in files)
+    if marks and not [n for n in apps if "/bin/" in "/" + n or rel(n) == 0 and "." not in base(n)]:
+        return "source", None
+
+    def score(n):
+        b = slug_of(base(n).rsplit(".", 1)[0] if base(n).endswith(".sh") else base(n))
+        s = 0
+        if slug and b and (b == slug or b.startswith(slug[:5]) or slug.startswith(b[:5])):
+            s += 10
+        s += 3 - rel(n)
+        if "/bin/" in "/" + n:
+            s += 1
+        if base(n).endswith(".sh"):
+            s -= 1
+        return s
+    if apps:
+        return "app", max(apps, key=score)
+    if setups:
+        return "script", min(setups, key=rel)
+    return "none", None
+
+
+def tar_icon(items, member, name):
+    """The best picture to use as the app's icon, or ""."""
+    slug = slug_of(name)
+    pics = [(n, s) for n, f, _x, s in items if f and re.search(r"\.(png|svg)$", n, re.I) and n.count("/") <= 4]
+
+    def score(p):
+        n, s = p
+        b = slug_of(n.rsplit("/", 1)[-1].rsplit(".", 1)[0])
+        return ((10 if slug and b.startswith(slug[:5]) else 0) + (5 if re.search(r"icon|logo", n, re.I) else 0)
+                + (3 if n.lower().endswith(".svg") else 0) + min(s, 400000) / 100000)
+    return max(pics, key=score)[0] if pics else ""
+
+
+def unique_dir(path):
+    out, i = path, 2
+    while os.path.exists(out):
+        out = f"{path} ({i})"
+        i += 1
+    return out
+
+
+def unpack(path, name, home=None):
+    """Unpacks a compressed folder into ~/Applications/NAME. Returns (folder, inner) where inner
+    is how its members' names start ("" or the one folder everything was in)."""
+    home = home or os.path.expanduser("~")
+    root = os.path.join(home, "Applications")
+    os.makedirs(root, exist_ok=True)
+    tmp = os.path.join(root, f".{slug_of(name) or 'app'}-unpacking")
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp)
+    r = subprocess.run(["tar", "-xf", path, "-C", tmp, "--no-same-owner"], capture_output=True, text=True)
+    if r.returncode != 0:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise OSError(r.stderr.strip() or "tar couldn't unpack it")
+    inside_ = os.listdir(tmp)
+    dest = unique_dir(os.path.join(root, name))
+    if len(inside_) == 1 and os.path.isdir(os.path.join(tmp, inside_[0])):
+        os.rename(os.path.join(tmp, inside_[0]), dest)
+        os.rmdir(tmp)
+        return dest, inside_[0]
+    os.rename(tmp, dest)
+    return dest, ""
+
+
+def install_tarball(path, items, member, name, home=None):
+    """Unpacks it and adds its app to the app menu. Returns the name in the menu."""
+    home = home or os.path.expanduser("~")
+    dest, inner = unpack(path, name, home)
+    strip = lambda m: m[len(inner) + 1:] if inner and m.startswith(inner + "/") else m
+    if member.lower().endswith(".appimage"):
+        return install_appimage(os.path.join(dest, strip(member)), home=home, name=name)
+    exe = os.path.join(dest, strip(member))
+    os.chmod(exe, os.stat(exe).st_mode | 0o755)
+    icon = tar_icon(items, member, name)
+    icon = os.path.join(dest, strip(icon)) if icon else "application-x-executable"
+    apps = os.path.join(home, ".local/share/applications")
+    os.makedirs(apps, exist_ok=True)
+    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "app"
+    with open(os.path.join(apps, f"folder-{slug}.desktop"), "w") as f:
+        f.write(f"[Desktop Entry]\nType=Application\nName={name}\nExec=\"{exe}\" %U\n"
+                f"Path={os.path.dirname(exe)}\nIcon={icon}\n"
+                f"Comment=Installed from {os.path.basename(path)} (in your Applications folder)\n"
+                "Categories=Utility;\n")
+    subprocess.run(["update-desktop-database", apps], capture_output=True)
+    return name
+
+
+def flatpak_info(path):
+    """(title, app id or "", command) for a Flatpak file from a website."""
+    low = path.lower()
+    title, app_id = plain_name(path), ""
+    if low.endswith((".flatpakref", ".flatpakrepo")):
+        c = configparser.ConfigParser(interpolation=None, strict=False)
+        try:
+            c.read(path, encoding="utf-8")
+            sec = c[c.sections()[0]] if c.sections() else {}
+            app_id = sec.get("Name", "") if low.endswith(".flatpakref") else ""
+            title = sec.get("Title", "") or app_id.rsplit(".", 1)[-1] or title
+        except (configparser.Error, OSError, UnicodeDecodeError):
+            pass
+    if low.endswith(".flatpakref"):
+        cmd = ["flatpak", "install", "--system", "--noninteractive", "--from", path]
+    elif low.endswith(".flatpakrepo"):
+        remote = slug_of(plain_name(path)) or "extra"
+        cmd = ["flatpak", "remote-add", "--system", "--if-not-exists", "--from", remote, path]
+    else:
+        cmd = ["flatpak", "install", "--system", "--noninteractive", "--bundle", path]
+    return title, app_id, cmd
+
+
+def snap_name(path):
+    """'spotify_1.2.31.snap' -> 'spotify'."""
+    name = re.sub(r"_.*$", "", os.path.basename(path)[:-len(".snap")]) or plain_name(path)
+    return name[:1].upper() + name[1:]
+
+
+def not_needed(path):
+    """Setup programs KantanOS already has covered (a graphics driver): what to say, or ""."""
+    b = os.path.basename(path).lower()
+    if b.startswith("nvidia-linux"):
+        return ("KantanOS already has the NVIDIA graphics driver built in, and keeps it up to date "
+                "itself. This file isn't needed, and isn't installed.")
+    if b.startswith(("amdgpu-install", "amdgpu-pro")):
+        return ("KantanOS already has the AMD graphics driver built in, and keeps it up to date "
+                "itself. This file isn't needed, and isn't installed.")
+    return ""
+
+
 # ---------- looking an app up by name ----------
 
 def find_known(query):
@@ -449,10 +664,13 @@ def window(argv):
     restart.clicked.connect(lambda: subprocess.Popen(["systemctl", "reboot"]))
     close = QPushButton("Cancel")
     close.clicked.connect(win.close)
+    extra = QPushButton()           # a second choice some files have ("Open as text")
+    extra.hide()
+    extra.clicked.connect(lambda: state.get("extra") and state["extra"]())
     row.addWidget(more)
     row.addWidget(copy)
     row.addStretch(1)
-    for b in (go, restart, close):
+    for b in (extra, go, restart, close):
         row.addWidget(b)
     lay.addWidget(head)
     lay.addWidget(sub)
@@ -481,6 +699,7 @@ def window(argv):
         head.setText(heading)
         sub.setText(text)
         go.hide()
+        extra.hide()
         restart.setVisible(ok and restart_needed)
         close.setText("Later" if ok and restart_needed else "Close")
         close.setEnabled(True)
@@ -556,6 +775,152 @@ def window(argv):
                 done(False, f"{name} couldn't be installed", "Something went wrong copying it.")
         state["plan"] = doit
         go.show()
+
+    def busy(heading, text):
+        go.hide()
+        extra.hide()
+        bar.setRange(0, 0)
+        bar.show()
+        close.setEnabled(False)
+        head.setText(heading)
+        sub.setText(text)
+
+    def in_store(name):
+        subprocess.Popen(["/usr/libexec/kantanos/app-store", "--search", name], start_new_session=True)
+        win.close()
+
+    def plan_flatpak(path):
+        title, app_id, cmd = flatpak_info(path)
+        repo = path.lower().endswith(".flatpakrepo")
+        head.setText(f"Add the app library “{title}”?" if repo else f"Install {title}?")
+        sub.setText(("This adds another library of Flatpak apps; its apps then show in the App Store. "
+                     if repo else "This is a Flatpak app, the same kind as the App Store's. ")
+                    + from_where(path) + " Only install apps from makers you trust.")
+
+        def doit():
+            busy(f"Adding {title}…" if repo else f"Installing {title}…", "Downloading it…")
+            proc = QProcess(win)
+            proc.setProcessChannelMode(QProcess.MergedChannels)
+            proc.readyReadStandardOutput.connect(lambda: log.appendPlainText(
+                bytes(proc.readAllStandardOutput()).decode("utf-8", "replace").rstrip()))
+
+            def finished(code, _s):
+                text = log.toPlainText().lower()
+                if code == 0 and repo:
+                    done(True, f"{title} is added", "Its apps now show in the App Store.")
+                elif code == 0:
+                    done(True, f"{title} is installed", "It's in the app menu.")
+                elif "already installed" in text:
+                    done(True, f"{title} was already installed", "It's in the app menu.")
+                elif any(w in text for w in ("could not resolve", "couldn't resolve", "network", "timed out")):
+                    done(False, f"{title} couldn't be installed", "The internet connection didn't answer. "
+                         "Check you're online, then try again.")
+                elif "not authorized" in text or "authentication" in text:
+                    done(False, f"{title} wasn't installed", "The PC's password wasn't given, so nothing was changed.")
+                else:
+                    done(False, f"{title} couldn't be installed", "Nothing on the PC was changed. "
+                         "The file may be broken or out of date: download it again from the app's website.")
+            proc.finished.connect(finished)
+            proc.start(cmd[0], cmd[1:])
+        state["plan"] = doit
+        go.show()
+
+    def plan_snap(path):
+        name = snap_name(path)
+        head.setText(f"Snap apps like {name} only work on Ubuntu")
+        sub.setText(f"Most apps that come as Snaps are also in the App Store, ready to install the safe "
+                    f"way. Look for {name} there?")
+        go.setText("Look in the App Store")
+        go.setIcon(QIcon.fromTheme("edit-find"))
+        state["plan"] = lambda: in_store(name)
+        go.show()
+
+    def plan_script(path, name=None):
+        name = name or os.path.basename(path)
+        why = not_needed(path)
+        if why:
+            head.setText("This isn't needed on KantanOS")
+            sub.setText(why)
+            close.setText("Close")
+            return
+        head.setText(f"Run the setup program {name}?")
+        sub.setText(f"Setup programs can change anything in your home folder, so only run ones from makers "
+                    f"you trust. {from_where(path)}<br><br>KantanOS runs it inside its hidden Ubuntu helper, "
+                    "away from the system itself, then adds what it installs to the app menu.")
+        go.setText("Allow")
+        go.setIcon(QIcon.fromTheme("dialog-ok"))
+        state["plan"] = lambda: os.execv("/usr/libexec/kantanos/ubuntu-apps", ["ubuntu-apps", "script", path])
+        editor = shutil.which("kwrite") or shutil.which("kate")
+        if path.lower().endswith(".sh") and editor:
+            extra.setText("Open as text")
+            state["extra"] = lambda: (subprocess.Popen([editor, path], start_new_session=True), win.close())
+            extra.show()
+        go.show()
+
+    def plan_tarball(path):
+        name = plain_name(path)
+        items = tar_listing(path)
+        if items is None:
+            head.setText(f"{os.path.basename(path)} couldn't be opened")
+            sub.setText("The file may not have finished downloading, or it's broken. Download it again.")
+            return True
+        kind, member = tar_plan(items, name)
+        if kind == "none":           # photos, documents…: just open it like any compressed folder
+            subprocess.Popen(["ark", path], start_new_session=True)
+            return False
+        if kind == "source":
+            head.setText(f"This is {name}'s source code, not a ready app")
+            sub.setText("Source code is the recipe programmers use to build an app. Most apps are in the "
+                        f"App Store ready to use, or have a ready-made download on their website. Look for {name}?")
+            go.setText("Look in the App Store")
+            go.setIcon(QIcon.fromTheme("edit-find"))
+            state["plan"] = lambda: in_store(name)
+            extra.setText("Open the folder")
+            state["extra"] = lambda: (subprocess.Popen(["ark", path], start_new_session=True), win.close())
+            extra.show()
+            go.show()
+            return True
+        if kind == "script":
+            def unpack_then_run():
+                try:
+                    dest, inner = unpack(path, name)
+                except OSError as e:
+                    log.appendPlainText(str(e))
+                    done(False, f"{name} couldn't be unpacked", "Something went wrong unpacking it. Download it again.")
+                    return
+                rel = member[len(inner) + 1:] if inner and member.startswith(inner + "/") else member
+                os.execv("/usr/libexec/kantanos/ubuntu-apps", ["ubuntu-apps", "script", os.path.join(dest, rel)])
+            plan_script(path, f"{member.rsplit('/', 1)[-1]} (in {os.path.basename(path)})")
+            if state.get("plan"):
+                state["plan"] = unpack_then_run
+            extra.hide()
+            return True
+        head.setText(f"Install {name}?")
+        sub.setText("This is an app in a compressed folder. It's unpacked into your Applications folder and "
+                    f"added to the app menu. {from_where(path)} Only install apps from makers you trust.")
+        holder = Bridge(win)
+
+        def finished(n, ok):
+            if ok:
+                done(True, f"{n} is installed", "It's in the app menu, and its files are in your Applications folder.")
+            else:
+                log.appendPlainText(str(n))
+                done(False, f"{name} couldn't be installed", "Something went wrong unpacking it. "
+                     "Check there's space on the PC, or download it again.")
+        holder.found.connect(finished)
+
+        def doit():
+            busy(f"Installing {name}…", "Unpacking it…")
+
+            def work():
+                try:
+                    holder.found.emit(install_tarball(path, items, member, name), True)
+                except OSError as e:
+                    holder.found.emit(e, False)
+            threading.Thread(target=work, daemon=True).start()
+        state["plan"] = doit
+        go.show()
+        return True
 
     def pick(item):
         if item["kind"] == "store":
@@ -708,9 +1073,21 @@ def window(argv):
             plan_appimage(path)
         elif low.endswith(".deb"):
             os.execv("/usr/libexec/kantanos/ubuntu-apps", ["ubuntu-apps", "deb", path])
+        elif ARCH_PKG.search(low):
+            os.execv("/usr/libexec/kantanos/ubuntu-apps", ["ubuntu-apps", "arch", path])
+        elif FLATPAK.search(low):
+            plan_flatpak(path)
+        elif low.endswith(".snap"):
+            plan_snap(path)
+        elif SCRIPT.search(low):
+            plan_script(path)
+        elif TARBALL.search(low):
+            if not plan_tarball(path):
+                return 0
         else:
             head.setText("This kind of file can't be installed here")
-            sub.setText("KantanOS installs apps from the app store, .rpm and .deb files and AppImages.")
+            sub.setText("KantanOS installs apps from the App Store, and from .rpm, .deb, Flatpak and Arch "
+                        "Linux files, AppImages, setup programs (.sh, .run) and apps in compressed folders.")
     win.show()
     shot = os.environ.get("KANTAN_WINDOW_SHOT", "")
     if shot:
@@ -784,6 +1161,41 @@ def self_test():
         assert install_appimage(img, home=d) == "Obsidian"
         desk = open(os.path.join(d, ".local/share/applications/appimage-obsidian.desktop")).read()
         assert "Name=Obsidian" in desk and os.access(os.path.join(d, "Applications", os.path.basename(img)), os.X_OK)
+        # an app in a compressed folder: unpacked, its program found, added to the menu
+        src = os.path.join(d, "src", "Zed Game-1.2")
+        os.makedirs(os.path.join(src, "lib"))
+        for rel, body, mode in (("ZedGame", "#!/bin/sh\n", 0o755), ("lib/libz.so.1", "x", 0o755),
+                                ("uninstall.sh", "#!/bin/sh\n", 0o755), ("icon.png", "png", 0o644),
+                                ("README.txt", "hi", 0o644)):
+            p = os.path.join(src, rel)
+            open(p, "w").write(body)
+            os.chmod(p, mode)
+        tgz = os.path.join(d, "ZedGame-1.2-linux-x86_64.tar.gz")
+        subprocess.run(["tar", "-czf", tgz, "-C", os.path.dirname(src), os.path.basename(src)], check=True)
+        items = tar_listing(tgz)
+        assert plain_name(tgz) == "ZedGame", plain_name(tgz)
+        assert tar_plan(items, "ZedGame") == ("app", "Zed Game-1.2/ZedGame"), tar_plan(items, "ZedGame")
+        assert tar_icon(items, "", "ZedGame") == "Zed Game-1.2/icon.png"
+        assert install_tarball(tgz, items, "Zed Game-1.2/ZedGame", "ZedGame", home=d) == "ZedGame"
+        desk = open(os.path.join(d, ".local/share/applications/folder-zedgame.desktop")).read()
+        assert f'Exec="{d}/Applications/ZedGame/ZedGame" %U' in desk and f"Icon={d}/Applications/ZedGame/icon.png" in desk, desk
+        assert unique_dir(os.path.join(d, "Applications", "ZedGame")).endswith("ZedGame (2)")
+    L = lambda *rows: [(n, True, x, 10) for n, x in rows]
+    assert tar_plan(L(("foo-1.0/configure", True), ("foo-1.0/Makefile.in", False), ("foo-1.0/src/foo.c", False)),
+                    "foo") == ("source", None)
+    assert tar_plan(L(("pics/a.jpg", False), ("notes.txt", False)), "pics") == ("none", None)
+    assert tar_plan(L(("tool/install.sh", True), ("tool/data.bin", False)), "tool") == ("script", "tool/install.sh")
+    assert tar_plan(L(("x/Thing.AppImage", True)), "x") == ("appimage", "x/Thing.AppImage")
+    assert tar_plan(L(("idea-2024/bin/idea.sh", True), ("idea-2024/bin/fsnotifier", True),
+                      ("idea-2024/lib/app.jar", False)), "ideaIU") == ("app", "idea-2024/bin/idea.sh")
+    assert parse_listing("-rwxr-xr-x me/me  12 2024-01-01 10:00 ./a b/run me\n"
+                         "drwxr-xr-x me/me   0 2024-01-01 10:00 ./a b/\n") == [("a b/run me", True, True, 12), ("a b", False, True, 0)]
+    assert snap_name("/x/spotify_1.2.31.snap") == "Spotify"
+    assert not_needed("NVIDIA-Linux-x86_64-580.95.run") and not not_needed("game-installer.run")
+    assert ARCH_PKG.search("yay-12.4-1-x86_64.pkg.tar.zst") and TARBALL.search("a.tar.zst")
+    t, i, c = flatpak_info("/nope/org.example.App.flatpakref")
+    assert c[:3] == ["flatpak", "install", "--system"] and "--from" in c
+    assert "--bundle" in flatpak_info("/x/app.flatpak")[2]
     print("ok")
 
 

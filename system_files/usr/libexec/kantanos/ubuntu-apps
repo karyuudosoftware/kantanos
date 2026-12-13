@@ -5,9 +5,15 @@ Some apps come only as Ubuntu/Debian packages (.deb), like the Claude desktop ap
 one hidden Ubuntu "box" (a Distrobox container named kantanos-ubuntu, sharing the home folder)
 and installs those apps inside it. Each app then shows in the app menu like any other.
 
+Packages made for Arch Linux (.pkg.tar.zst) go the same way into a second hidden box
+(kantanos-arch). A setup program (.sh/.run, or install.sh in a downloaded folder) runs inside the
+Ubuntu box, never on KantanOS itself; app-install asks "Allow?" before handing one over.
+
   ubuntu-apps claude            install the Claude desktop app (Anthropic's apt repository)
   ubuntu-apps deb FILE          install a downloaded .deb file
-  ubuntu-apps update            bring the Ubuntu apps up to date, quietly (weekly timer)
+  ubuntu-apps arch FILE         install a downloaded Arch Linux package (.pkg.tar.zst)
+  ubuntu-apps script FILE       run a setup program in the Ubuntu box, then add its apps to the menu
+  ubuntu-apps update            bring the Ubuntu and Arch apps up to date, quietly (weekly timer)
   ubuntu-apps installed claude  exit 0 if the Claude app is installed
   ubuntu-apps --self-test
 """
@@ -15,6 +21,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -24,6 +31,11 @@ import time
 TITLE = "Apps"
 BOX = "kantanos-ubuntu"
 IMAGE = "docker.io/library/ubuntu:24.04"
+ARCH_BOX = "kantanos-arch"
+ARCH_IMAGE = "docker.io/library/archlinux:latest"
+BOXES = (BOX, ARCH_BOX)
+PACMAN = "sudo pacman --noconfirm"
+OPEN = []      # the menu entry the finished window's Open button starts
 HOME = os.path.expanduser("~")
 APPS = os.path.join(HOME, ".local", "share", "applications")
 STATE = os.path.join(HOME, ".local", "share", "kantanos", "ubuntu-apps.json")
@@ -71,32 +83,39 @@ def run(cmd, log, plain, timeout=1800):
             raise Failed(plain + " The internet connection didn't answer. Check you're online, then try again.")
         if "no space left" in text:
             raise Failed(plain + " The PC is out of space. Free some up, then try again.")
+        if any(w in text for w in ("unable to satisfy dependencies", "could not satisfy dependencies",
+                                   "target not found", "unmet dependencies", "depends:")):
+            raise Failed(plain + " It needs other parts that couldn't be found. Its maker may have "
+                         "a different download (an AppImage, Flatpak or .rpm) that works.")
         raise Failed(plain)
     return "\n".join(out)
 
 
-def inside(script):
-    """A command that runs a bash script inside the Ubuntu box."""
-    return ["distrobox", "enter", "--no-tty", BOX, "--", "bash", "-c", "set -e\n" + script]
+def inside(script, box=BOX):
+    """A command that runs a bash script inside a hidden box (Ubuntu unless told otherwise)."""
+    return ["distrobox", "enter", "--no-tty", box, "--", "bash", "-c", "set -e\n" + script]
 
 
-def box_exists():
-    r = subprocess.run(["podman", "container", "exists", BOX], capture_output=True)
+def box_exists(box=BOX):
+    r = subprocess.run(["podman", "container", "exists", box], capture_output=True)
     return r.returncode == 0
 
 
-def ensure_box(log, step):
-    if not box_exists():
-        step("Setting up the Ubuntu helper (only the first time, a few minutes)…", -1)
-        run(["distrobox", "create", "--yes", "--name", BOX, "--image", IMAGE, "--no-entry"],
-            log, "The Ubuntu helper couldn't be set up.")
-    step("Starting the Ubuntu helper…", -1)
+def ensure_box(log, step, box=BOX):
+    what = "Arch Linux" if box == ARCH_BOX else "Ubuntu"
+    if not box_exists(box):
+        step(f"Setting up the {what} helper (only the first time, a few minutes)…", -1)
+        run(["distrobox", "create", "--yes", "--name", box,
+             "--image", ARCH_IMAGE if box == ARCH_BOX else IMAGE, "--no-entry"],
+            log, f"The {what} helper couldn't be set up.")
+    step(f"Starting the {what} helper…", -1)
     # The first start inside a new box installs its basics; later starts take a second.
-    run(inside("true"), log, "The Ubuntu helper didn't start.", timeout=1800)
-    # Sign-ins are kept in KDE Wallet on this PC. GNOME's keyring inside the box would take
-    # them instead and lose them, so it must not be there (Anthropic's note for KDE).
-    run(inside(f"if dpkg -s gnome-keyring >/dev/null 2>&1; then {APT} remove gnome-keyring; fi"),
-        log, "The Ubuntu helper couldn't be prepared.")
+    run(inside("true", box), log, f"The {what} helper didn't start.", timeout=1800)
+    if box == BOX:
+        # Sign-ins are kept in KDE Wallet on this PC. GNOME's keyring inside the box would take
+        # them instead and lose them, so it must not be there (Anthropic's note for KDE).
+        run(inside(f"if dpkg -s gnome-keyring >/dev/null 2>&1; then {APT} remove gnome-keyring; fi"),
+            log, "The Ubuntu helper couldn't be prepared.")
 
 
 def load_state():
@@ -113,16 +132,16 @@ def save_state(st):
         json.dump(st, f, indent=1)
 
 
-def tidy_entries(before):
+def tidy_entries(before, box=BOX):
     """Distrobox names exported apps "Claude (on kantanos-ubuntu)": take that off, so the menu
     just says "Claude". Returns the new menu entries."""
     new = []
-    for path in glob.glob(os.path.join(APPS, f"{BOX}-*.desktop")):
+    for path in glob.glob(os.path.join(APPS, f"{box}-*.desktop")):
         try:
             text = open(path, encoding="utf-8").read()
         except OSError:
             continue
-        fixed = re.sub(rf" \(on {re.escape(BOX)}\)", "", text)
+        fixed = re.sub(rf" \(on {re.escape(box)}\)", "", text)
         if fixed != text:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(fixed)
@@ -132,22 +151,40 @@ def tidy_entries(before):
     return new
 
 
-def export_apps(pkg, log):
-    """Adds the package's apps to the app menu. Returns how many it had."""
-    before = set(glob.glob(os.path.join(APPS, f"{BOX}-*.desktop")))
-    out = run(inside(f"dpkg -L {pkg} | grep -E '^/usr/share/applications/[^/]+\\.desktop$' || true"),
-              log, "The app was installed, but couldn't be added to the app menu.")
-    files = [ln for ln in out.splitlines() if ln.startswith("/usr/share/applications/")]
+def export_apps(pkg, log, box=BOX, files=None):
+    """Adds the package's apps (or these .desktop files inside the box) to the app menu.
+    Returns how many it had."""
+    before = set(glob.glob(os.path.join(APPS, f"{box}-*.desktop")))
+    if files is None:
+        listing = "pacman -Qlq" if box == ARCH_BOX else "dpkg -L"
+        out = run(inside(f"{listing} {sh(pkg)} | grep -E '^/usr/share/applications/[^/]+\\.desktop$' || true", box),
+                  log, "The app was installed, but couldn't be added to the app menu.")
+        files = [ln for ln in out.splitlines() if ln.startswith("/usr/share/applications/")]
     for f in files:
-        run(inside(f"distrobox-export --app {f}"), log, "The app was installed, but couldn't be added to the app menu.")
-    new = tidy_entries(before)
+        run(inside(f"distrobox-export --app {sh(f)}", box), log,
+            "The app was installed, but couldn't be added to the app menu.")
+    new = tidy_entries(before, box)
     # Links like claude:// (signing in) open the app: make the exported entry their handler.
     for path in new:
         m = re.search(r"^MimeType=(.*)$", open(path, encoding="utf-8").read(), re.M)
         for mime in (m.group(1).split(";") if m else []):
             if mime.startswith("x-scheme-handler/"):
                 subprocess.run(["xdg-mime", "default", os.path.basename(path), mime], capture_output=True)
+    if new:
+        OPEN[:] = [os.path.basename(sorted(new, key=os.path.getmtime)[-1])[:-len(".desktop")]]
     return len(files)
+
+
+def menu_name(fallback):
+    """The name the app menu shows for the app just added (OPEN), or the package name."""
+    for entry in OPEN[:1]:
+        try:
+            m = re.search(r"^Name=(.+)$", open(os.path.join(APPS, entry + ".desktop"), encoding="utf-8").read(), re.M)
+            if m:
+                return m.group(1).strip()
+        except OSError:
+            pass
+    return fallback
 
 
 def install_claude(log, step):
@@ -171,23 +208,31 @@ echo '{CLAUDE_LIST}' | sudo tee /etc/apt/sources.list.d/claude-desktop.list >/de
     export_apps("claude-desktop", log)
     if not claude_installed():
         raise Failed("Claude was installed, but its menu entry is missing.")
+    OPEN[:] = [os.path.basename(p)[:-len(".desktop")] for p in glob.glob(os.path.join(APPS, f"{BOX}-*.desktop"))
+               if "claude" in os.path.basename(p).lower()][:1]
     st = load_state()
     st["claude-desktop"] = {"name": "Claude", "installed": time.strftime("%Y-%m-%d")}
     save_state(st)
     return "Claude is installed. Find it in the app menu, or open it now."
 
 
-def install_deb(path, log, step):
+def into_home(path):
+    """The boxes see the home folder; a file from elsewhere (a USB stick) is copied in first."""
     name = os.path.basename(path)
     if not os.path.isfile(path):
         raise Failed(f"{name} isn't there anymore.")
-    # The box sees the home folder; a file from elsewhere (a USB stick) is copied in first.
     real = os.path.realpath(path)
     if not real.startswith(HOME + os.sep) or "/.local/share/Trash/" in real:
         os.makedirs(CACHE, exist_ok=True)
         dest = os.path.join(CACHE, name)
         shutil.copyfile(real, dest)
         real = dest
+    return real
+
+
+def install_deb(path, log, step):
+    name = os.path.basename(path)
+    real = into_home(path)
     ensure_box(log, step)
     pkg = run(inside(f"dpkg-deb -f {sh(real)} Package"), log, f"{name} isn't a working package file.").strip().splitlines()[-1]
     title = run(inside(f"dpkg-deb -f {sh(real)} Description | head -1 || true"), log, "").strip()
@@ -201,7 +246,113 @@ def install_deb(path, log, step):
     save_state(st)
     if not n:
         return f"{pkg} is installed. It has no app menu entry: it's a tool other programs use."
-    return f"{pkg} is installed. Find it in the app menu."
+    return f"{menu_name(pkg)} is installed. Find it in the app menu."
+
+
+def install_arch(path, log, step):
+    """An Arch Linux package (.pkg.tar.zst) goes into the hidden Arch box."""
+    name = os.path.basename(path)
+    real = into_home(path)
+    ensure_box(log, step, ARCH_BOX)
+    q = run(inside(f"pacman -Qp {sh(real)}", ARCH_BOX), log, f"{name} isn't a working package file.")
+    pkg = q.strip().splitlines()[-1].split()[0]
+    step(f"Installing {pkg} (it brings Arch Linux's library up to date first)…", -1)
+    run(inside(f"{PACMAN} -Syu && {PACMAN} -U {sh(real)}", ARCH_BOX), log,
+        f"{name} couldn't be installed.", timeout=3600)
+    step("Adding it to the app menu…", -1)
+    n = export_apps(pkg, log, ARCH_BOX)
+    st = load_state()
+    st[f"arch:{pkg}"] = {"name": pkg, "installed": time.strftime("%Y-%m-%d"), "file": name, "box": ARCH_BOX}
+    save_state(st)
+    if not n:
+        return f"{pkg} is installed. It has no app menu entry: it's a tool other programs use."
+    return f"{menu_name(pkg)} is installed. Find it in the app menu."
+
+
+# Where setup programs put their menu entries inside the box.
+BOX_ENTRIES = ("ls -1 /usr/share/applications/*.desktop /usr/local/share/applications/*.desktop "
+               "/opt/*/*.desktop /opt/*/*/*.desktop 2>/dev/null || true")
+
+
+def host_entries():
+    return set(glob.glob(os.path.join(APPS, "*.desktop")) +
+               glob.glob(os.path.join(HOME, "Desktop", "*.desktop")))
+
+
+def runs_on_host(exec_line):
+    """Whether a menu entry's program is reachable from KantanOS itself (not only inside the box)."""
+    try:
+        words = shlex.split(exec_line)
+    except ValueError:
+        return True
+    while words and (words[0] == "env" or re.match(r"^\w+=", words[0])):
+        words = words[1:]
+    if not words:
+        return True
+    prog = words[0]
+    if prog.startswith("/"):
+        return os.path.exists(prog)
+    return shutil.which(prog) is not None
+
+
+def fix_host_entry(path, box=BOX):
+    """A setup program in the box that wrote straight to the home folder's menu: point entries
+    whose program lives in the box (under /opt or /usr) at the box. Returns True if changed."""
+    try:
+        text = open(path, encoding="utf-8").read()
+    except OSError:
+        return False
+    changed = False
+
+    def fix(m):
+        nonlocal changed
+        line = m.group(2)
+        if "distrobox" in line or runs_on_host(line):
+            return m.group(0)
+        changed = True
+        return f"{m.group(1)}/usr/bin/distrobox-enter -n {box} -- {line}"
+    text = re.sub(r"^(Exec=)(.*)$", fix, text, flags=re.M)
+    if changed:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+    return changed
+
+
+def install_script(path, log, step):
+    """Run a setup program (.sh, .run, or install.sh from a downloaded folder) inside the Ubuntu
+    box, then add whatever apps it made to the app menu. app-install has already asked "Allow?"."""
+    name = os.path.basename(path)
+    real = into_home(path)
+    folder, file = os.path.dirname(real), os.path.basename(real)
+    ensure_box(log, step)
+    step("Getting the Ubuntu helper ready…", -1)
+    run(inside(f"{APT} update && {APT} install curl wget ca-certificates xz-utils bzip2 unzip file "
+               "libgtk-3-0 libnss3 libasound2t64 libgbm1 libxss1"), log, "Couldn't get the Ubuntu helper ready.")
+    before_box = set(run(inside(BOX_ENTRIES), log, "").split())
+    before_host = host_entries()
+    step(f"Running {name}…", -1)
+    run(inside(f"cd {sh(folder)}\nchmod +x {sh(file)} || true\nexport DEBIAN_FRONTEND=noninteractive\n"
+               f"./{sh(file)} </dev/null"), log,
+        f"{name} stopped before it finished. Some setup programs need questions answered or only "
+        "work on one kind of Linux. Look for the app in the App Store, or for another download "
+        "from its maker (an AppImage, Flatpak, .deb or .rpm).", timeout=3600)
+    step("Adding it to the app menu…", -1)
+    new_box = sorted(set(run(inside(BOX_ENTRIES), log, "").split()) - before_box)
+    n = export_apps(None, log, BOX, files=new_box) if new_box else 0
+    made = [p for p in host_entries() - before_host if not os.path.basename(p).startswith(f"{BOX}-")]
+    for p in made:
+        fix_host_entry(p)
+    in_menu = [p for p in made if p.startswith(APPS + os.sep)]
+    if in_menu and not OPEN:
+        OPEN[:] = [os.path.basename(in_menu[-1])[:-len(".desktop")]]
+    subprocess.run(["update-desktop-database", APPS], capture_output=True)
+    st = load_state()
+    st[f"script:{name}"] = {"name": name, "installed": time.strftime("%Y-%m-%d"), "file": real}
+    save_state(st)
+    if n or made:
+        return f"{name} finished. What it installed is in the app menu."
+    return (f"{name} finished, but it didn't add anything to the app menu. If it was meant to "
+            "install an app, its maker's instructions say where to find it.")
 
 
 def sh(s):
@@ -209,11 +360,13 @@ def sh(s):
 
 
 def update(log):
-    """Quiet weekly update of everything in the box (the Claude app doesn't update itself on Linux)."""
-    if not box_exists():
-        return
-    run(inside(f"{APT} update && {APT} upgrade"), log, "Ubuntu apps couldn't be updated.", timeout=3600)
-    tidy_entries(set())
+    """Quiet weekly update of everything in the boxes (the Claude app doesn't update itself on Linux)."""
+    if box_exists():
+        run(inside(f"{APT} update && {APT} upgrade"), log, "Ubuntu apps couldn't be updated.", timeout=3600)
+        tidy_entries(set())
+    if box_exists(ARCH_BOX):
+        run(inside(f"{PACMAN} -Syu", ARCH_BOX), log, "Arch apps couldn't be updated.", timeout=3600)
+        tidy_entries(set(), ARCH_BOX)
 
 
 def claude_installed():
@@ -226,6 +379,17 @@ def self_test():
     s = inside("true")
     assert s[:5] == ["distrobox", "enter", "--no-tty", BOX, "--"], s
     assert "claude-desktop" in CLAUDE_LIST and len(CLAUDE_FPR) == 40
+    assert inside("true", ARCH_BOX)[3] == ARCH_BOX
+    assert runs_on_host("/usr/bin/env true") and runs_on_host("env FOO=1 sh -c x")
+    assert not runs_on_host("/opt/no-such-app/app %U") and not runs_on_host("no-such-program-x")
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "a.desktop")
+        open(p, "w").write("[Desktop Entry]\nName=A\nExec=/opt/no-such-app/app %U\nTryExec=x\n")
+        assert fix_host_entry(p) and f"Exec=/usr/bin/distrobox-enter -n {BOX} -- /opt/no-such-app/app %U" in open(p).read()
+        assert not fix_host_entry(p)          # already pointed at the box
+        open(p, "w").write("[Desktop Entry]\nExec=sh -c true\n")
+        assert not fix_host_entry(p)
     print("ok")
 
 
@@ -317,9 +481,8 @@ def window(job, label, icon):
             bar.setRange(0, 100)
             bar.setValue(100)
             detail.setText("")
-            entries = sorted(glob.glob(os.path.join(APPS, f"{BOX}-*.desktop")), key=os.path.getmtime)
-            if entries:
-                state["open"] = os.path.basename(entries[-1])[:-len(".desktop")]
+            if OPEN:
+                state["open"] = OPEN[0]
                 opener.setVisible(True)
         else:
             again.setVisible(True)
@@ -377,6 +540,14 @@ def main():
         path = a[1]
         name = os.path.basename(path)
         return window(lambda log, step: install_deb(path, log, step), name, "application-x-deb")
+    if a[:1] == ["arch"] and len(a) > 1:
+        path = a[1]
+        return window(lambda log, step: install_arch(path, log, step), os.path.basename(path),
+                      "application-x-archive")
+    if a[:1] == ["script"] and len(a) > 1:
+        path = a[1]
+        return window(lambda log, step: install_script(path, log, step), os.path.basename(path),
+                      "application-x-shellscript")
     print(__doc__)
     return 2
 
