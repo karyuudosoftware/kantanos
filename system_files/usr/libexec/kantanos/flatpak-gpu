@@ -7,21 +7,37 @@
 # KantanOS, and after each KantanOS update that brings a new driver, Firefox started without it:
 # it crashed or drew garbage (seen 2026-12-11 on an RTX 4080). This runs at every start and
 # installs the matching part if it's missing; most starts it only looks and is done.
+#
+# It replaces the base image's ublue-nvidia-flatpak-runtime-sync/-verify services (switched off
+# in build.sh): two installers at once fought over Flatpak's lock, and the base notifier's
+# buttons opened Bazzite tools that KantanOS hides.
 set -u
 [ -r /sys/module/nvidia/version ] || exit 0          # no NVIDIA driver loaded: nothing to do
 ver=$(tr -d '[:space:]' </sys/module/nvidia/version)
 [ -n "$ver" ] || exit 0
 v=${ver//./-}
-want=(org.freedesktop.Platform.GL.nvidia-$v//1.4)
-# Steam and other 32-bit programs need the 32-bit half too, when any are installed
-if flatpak list --system --columns=application | grep -qx com.valvesoftware.Steam; then
-    want+=(org.freedesktop.Platform.GL32.nvidia-$v//1.4)
-fi
+# 64-bit for Firefox and most apps; 32-bit for games run through Flatpak launchers (Heroic, Bottles)
+want=(org.freedesktop.Platform.GL.nvidia-$v//1.4 org.freedesktop.Platform.GL32.nvidia-$v//1.4)
 missing=()
 for ref in "${want[@]}"; do
     flatpak info --system "$ref" >/dev/null 2>&1 || missing+=("$ref")
 done
 [ ${#missing[@]} = 0 ] && { echo "NVIDIA $ver: Flathub apps have their driver part."; exit 0; }
 flatpak remote-add --if-not-exists --system flathub https://dl.flathub.org/repo/flathub.flatpakrepo || true
-echo "NVIDIA $ver: installing ${missing[*]}"
-flatpak install --system --noninteractive flathub "${missing[@]}"
+# A brand-new driver can arrive before Flathub has its part. Then there's nothing to install
+# yet: say so and stop (the next start tries again), instead of retrying every two minutes.
+available=()
+for ref in "${missing[@]}"; do
+    out=$(flatpak remote-info --system flathub "$ref" 2>&1)
+    if [ $? = 0 ]; then
+        available+=("$ref")
+    elif echo "$out" | grep -qi "not found\|nothing matches\|no such ref\|couldn't find"; then
+        echo "NVIDIA $ver: Flathub doesn't have $ref yet; trying again at the next start."
+    else
+        echo "NVIDIA $ver: couldn't reach Flathub ($out); trying again soon."
+        exit 1                                       # no internet yet: Restart= tries again
+    fi
+done
+[ ${#available[@]} = 0 ] && exit 0
+echo "NVIDIA $ver: installing ${available[*]}"
+flatpak install --system --noninteractive flathub "${available[@]}"

@@ -55,7 +55,7 @@ tasks.writeConfig("launchers", [
     "applications:org.mozilla.firefox.desktop",
     "applications:kantanos-app-store.desktop",
     "applications:steam.desktop",
-    "applications:org.kde.konsole.desktop",
+    "applications:kantanos-helper.desktop",
     "applications:systemsettings.desktop"
 ]);
 

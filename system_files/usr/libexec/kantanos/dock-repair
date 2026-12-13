@@ -41,7 +41,7 @@ for (var i = 0; i < ps.length; i++) {
 if (launchers.length === 0)
     launchers = ["applications:kantanos-modes.desktop", "applications:org.kde.dolphin.desktop",
                  "applications:org.mozilla.firefox.desktop", "applications:kantanos-app-store.desktop",
-                 "applications:steam.desktop", "applications:org.kde.konsole.desktop",
+                 "applications:steam.desktop", "applications:kantanos-helper.desktop",
                  "applications:systemsettings.desktop"];
 var dock = new Panel;
 dock.location = "bottom";

@@ -366,6 +366,15 @@ if [ -f "$f" ]; then
 }' "$f"
     grep -q '^NoDisplay=true' "$f"
 fi
+# Bazzite's own help pages and forum ("Documentation", "Discourse") would send family members to
+# a gaming distro's docs; KantanOS's help is the Helper and Kan-chan.
+for f in /usr/share/applications/bazzite-documentation.desktop /usr/share/applications/discourse.desktop; do
+    [ -f "$f" ] || continue
+    sed -i 's/^NoDisplay=.*/NoDisplay=true/' "$f"
+    grep -q '^NoDisplay=true' "$f" || sed -i '0,/^\[Desktop Entry\]/{/^\[Desktop Entry\]/a NoDisplay=true
+}' "$f"
+    grep -q '^NoDisplay=true' "$f"
+done
 # Welcome ran every entry in a terminal window. KantanOS's entries all have their own windows
 # (install-window, task-window, update-window...), so run them directly; the one that needs a
 # terminal (Claude Code) opens its own.
@@ -497,6 +506,15 @@ systemctl enable kantanos-graphics-edition-start.service
 # Starter apps (browser, viewers, media player) are installed on first boot.
 systemctl enable kantanos-flatpak-setup.service
 systemctl enable kantanos-flatpak-gpu.service
+# kantanos-flatpak-gpu does the base image's NVIDIA-for-Flatpak job. Its own pair would install
+# the same thing at the same time (Flatpak allows one system install at a time), and its notifier
+# says "Bazzite noticed…" with buttons for Bazaar and a Bazzite Welcome action KantanOS doesn't have.
+for u in ublue-nvidia-flatpak-runtime-sync.service ublue-nvidia-flatpak-runtime-verify.service; do
+    if [ -f "/usr/lib/systemd/system/$u" ]; then
+        systemctl disable "$u" || true
+        if systemctl is-enabled -q "$u"; then echo "$u is still enabled"; exit 1; fi
+    fi
+done
 
 # Apps that aren't in the app store (NordVPN, a downloaded .rpm): installed the KantanOS way by
 # /usr/libexec/kantanos/app-install, also when someone types dnf/rpm/yum or runs a maker's

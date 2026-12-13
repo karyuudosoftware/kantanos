@@ -18,6 +18,7 @@ import re
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import importlib.machinery
@@ -87,6 +88,14 @@ def _cache_path(key):
     return os.path.join(CACHE, hashlib.sha1(key.encode()).hexdigest()[:20])
 
 
+NET = {"offline": False}     # True after a request got no answer (the window says so)
+
+
+def offline():
+    """Did the last internet request get no answer at all?"""
+    return NET["offline"]
+
+
 def fetch(url, data=None, max_age=DAY, raw=False, timeout=20):
     """GET (or POST JSON) with a cache. Returns parsed JSON (or bytes with raw=True), or None."""
     key = url + (json.dumps(data, sort_keys=True) if data is not None else "")
@@ -103,13 +112,20 @@ def fetch(url, data=None, max_age=DAY, raw=False, timeout=20):
                                      data=json.dumps(data).encode() if data is not None else None)
         with urllib.request.urlopen(req, timeout=timeout) as r:
             body = r.read()
-        os.makedirs(CACHE, exist_ok=True)
-        tmp = path + ".tmp"
-        with open(tmp, "wb") as f:
-            f.write(body)
-        os.replace(tmp, path)
+        NET["offline"] = False
+        try:                                   # a full disk only loses the cache copy, not the answer
+            os.makedirs(CACHE, exist_ok=True)
+            tmp = path + ".tmp"
+            with open(tmp, "wb") as f:
+                f.write(body)
+            os.replace(tmp, path)
+        except OSError:
+            pass
         return body if raw else json.loads(body)
-    except Exception:
+    except Exception as e:
+        # no answer at all (not an error page from the site): the internet is probably off
+        if isinstance(e, (urllib.error.URLError, OSError)) and not isinstance(e, urllib.error.HTTPError):
+            NET["offline"] = True
         try:                                   # offline: an old copy is better than nothing
             with open(path, "rb") as f:
                 body = f.read()

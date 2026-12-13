@@ -31,8 +31,8 @@ class Qmp:
         self.f.readline()
         self.cmd("qmp_capabilities")
 
-    def cmd(self, name, **args):
-        msg = {"execute": name}
+    def cmd(self, _execute, **args):
+        msg = {"execute": _execute}
         if args:
             msg["arguments"] = args
         self.f.write(json.dumps(msg) + "\n")
@@ -64,6 +64,10 @@ def main():
                 q.keys([KEYMAP.get(ch, ch)])
     elif op == "key":
         q.keys(sys.argv[2].split("-"))
+    elif op == "link":                     # qmp.py link up|down  (unplug the VM's network cable)
+        print(q.cmd("set_link", name="n0", up=sys.argv[2] == "up"))
+    elif op == "reset":                    # qmp.py reset  (like pressing the reset button: power cut)
+        print(q.cmd("system_reset"))
     elif op == "click":
         x, y = int(sys.argv[2]), int(sys.argv[3])
         ax, ay = x * 32767 // 1920, y * 32767 // 1080

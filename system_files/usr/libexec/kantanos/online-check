@@ -1,0 +1,11 @@
+#!/usr/bin/bash
+# KantanOS: exits 0 when the internet answers (the update server, or Flathub), else 1.
+# Used as ExecCondition= for the base image's daily updater (uupd): without the internet it
+# failed and showed "Some System Updates Failed. Systems Failed: System Update, Brew Update" (seen
+# 2026-12-13 in the test VM with the network cable out). Now it just waits for its next turn.
+for url in https://ghcr.io/v2/ https://dl.flathub.org/repo/summary.idx; do
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$url" 2>/dev/null)
+    [ -n "$code" ] && [ "$code" != 000 ] && exit 0
+done
+echo "No internet right now: the update waits for its next turn."
+exit 1

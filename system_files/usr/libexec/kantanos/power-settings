@@ -101,6 +101,27 @@ def self_test():
     print("ok")
 
 
+def others_open(uid=None):
+    """KantanOS's other first sign-in windows (the start screen, the Welcome tour) still open?"""
+    import subprocess
+    uid = os.getuid() if uid is None else uid
+    for prog in ("/usr/libexec/kantanos/welcome", "/usr/libexec/kantanos/modes"):
+        r = subprocess.run(["pgrep", "-u", str(uid), "-f", prog], capture_output=True)
+        if r.returncode == 0:
+            return True
+    return False
+
+
+def wait_for_welcome(limit=3 * 3600):
+    """At a first sign-in the start screen and the Welcome tour come up together with this; two
+    windows asking things at once (seen 2026-12-13) is confusing, so this asks after they close."""
+    import time
+    time.sleep(8)                     # let them start first
+    end = time.time() + limit
+    while time.time() < end and others_open():
+        time.sleep(3)
+
+
 def main():
     if "--self-test" in sys.argv:
         return self_test()
@@ -110,6 +131,8 @@ def main():
     import pwd
     if first and pwd.getpwuid(os.getuid()).pw_name == "plasma-setup":
         return      # KDE's first-start wizard: ask the person once they've signed in
+    if first:
+        wait_for_welcome()
 
     from PySide6.QtCore import Qt, QTimer
     from PySide6.QtGui import QFont, QIcon

@@ -115,6 +115,9 @@ class Store(QObject):
                     self._send(tag, exact + keys + [k for k in more if k not in exact])
                 elif keys:
                     self.notice.emit(tag, "")
+                elif S.offline():
+                    self.notice.emit(tag, "The App Store can't look right now: the internet connection didn't "
+                                          "answer. Check you're online, then search again.")
                 else:
                     self.notice.emit(tag, f"Nothing called \"{query}\" was found. Check the spelling, or try "
                                                "a shorter name. If it's a Windows program, download its installer "

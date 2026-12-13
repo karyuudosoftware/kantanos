@@ -1,5 +1,10 @@
 [
   {
+    "id": "2026-12-13-steadier",
+    "title": "Steadier first start and fewer false alarms",
+    "text": "The Movie Player no longer closes by itself on some PCs when you open a video. At the first sign-in, Welcome and the sleep settings now come one after the other, not on top of each other. The dock has the Helper where the terminal used to be. Without internet, the App Store says it can't connect (instead of \"nothing found\") and the daily update simply waits instead of saying updates failed. Slow first starts on older disks no longer stop parts of the system, and the start screen's tile names and hint fit at any screen size."
+  },
+  {
     "id": "2026-12-12-any-linux-download",
     "title": "Downloads from other kinds of Linux just install",
     "text": "Double-click almost any Linux app you download and KantanOS installs it in a window: Flatpak files from websites, Arch Linux packages, and apps in compressed folders (.tar.gz), which go in your Applications folder and the app menu. A setup program (.sh or .run) asks you first, then runs in a hidden helper, away from the system itself. A Snap points you to the same app in the App Store, and a compressed folder with no app in it opens as usual."

@@ -228,6 +228,9 @@ Window {
                                 color: root.ink
                                 font.pixelSize: 25 * root.u
                                 font.weight: Font.DemiBold
+                                // long names ("Vintage Computers") shrink a little instead of being cut off
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: 17 * root.u
                                 elide: Text.ElideRight
                             }
                             Text {
@@ -265,13 +268,15 @@ Window {
                 }
             }
         }
+    }
 
-        Text {
-            anchors.horizontalCenter: parent.horizontalCenter
-            text: backend.text.hint
-            color: root.ink; opacity: 0.5
-            font.pixelSize: 16 * root.u
-        }
+    // The keyboard hint sits just above the look picker. (It used to end the tile column, and
+    // with two rows of tiles it landed on top of the colour swatches.)
+    Text {
+        anchors { horizontalCenter: parent.horizontalCenter; bottom: lookRow.top; bottomMargin: 12 * root.u }
+        text: backend.text.hint
+        color: root.ink; opacity: 0.5 * launchCard.pageOpacity
+        font.pixelSize: 15 * root.u
     }
 
     // A tile's opening effect: the tile presses in, turns over like a card and grows to fill
@@ -428,6 +433,7 @@ Window {
 
     // Bottom centre: look picker, one swatch per colour style
     Row {
+        id: lookRow
         anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 34 * root.u }
         spacing: 14 * root.u
         Text { anchors.verticalCenter: parent.verticalCenter; text: backend.text.look
