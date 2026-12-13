@@ -20,7 +20,9 @@ mkdir -p "$W/iso" "$W/product"
 mount -o loop,ro "$IN" "$W/iso"
 
 # 1. product.img with the installer's buildstamp, renamed
-unsquashfs -q -n -d "$W/stage2" "$W/iso/images/install.img" .buildstamp
+# -no-xattrs: the SELinux label can't be written in a container's /tmp and unsquashfs then
+# exits 2 ("failed to write xattr"), which stopped the 2026-12-13 Linux build; it isn't needed.
+unsquashfs -q -n -no-xattrs -d "$W/stage2" "$W/iso/images/install.img" .buildstamp
 python3 - "$W/stage2/.buildstamp" "$W/product/.buildstamp" "$VERSION" <<'PY'
 import configparser, sys
 c = configparser.ConfigParser()
