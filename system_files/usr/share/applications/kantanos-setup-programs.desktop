@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Setup programs
+Name[ja]=セットアップしたプログラム
+GenericName=Programs installed from setup files
+Comment=See and uninstall programs you installed from .sh or .run setup files
+Exec=/usr/libexec/kantanos/script-install --manage
+Icon=system-software-install
+Categories=System;Settings;
+Keywords=uninstall;remove;sh;run;installer;setup;program;

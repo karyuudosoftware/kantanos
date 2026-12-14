@@ -4,6 +4,17 @@ Kantan is the Japanese word for easy or simple. That is the basis of KantanOS; t
 
 This Linux desktop OS is built on [Universal Blue / Bazzite](https://bazzite.gg) (Fedora atomic, KDE Plasma) using Claude code.
 
+## Download
+
+The installer ISO is built on GitHub by `.github/workflows/iso.yml` (weekly, or **Actions →
+Build the installer ISO → Run workflow**). It's about 8.5 GB, too big for a GitHub release, so
+it's uploaded to Cloudflare R2 once these repository secrets are set: `R2_ACCOUNT_ID`,
+`R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` (and the variable `R2_PUBLIC_URL`, the
+bucket's public address). `KantanOS-latest-x86_64.iso` always names the newest. Until then the
+ISO can be downloaded from the run's page for 7 days.
+
+How to install and use KantanOS: [the manual](docs/manual/README.md).
+
 ## Layout
 
 | Path | What it is |

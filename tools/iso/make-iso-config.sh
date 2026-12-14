@@ -147,6 +147,26 @@ try:
                 print("KantanOS boot entry %s replaces %s" % (new[0], ",".join(mine)))
 except Exception as e:
     print("KantanOS boot entry: left as it was (%r)" % (e,))
+
+# Left over from an earlier install: an entry named Fedora, Bazzite or KantanOS that starts
+# \EFI\fedora\ on a partition no disk has any more (wiping and reinstalling a drive gives its
+# partitions new IDs; the firmware keeps the old entry, and F12 showed "KantanOS" and "Fedora",
+# 2026-12-13). Windows and anything on a disk that's still here are never touched.
+try:
+    if os.path.isdir("/sys/firmware/efi/efivars"):
+        present = {x.strip().lower() for x in sh("lsblk", "-lnpo", "PARTUUID").splitlines() if x.strip()}
+        order, found = entries()
+        if present:
+            for i, rest in found.items():
+                low = rest.lower()
+                g = re.search(r"hd\(\d+,gpt,([0-9a-f-]{36})", low)
+                name = low.split("\t")[0].split(" ")[0]
+                if g and g.group(1) not in present and "\\efi\\fedora\\" in low \
+                        and name in ("fedora", "bazzite", "kantanos"):
+                    subprocess.run(["efibootmgr", "-q", "-b", i, "-B"], check=True)
+                    print("KantanOS boot entry: removed %s, left over from an earlier install" % i)
+except Exception as e:
+    print("KantanOS boot entry: left-over check skipped (%r)" % (e,))
 %end
 '''
 TOML

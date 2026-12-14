@@ -1,0 +1,1051 @@
+#!/usr/bin/python3
+"""KantanOS: runs a maker's setup program (.sh, .run) on KantanOS itself, the way it expects,
+without unlocking the system.
+
+Why: KantanOS's system folder (/usr) is read-only. That is what makes updates safe and lets the
+PC go back to the version that worked. A maker's install script doesn't know that: it writes
+to /usr/share/<app>, /usr/bin and /lib/systemd/system and stops with "permission denied", even
+as root. It often leaves a marker behind (/etc/<app>), so every retry then says "already
+installed" (DWService's dwagent.sh, 2026-12-13).
+
+How: the script runs as root in a private view of the PC where /usr and /etc can be written:
+an overlay (lower = the real folder, upper = /var/lib/kantanos/capture/<job>/). Nothing it
+writes reaches the real system while it runs, so the script needs no changes. Afterwards:
+
+1. new files it put in /usr move to /usr/local/<same place> (writable, kept through updates
+   and undo, already searched for programs, menus and icons). Its services
+   (lib/systemd/system) go to /etc/systemd/system; udev, tmpfiles, sysusers and D-Bus policy
+   files to their /etc folders;
+2. its text files (.desktop, .service, scripts, settings) that name the old /usr/... places
+   are changed to name the new /usr/local/... ones;
+3. files it put in /etc are copied there (anything they replace is kept, for Uninstall);
+   menu items and start-at-sign-in entries it made in root's home folder go where everyone
+   gets them (/usr/local/share/applications, /etc/xdg/autostart);
+4. its services are switched on and started (systemctl calls are noted while it runs and
+   done for real afterwards), libraries are registered, the app menu is refreshed;
+5. a record of every file placed is kept (/var/lib/kantanos/installed-programs/), for Uninstall.
+
+A script that tries to add system packages (dnf, yum, rpm -i, rpm-ostree, apt…) is stopped:
+that kind of installer can't add system packages here. Nothing it did is kept, and the window
+says so in plain words. If a failed install says "already installed" but its files are missing,
+the window offers "Clean up and retry": the leftovers go to the job folder (not deleted).
+
+  script-install SCRIPT [ARGS…]          the window (double-click, or "Run as administrator")
+  script-install --manage                window: programs installed from setup files, Uninstall
+  script-install --root-run SCRIPT [ARGS…]     (as root: pkexec) the install, in plain text
+  script-install --root-cleanup NAME PATH…     (as root) move an old install's leftovers aside
+  script-install --root-uninstall NAME         (as root) remove one, from its record
+  script-install --scan                  (as root, kantanos-new-programs.path) app menu entries
+                                         for programs dropped into /opt or /usr/local by hand
+  script-install --self-test
+"""
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import time
+
+TITLE = "Install a program"
+SELF = "/usr/libexec/kantanos/script-install"
+CAPTURE = os.environ.get("KANTAN_CAPTURE_DIR", "/var/lib/kantanos/capture")
+RECORDS = os.environ.get("KANTAN_RECORDS_DIR", "/var/lib/kantanos/installed-programs")
+LOCAL = "/usr/local"
+LDCONF = "/etc/ld.so.conf.d/kantanos-local.conf"
+RESULT = "KANTAN-RESULT:"
+
+# Commands a setup program may not use here: they add system packages, which needs rpm-ostree
+# (the App Store / "Install other apps" does that properly, with a restart).
+BLOCKED = ["dnf", "dnf5", "yum", "rpm-ostree", "apt", "apt-get", "aptitude", "dpkg", "zypper",
+           "pacman", "snap", "flatpak-spawn"]
+# Caches the system rebuilds itself: never copied out (a copy in /usr/local would be wrong)
+CACHES = re.compile(r"(^|/)(mimeinfo\.cache|icon-theme\.cache|gschemas\.compiled|giomodule\.cache|"
+                    r"loaders\.cache|immodules\.cache|ld\.so\.cache|\.updated|fonts\.cache-\d+|"
+                    r"[^/]*\.pyc)$")
+
+
+# ---------- where captured files go ----------
+
+def opt_rel():
+    """/opt's place inside /usr, when this PC keeps /opt read-only in the system (else '')."""
+    real = os.path.realpath("/opt")
+    return real[len("/usr/"):] + "/" if real.startswith("/usr/") else ""
+
+
+def dest_for(rel, opt=""):
+    """Where a new file the script put at /usr/<rel> lives from now on ('' = can't be kept)."""
+    rel = rel.lstrip("/")
+    if rel.startswith("local/"):
+        return "/usr/" + rel
+    if opt and rel.startswith(opt):
+        return "/usr/local/opt/" + rel[len(opt):]
+    for src, dst in (("lib/systemd/system/", "/etc/systemd/system/"),
+                     ("lib/systemd/user/", "/etc/systemd/user/"),
+                     ("lib/udev/rules.d/", "/etc/udev/rules.d/"),
+                     ("lib/tmpfiles.d/", "/etc/tmpfiles.d/"),
+                     ("lib/sysusers.d/", "/etc/sysusers.d/"),
+                     ("lib/modules-load.d/", "/etc/modules-load.d/"),
+                     ("share/dbus-1/system.d/", "/etc/dbus-1/system.d/"),
+                     ("share/polkit-1/rules.d/", "/etc/polkit-1/rules.d/"),
+                     ("lib/sysctl.d/", "/etc/sysctl.d/")):
+        if rel.startswith(src):
+            return dst + rel[len(src):]
+    if rel.startswith("lib/modules/") or rel.startswith("lib/firmware/") or rel.startswith("src/kernels/"):
+        return ""                         # kernel drivers can't be added this way
+    if rel.startswith("sbin/"):
+        return LOCAL + "/sbin/" + rel[5:]
+    return LOCAL + "/" + rel
+
+
+def is_text(path, limit=4 << 20):
+    try:
+        if os.path.islink(path) or os.path.getsize(path) > limit:
+            return False
+        with open(path, "rb") as f:
+            head = f.read(8192)
+        return b"\0" not in head
+    except OSError:
+        return False
+
+
+def rewrite(text, moves):
+    """Names of the old /usr/... places changed to the new ones. moves: [(old, new)], longest
+    first; only whole names (followed by /, a quote, space, end…)."""
+    for old, new in moves:
+        text = re.sub(re.escape(old) + r"(?=$|[/\s\"'=:;,)\]}>])", new.replace("\\", "\\\\"), text, flags=re.M)
+    return text
+
+
+def moves_for(new_paths):
+    """[(old, new)] for the files and the top-most new folders the script made in /usr."""
+    m = {}
+    for old, new in new_paths:
+        m[old] = new
+        # the folder it made (e.g. /usr/share/dwagent) moves as a whole
+        o, n = old, new
+        while os.path.dirname(o) != o and os.path.basename(o) == os.path.basename(n):
+            po, pn = os.path.dirname(o), os.path.dirname(n)
+            if os.path.lexists(po) or po in ("/usr", "/usr/share", "/usr/lib", "/usr/lib64", "/usr/bin"):
+                break
+            m[po] = pn
+            o, n = po, pn
+    return sorted(m.items(), key=lambda kv: -len(kv[0]))
+
+
+def slug(name):
+    """'dwagent.sh' -> 'dwagent'; 'My Tool-2.1_x86_64.run' -> 'my-tool'."""
+    base = os.path.basename(name)
+    base = re.sub(r"\.(sh|run|bin)$", "", base, flags=re.I)
+    base = re.sub(r"[-_ .]v?\d[\w.+~-]*$", "", base)
+    base = re.sub(r"[-_.](x86[-_]64|amd64|x64|linux)$", "", base, flags=re.I)
+    s = re.sub(r"[^a-z0-9]+", "-", base.lower()).strip("-")
+    return s or "program"
+
+
+# ---------- as root: run it, captured ----------
+
+SYSTEMCTL_SHIM = """#!/bin/sh
+# KantanOS: notes what the setup program asks of systemd; done for real once its files are in place.
+echo "$*" >> "{job}/systemctl.calls"
+case "$1" in
+  is-active|is-enabled|status) exit 3 ;;
+esac
+exit 0
+"""
+BLOCK_SHIM = """#!/bin/sh
+# KantanOS: this setup program tried to add system packages, which can't be done this way.
+echo "$(basename "$0") $*" > "{job}/blocked"
+echo "KantanOS: this installer tried to add system packages ($(basename "$0") $*): stopping." >&2
+kill -TERM 0 2>/dev/null   # the setup program and everything it started
+exit 1
+"""
+RPM_SHIM = """#!/bin/sh
+# KantanOS: questions to rpm are fine (rpm -q…); installing or removing packages is not.
+case " $* " in
+  *" -i"*|*" -U"*|*" -F"*|*" -e"*|*" --install"*|*" --upgrade"*|*" --erase"*|*" -ivh"*|*" -Uvh"*)
+    echo "rpm $*" > "{job}/blocked"
+    echo "KantanOS: this installer tried to add system packages (rpm $*): stopping." >&2
+    kill -TERM 0 2>/dev/null   # the setup program and everything it started
+    exit 1 ;;
+esac
+exec "{job}/real-rpm" "$@"
+"""
+
+
+def snapshot(roots):
+    """Every file and folder under these places now (for what a script adds outside /usr)."""
+    seen = set()
+    for r in roots:
+        if not os.path.isdir(r):
+            continue
+        for d, dirs, files in os.walk(r):
+            if d.startswith(CAPTURE) or d.startswith(RECORDS):
+                dirs[:] = []
+                continue
+            for n in dirs + files:
+                seen.add(os.path.join(d, n))
+    return seen
+
+
+LOG = {"path": ""}
+
+
+def say(text):
+    print(text, flush=True)
+    if LOG["path"]:
+        try:
+            with open(LOG["path"], "a") as f:
+                f.write(text + "\n")
+        except OSError:
+            pass
+
+
+def sh(cmd):
+    """Runs a system tool; a missing one is noted, never a crash (returns a CompletedProcess)."""
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True)
+    except OSError as e:
+        say(f"  ({cmd[0]} isn't available: {e.strerror})")
+        return subprocess.CompletedProcess(cmd, 127, "", str(e))
+
+
+def root_run(script, args):
+    script = os.path.abspath(script)
+    if not os.path.isfile(script):
+        say(RESULT + " failed: the setup file isn't there any more")
+        return 1
+    name = slug(script)
+    job = os.path.join(CAPTURE, time.strftime("%Y%m%d-%H%M%S-") + name)
+    for d in ("usr-upper", "usr-work", "etc-upper", "etc-work", "bin"):
+        os.makedirs(os.path.join(job, d))
+    os.chmod(CAPTURE, 0o700)
+    LOG["path"] = os.path.join(job, "install.log")
+    say(f"Job folder: {job}")
+    opt = opt_rel()
+    outside = ["/var/opt", os.path.realpath(LOCAL), "/root/.local/share/applications",
+               "/root/.config/autostart"]
+    if not opt:
+        outside.append(os.path.realpath("/opt"))
+    before = snapshot(outside)
+
+    shims = os.path.join(job, "bin")
+    with open(os.path.join(shims, "systemctl"), "w") as f:
+        f.write(SYSTEMCTL_SHIM.format(job=job))
+    for cmd in BLOCKED:
+        with open(os.path.join(shims, cmd), "w") as f:
+            f.write(BLOCK_SHIM.format(job=job))
+    with open(os.path.join(shims, "rpm"), "w") as f:
+        f.write(RPM_SHIM.format(job=job))
+    for n in os.listdir(shims):
+        os.chmod(os.path.join(shims, n), 0o755)
+    real_rpm = os.path.join(job, "real-rpm")
+    open(real_rpm, "w").close()
+
+    q = shlex.quote
+    # a shell script runs with bash (no need for it to be marked as a program); a self-unpacking
+    # program file (.run, .bin) runs as itself
+    with open(script, "rb") as f:
+        elf = f.read(4) == b"\x7fELF"
+    if elf:
+        runner = os.path.join(job, "setup-program")
+        shutil.copy2(script, runner)
+        os.chmod(runner, 0o755)
+        launch = q(runner)
+    else:
+        launch = "/bin/bash " + q(script)
+    binds = []
+    for n in os.listdir(shims):
+        for d in ("/usr/bin", "/usr/sbin"):
+            p = os.path.join(d, n)
+            if os.path.exists(p) and not os.path.islink(os.path.dirname(p)):
+                binds.append(f"mount --bind {q(os.path.join(shims, n))} {q(p)} 2>/dev/null || true")
+    inner = f"""set -e
+mount -t overlay kantanos-usr -o lowerdir=/usr,upperdir={q(job)}/usr-upper,workdir={q(job)}/usr-work /usr
+mount -t overlay kantanos-etc -o lowerdir=/etc,upperdir={q(job)}/etc-upper,workdir={q(job)}/etc-work /etc
+[ -x /usr/bin/rpm ] && mount --bind /usr/bin/rpm {q(real_rpm)} || true
+{chr(10).join(binds)}
+set +e
+cd {q(os.path.dirname(script))}
+export PATH={q(shims)}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin HOME=/root
+exec {launch} {' '.join(q(a) for a in args)}
+"""
+    with open(os.path.join(job, "inner.sh"), "w") as f:
+        f.write(inner)
+    say(f"Running {os.path.basename(script)}…")
+    # its own session: a blocked command stops the setup program and what it started, not this
+    code = subprocess.run(["unshare", "--mount", "--propagation", "private", "--fork", "--",
+                           "/bin/sh", os.path.join(job, "inner.sh")], start_new_session=True).returncode
+    say(f"The setup program finished (exit code {code}).")
+    after = snapshot(outside)          # before anything is moved into /usr/local below
+
+    blocked = os.path.join(job, "blocked")
+    if os.path.exists(blocked):
+        what = open(blocked).read().strip()
+        shutil.rmtree(os.path.join(job, "usr-upper"), ignore_errors=True)
+        shutil.rmtree(os.path.join(job, "etc-upper"), ignore_errors=True)
+        say(RESULT + " blocked: " + what)
+        return 2
+    rec = commit(job, name, script, opt, after - before)
+    calls = []
+    try:
+        calls = [ln.split() for ln in open(os.path.join(job, "systemctl.calls")) if ln.strip()]
+    except OSError:
+        pass
+    rec["units"] = switch_on(rec, calls)
+    save_record(rec)
+    # the copies are in place now: only the log and replaced /etc files stay in the job folder
+    for d in ("usr-upper", "usr-work", "etc-upper", "etc-work"):
+        shutil.rmtree(os.path.join(job, d), ignore_errors=True)
+    if not rec["files"]:
+        left = leftovers(name)
+        if left:
+            say(RESULT + " stale: " + json.dumps(left))
+            return 3
+        say(RESULT + f" failed: the setup program didn't install anything (exit code {code})")
+        return 1
+    if code != 0:
+        say(f"Note: the setup program reported a problem (exit code {code}), but its files were kept.")
+    say(RESULT + " installed: " + json.dumps({"name": rec["name"], "apps": rec["apps"],
+                                              "autostart": rec["autostart"], "units": rec["units"]}))
+    return 0
+
+
+def walk_upper(upper):
+    """(relative path, full path, kind) for everything in an overlay's upper folder."""
+    for d, dirs, files in os.walk(upper):
+        for n in sorted(dirs + files):
+            full = os.path.join(d, n)
+            rel = os.path.relpath(full, upper)
+            st = os.lstat(full)
+            if stat.S_ISCHR(st.st_mode) and st.st_rdev == 0:
+                yield rel, full, "deleted"
+            elif stat.S_ISDIR(st.st_mode):
+                yield rel, full, "dir"
+            elif stat.S_ISLNK(st.st_mode):
+                yield rel, full, "link"
+            elif stat.S_ISREG(st.st_mode):
+                yield rel, full, "file"
+
+
+def place(src, dst, kind):
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    if kind == "link":
+        if os.path.lexists(dst):
+            os.remove(dst)
+        os.symlink(os.readlink(src), dst)
+    else:
+        shutil.copy2(src, dst)
+
+
+def commit(job, name, script, opt, added):
+    """Moves what the script made into places that can be written and kept; returns the record."""
+    rec = {"name": name, "script": script, "when": time.strftime("%Y-%m-%d %H:%M"),
+           "sha256": hashlib.sha256(open(script, "rb").read()).hexdigest(), "job": job,
+           "files": [], "dirs": [], "etc_backups": {}, "apps": [], "autostart": [], "units": [],
+           "skipped": []}
+    made_dirs = set()
+
+    def note_dirs(path):
+        d = os.path.dirname(path)
+        while d not in ("/", "") and not os.path.isdir(d):
+            made_dirs.add(d)
+            d = os.path.dirname(d)
+
+    # 1. /usr: new files move; changes to KantanOS's own files can't be kept
+    usr = os.path.join(job, "usr-upper")
+    pairs = []
+    for rel, full, kind in walk_upper(usr):
+        if kind == "dir":
+            continue
+        real = "/usr/" + rel
+        if kind == "deleted":
+            rec["skipped"].append(f"{real} (the setup program removed a KantanOS file: left as it was)")
+            continue
+        if CACHES.search(rel):
+            continue
+        if os.path.lexists(real):
+            rec["skipped"].append(f"{real} (the setup program changed a KantanOS file: left as it was)")
+            continue
+        dst = dest_for(rel, opt)
+        if not dst:
+            rec["skipped"].append(f"{real} (drivers for the system's core can't be added this way)")
+            continue
+        pairs.append((real, dst, full, kind))
+    if opt:
+        pairs = [(("/opt/" + p[0][len("/usr/" + opt):]) if p[0].startswith("/usr/" + opt) else p[0],) + p[1:]
+                 for p in pairs]
+    moves = moves_for([(r, d) for r, d, _f, _k in pairs])
+    for real, dst, full, kind in pairs:
+        note_dirs(dst)
+        place(full, dst, kind)
+        if kind == "link":
+            target = os.readlink(dst)
+            new = rewrite(target, moves)
+            if new != target:
+                os.remove(dst)
+                os.symlink(new, dst)
+        rec["files"].append(dst)
+        say(f"  {real} → {dst}")
+
+    # 2. /etc: copied in place; anything replaced is kept for Uninstall
+    etc = os.path.join(job, "etc-upper")
+    backups = os.path.join(job, "etc-replaced")
+    for rel, full, kind in walk_upper(etc):
+        if kind in ("dir", "deleted") or CACHES.search(rel):
+            continue
+        dst = "/etc/" + rel
+        if os.path.lexists(dst):
+            keep = os.path.join(backups, rel)
+            os.makedirs(os.path.dirname(keep), exist_ok=True)
+            shutil.copy2(dst, keep, follow_symlinks=False)
+            rec["etc_backups"][dst] = keep
+        else:
+            note_dirs(dst)
+        place(full, dst, kind)
+        rec["files"].append(dst)
+        say(f"  {dst}")
+
+    # 3. outside the overlays (/opt, /usr/local, root's own menu entries): what's new
+    for p in sorted(added):
+        if os.path.isdir(p) and not os.path.islink(p):
+            made_dirs.add(p)
+            continue
+        if p.startswith("/root/.local/share/applications/") and p.endswith(".desktop"):
+            dst = LOCAL + "/share/applications/" + os.path.basename(p)
+        elif p.startswith("/root/.config/autostart/") and p.endswith(".desktop"):
+            dst = "/etc/xdg/autostart/" + os.path.basename(p)
+        else:
+            rec["files"].append(p)
+            continue
+        note_dirs(dst)
+        shutil.move(p, dst)
+        rec["files"].append(dst)
+        say(f"  {p} → {dst}")
+
+    # 4. names of the old places, changed in its text files
+    if moves:
+        for f in rec["files"]:
+            if is_text(f):
+                try:
+                    old = open(f, encoding="utf-8", errors="surrogateescape").read()
+                except OSError:
+                    continue
+                new = rewrite(old, moves)
+                if new != old:
+                    with open(f, "w", encoding="utf-8", errors="surrogateescape") as out:
+                        out.write(new)
+                    say(f"  updated the places named in {f}")
+    rec["files"] = list(dict.fromkeys(rec["files"]))
+    rec["dirs"] = sorted(made_dirs, key=len, reverse=True)
+    rec["moves"] = moves
+
+    # 5. libraries, menus
+    libs = [f for f in rec["files"] if re.search(r"^/usr/local/lib(64)?/[^/]+\.so(\.|$)", f)]
+    if libs and not os.path.exists(LDCONF):
+        with open(LDCONF, "w") as f:
+            f.write("# KantanOS: libraries installed by setup programs (script-install)\n"
+                    "/usr/local/lib64\n/usr/local/lib\n")
+    if libs:
+        sh(["ldconfig"])
+    rec["apps"] = [f for f in rec["files"] if f.startswith(LOCAL + "/share/applications/") and f.endswith(".desktop")]
+    rec["autostart"] = [f for f in rec["files"] if f.startswith("/etc/xdg/autostart/") and f.endswith(".desktop")]
+    if rec["apps"]:
+        sh(["update-desktop-database", LOCAL + "/share/applications"])
+    if any("/share/icons/hicolor/" in f for f in rec["files"]) and os.path.isfile("/usr/share/icons/hicolor/index.theme"):
+        idx = LOCAL + "/share/icons/hicolor/index.theme"
+        if not os.path.exists(idx):
+            shutil.copy2("/usr/share/icons/hicolor/index.theme", idx)
+            rec["files"].append(idx)
+        sh(["gtk-update-icon-cache", "-f", "-t", LOCAL + "/share/icons/hicolor"])
+    for s in rec["skipped"]:
+        say("  not kept: " + s)
+    return rec
+
+
+def switch_on(rec, calls):
+    """Its services: on at start-up and started now. Returns the unit names."""
+    units = [os.path.basename(f) for f in rec["files"]
+             if re.match(r"^/etc/systemd/system/[^/]+\.(service|socket|timer|path)$", f)]
+    if not units:
+        return []
+    sh(["systemctl", "daemon-reload"])
+    asked_enable, asked_start = set(), set()
+    for c in calls:
+        verb, names = (c[0], [n for n in c[1:] if not n.startswith("-")]) if c else ("", [])
+        names = [n if "." in n else n + ".service" for n in names]
+        if verb == "enable":
+            asked_enable.update(names)
+            if "--now" in c:
+                asked_start.update(names)
+        elif verb in ("start", "restart", "reload-or-restart", "try-restart"):
+            asked_start.update(names)
+    for u in units:
+        text = ""
+        try:
+            text = open("/etc/systemd/system/" + u).read()
+        except OSError:
+            pass
+        if u in asked_enable or "[Install]" in text:
+            r = sh(["systemctl", "enable", u])
+            say(f"  start-up: {u} " + ("on" if r.returncode == 0 else "couldn't be switched on: " + r.stderr.strip()))
+        if u in asked_start or "[Install]" in text:
+            r = sh(["systemctl", "restart", u])
+            say(f"  started {u}" if r.returncode == 0 else f"  {u} didn't start: {r.stderr.strip()}")
+    return units
+
+
+def save_record(rec):
+    if not rec["files"]:
+        return
+    os.makedirs(RECORDS, exist_ok=True)
+    with open(os.path.join(RECORDS, rec["name"] + ".json"), "w") as f:
+        json.dump(rec, f, indent=1)
+
+
+def records():
+    out = []
+    try:
+        for n in sorted(os.listdir(RECORDS)):
+            if n.endswith(".json") and not n.startswith("_"):
+                try:
+                    out.append(json.load(open(os.path.join(RECORDS, n))))
+                except (OSError, ValueError):
+                    pass
+    except OSError:
+        pass
+    return out
+
+
+def leftovers(name):
+    """Files from an earlier, half-finished install of this program (not in any record)."""
+    if len(name) < 3:
+        return []
+    known = {f for r in records() for f in r.get("files", [])}
+    places = ["/etc", "/etc/systemd/system", "/etc/xdg/autostart", os.path.realpath("/opt"), "/var/opt",
+              LOCAL, LOCAL + "/bin", LOCAL + "/share", LOCAL + "/share/applications"]
+    found = []
+    for d in places:
+        try:
+            for n in os.listdir(d):
+                p = os.path.join(d, n)
+                if name in n.lower() and p not in known and p not in found:
+                    found.append(p)
+        except OSError:
+            pass
+    return found
+
+
+def root_cleanup(name, paths):
+    allowed = set(leftovers(name))
+    where = os.path.join(CAPTURE, time.strftime("%Y%m%d-%H%M%S-") + name + "-leftovers")
+    for p in paths:
+        if p not in allowed:
+            say(f"skipped {p}: not a leftover of {name}")
+            continue
+        if p.startswith("/etc/systemd/system/") and p.endswith(".service"):
+            sh(["systemctl", "disable", "--now", os.path.basename(p)])
+        dst = where + p
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.move(p, dst)
+        say(f"moved {p} to {dst}")
+    sh(["systemctl", "daemon-reload"])
+    say(RESULT + " cleaned")
+    return 0
+
+
+def root_uninstall(name):
+    path = os.path.join(RECORDS, slug(name) + ".json")
+    try:
+        rec = json.load(open(path))
+    except (OSError, ValueError):
+        say(RESULT + f" failed: no record of {name}")
+        return 1
+    for u in rec.get("units", []):
+        sh(["systemctl", "disable", "--now", u])
+        say(f"stopped {u}")
+    for f in reversed(rec.get("files", [])):
+        keep = rec.get("etc_backups", {}).get(f)
+        try:
+            if keep and os.path.lexists(keep):
+                shutil.copy2(keep, f, follow_symlinks=False)
+                say(f"put back the earlier {f}")
+            elif os.path.isdir(f) and not os.path.islink(f):
+                shutil.rmtree(f)
+            elif os.path.lexists(f):
+                os.remove(f)
+        except OSError as e:
+            say(f"couldn't remove {f}: {e}")
+    for d in rec.get("dirs", []):
+        try:
+            os.rmdir(d)
+        except OSError:
+            pass
+    sh(["systemctl", "daemon-reload"])
+    sh(["ldconfig"])
+    sh(["update-desktop-database", LOCAL + "/share/applications"])
+    os.remove(path)
+    say(RESULT + " removed")
+    return 0
+
+
+# ---------- programs dropped into /opt or /usr/local by hand ----------
+
+STANDARD = {"bin", "sbin", "lib", "lib64", "libexec", "share", "include", "etc", "src", "games", "man", "opt"}
+
+
+def menu_execs():
+    """Every program the app menu already starts (Exec= of all menu entries)."""
+    out = set()
+    for d in ("/usr/share/applications", LOCAL + "/share/applications", "/etc/xdg/autostart",
+              "/var/lib/flatpak/exports/share/applications"):
+        try:
+            for n in os.listdir(d):
+                if n.endswith(".desktop"):
+                    for ln in open(os.path.join(d, n), errors="replace"):
+                        if ln.startswith(("Exec=", "TryExec=")):
+                            out.add(ln.split("=", 1)[1].strip())
+        except OSError:
+            pass
+    return out
+
+
+def main_program(folder, name):
+    """The program a person would start, in a program's folder (or '')."""
+    want = re.sub(r"[^a-z0-9]", "", name.lower())
+    cands = []
+    for sub in ("", "bin"):
+        d = os.path.join(folder, sub)
+        try:
+            for n in os.listdir(d):
+                p = os.path.join(d, n)
+                if os.path.isfile(p) and os.access(p, os.X_OK) and not re.search(
+                        r"(uninstall|update|crash|helper|sandbox|\.so|\.sh$)", n, re.I):
+                    score = (re.sub(r"[^a-z0-9]", "", n.lower()) == want, n.lower().startswith(want[:4]), sub == "")
+                    cands.append((score, p))
+        except OSError:
+            pass
+    return max(cands)[1] if cands else ""
+
+
+GUI_LIBS = (b"libgtk-", b"libQt5Widgets", b"libQt6Widgets", b"libQt5Gui", b"libQt6Gui", b"libX11.so",
+            b"libwayland-client", b"libSDL2", b"libSDL3", b"libglfw")
+GUI_FILES = re.compile(r"^(resources\.pak|chrome_100_percent\.pak|libQt\dGui.*|libgtk-.*|.*\.asar)$")
+
+
+def looks_graphical(folder, prog):
+    """A program with windows (not a command-line tool like node or maven): it uses a window
+    library, or its folder holds an Electron/Qt/GTK app's files."""
+    try:
+        with open(prog, "rb") as f:
+            data = f.read(8 << 20)
+        if data[:4] == b"\x7fELF" and any(lib in data for lib in GUI_LIBS):
+            return True
+    except OSError:
+        return False
+    for d, dirs, files in os.walk(folder):
+        if d.count(os.sep) - folder.count(os.sep) > 3:
+            dirs[:] = []
+            continue
+        if any(GUI_FILES.match(n) for n in files):
+            return True
+    return False
+
+
+def find_icon(folder, name):
+    best = ""
+    for d, dirs, files in os.walk(folder):
+        if d.count(os.sep) - folder.count(os.sep) > 3:
+            dirs[:] = []
+            continue
+        for n in files:
+            if n.lower().endswith((".png", ".svg")) and re.search(r"(icon|logo|" + re.escape(name.lower()[:5]) + ")", n.lower()):
+                p = os.path.join(d, n)
+                if not best or ("256" in p or n.endswith(".svg")):
+                    best = p
+    return best
+
+
+def scan():
+    """Menu entries for programs in /opt/<name> or /usr/local/<name> that have none."""
+    execs = " ".join(menu_execs())
+    made = []
+    roots = [os.path.realpath("/opt"), os.path.realpath(LOCAL)]
+    for root in roots:
+        try:
+            names = sorted(os.listdir(root))
+        except OSError:
+            continue
+        for n in names:
+            folder = os.path.join(root, n)
+            shown = os.path.join("/opt", n) if root == roots[0] else os.path.join(LOCAL, n)
+            if not os.path.isdir(folder) or n in STANDARD or n.startswith("."):
+                continue
+            if shown in execs or folder in execs:
+                continue
+            entry = os.path.join(LOCAL, "share/applications", f"kantanos-found-{slug(n)}.desktop")
+            if os.path.exists(entry):
+                continue
+            ship = [os.path.join(folder, x) for x in os.listdir(folder) if x.endswith(".desktop")]
+            os.makedirs(os.path.dirname(entry), exist_ok=True)
+            if ship:
+                shutil.copyfile(ship[0], entry)
+            else:
+                prog = main_program(folder, n)
+                icon = find_icon(folder, n)
+                if not prog or not icon or not looks_graphical(folder, prog):
+                    continue            # a command-line tool, or nothing to start: no menu entry
+                with open(entry, "w") as f:
+                    f.write("[Desktop Entry]\nType=Application\n"
+                            f"Name={n.replace('-', ' ').replace('_', ' ').strip().title() if n.islower() else n}\n"
+                            f"Exec={shlex.quote(prog)}\nIcon={icon}\nCategories=Utility;\n"
+                            f"Comment=Added to the app menu by KantanOS (found in {shown})\n"
+                            "X-KantanOS-Found=true\n")
+            made.append(entry)
+            say(f"added {entry}")
+    # entries for folders that are gone again
+    d = os.path.join(LOCAL, "share/applications")
+    try:
+        for n in os.listdir(d):
+            if n.startswith("kantanos-found-"):
+                p = os.path.join(d, n)
+                ex = [ln.split("=", 1)[1].strip() for ln in open(p, errors="replace") if ln.startswith("Exec=")]
+                prog = shlex.split(ex[0])[0] if ex and ex[0] else ""
+                if prog.startswith("/") and not os.path.exists(prog):
+                    os.remove(p)
+                    say(f"removed {p}: its program is gone")
+    except (OSError, ValueError):
+        pass
+    if made:
+        sh(["update-desktop-database", d])
+    return 0
+
+
+# ---------- the window ----------
+
+def load_app_install():
+    from importlib.machinery import SourceFileLoader
+    try:
+        return SourceFileLoader("app_install", "/usr/libexec/kantanos/app-install").load_module()
+    except (OSError, ImportError, SyntaxError):
+        return None
+
+
+def window(argv):
+    from PySide6.QtCore import QProcess, Qt
+    from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication, QIcon
+    from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
+                                   QProgressBar, QPushButton, QVBoxLayout, QWidget)
+    script = os.path.abspath(argv[0])
+    args = argv[1:]
+    ai = load_app_install()
+    name = (ai.plain_name(script) if ai else slug(script)) or os.path.basename(script)
+
+    app = QApplication(sys.argv)
+    app.setApplicationName(TITLE)
+    app.setDesktopFileName("kantanos-script-install")
+    win = QWidget()
+    win.setWindowTitle(TITLE)
+    win.setWindowIcon(QIcon.fromTheme("system-software-install"))
+    win.setMinimumWidth(580)
+    lay = QVBoxLayout(win)
+    lay.setContentsMargins(24, 20, 24, 20)
+    lay.setSpacing(12)
+    head = QLabel()
+    f = QFont()
+    f.setPointSizeF(f.pointSizeF() * 1.3)
+    f.setBold(True)
+    head.setFont(f)
+    head.setWordWrap(True)
+    sub = QLabel()
+    sub.setWordWrap(True)
+    sub.setTextFormat(Qt.RichText)
+    bar = QProgressBar()
+    bar.setRange(0, 0)
+    bar.hide()
+    status = QLabel()
+    status.setWordWrap(True)
+    status.hide()
+    ask_row = QHBoxLayout()
+    ask_label = QLabel("If it asks a question, type the answer here:")
+    answer = QLineEdit()
+    answer.setPlaceholderText("for example: y")
+    send = QPushButton("Send")
+    for w in (ask_label, answer, send):
+        ask_row.addWidget(w)
+        w.hide()
+    log = QPlainTextEdit()
+    log.setReadOnly(True)
+    log.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
+    log.setMinimumHeight(180)
+    log.hide()
+    row = QHBoxLayout()
+    more = QPushButton("Details ▾")
+    more.setCheckable(True)
+    more.toggled.connect(lambda on: (log.setVisible(on), more.setText("Details ▴" if on else "Details ▾"),
+                                     win.adjustSize()))
+    text_btn = QPushButton(QIcon.fromTheme("document-open"), "Open as text")
+    go = QPushButton(QIcon.fromTheme("system-software-install"), "Install")
+    go.setDefault(True)
+    retry = QPushButton(QIcon.fromTheme("edit-clear"), "Clean up and retry")
+    retry.hide()
+    open_btn = QPushButton(QIcon.fromTheme("system-run"), "Open it")
+    open_btn.hide()
+    close = QPushButton("Cancel")
+    close.clicked.connect(win.close)
+    row.addWidget(more)
+    row.addStretch(1)
+    for b in (text_btn, retry, open_btn, go, close):
+        row.addWidget(b)
+    for w in (head, sub, bar, status):
+        lay.addWidget(w)
+    lay.addLayout(ask_row)
+    lay.addLayout(row)
+    lay.addWidget(log)
+    state = {"buf": "", "result": "", "proc": None}
+
+    why = ai.not_needed(script) if ai else ""
+    if why:
+        head.setText("This isn't needed on KantanOS")
+        sub.setText(why)
+        go.hide()
+        text_btn.hide()
+        close.setText("Close")
+    else:
+        head.setText(f"Install {name}?")
+        where = ai.from_where(script) if ai else ""
+        sub.setText(
+            f"This is a setup program. It runs as the PC's administrator, so <b>only install programs from "
+            f"makers you trust</b>. {where}<br><br>KantanOS keeps its own system safe while it runs, then puts "
+            "the program where it stays through updates: in the app menu, and starting by itself if it "
+            "should. You can remove it again later (app menu → <b>Setup programs</b>).")
+    editor = shutil.which("kwrite") or shutil.which("kate")
+    text_btn.setVisible(bool(editor) and not why)
+    text_btn.clicked.connect(lambda: subprocess.Popen([editor, script], start_new_session=True))
+
+    def plain(line):
+        """A line of the installer's output → what the person sees under the bar."""
+        line = line.strip()
+        if not line or line.startswith(("Job folder", "  ")):
+            return ""
+        return line[:160]
+
+    def finished(code, _st):
+        read()
+        r = state["result"]
+        bar.setRange(0, 100)
+        for w in (ask_label, answer, send):
+            w.hide()
+        status.hide()
+        close.setText("Close")
+        close.setEnabled(True)
+        if r.startswith("installed:"):
+            info = json.loads(r.split(":", 1)[1])
+            bar.setValue(100)
+            bits = []
+            if info["apps"]:
+                bits.append("It's in the app menu.")
+            if info["autostart"]:
+                bits.append("Its part that sits next to the clock starts when you sign in.")
+            if info["units"]:
+                bits.append("Its background part is running and starts by itself when the PC starts.")
+            head.setText(f"{name} is installed")
+            sub.setText(" ".join(bits) or "Its files are in place.")
+            sh(["kbuildsycoca6"])
+            for a in info["autostart"]:                  # the tray part, now (not only after sign-in)
+                subprocess.Popen(["kioclient", "exec", a], start_new_session=True,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if len(info["apps"]) == 1:
+                open_btn.show()
+                open_btn.clicked.connect(lambda: (subprocess.Popen(["kioclient", "exec", info["apps"][0]],
+                                                                   start_new_session=True), win.close()))
+        elif r.startswith("blocked:"):
+            bar.hide()
+            head.setText(f"{name} can't be installed this way")
+            sub.setText(f"This installer tries to add system packages ({r.split(':', 1)[1].strip()}), which "
+                        "KantanOS can't do from a setup program. Nothing was changed.<br><br>Look for "
+                        f"{name} in the <b>App Store</b>, or download its .rpm file from the maker's website "
+                        "and double-click that instead.")
+        elif r.startswith("stale:"):
+            bar.hide()
+            state["stale"] = json.loads(r.split(":", 1)[1])
+            head.setText(f"An earlier install of {name} got in the way")
+            sub.setText("The installer thinks it's already installed, but the program isn't there. Some "
+                        "files from an earlier try are left over:<br>" +
+                        "<br>".join(f"• {p}" for p in state["stale"][:8]) +
+                        "<br><br>KantanOS can put them aside (not delete them) and try again.")
+            retry.show()
+        elif code in (126, 127) and not r:
+            bar.hide()
+            head.setText(f"{name} wasn't installed")
+            sub.setText("The PC's password wasn't given, so nothing was changed.")
+        else:
+            bar.hide()
+            head.setText(f"{name} couldn't be installed")
+            sub.setText("Why: " + (r.split(":", 1)[1].strip() if ":" in r else "see the details") +
+                        ". KantanOS's own system wasn't changed.")
+            more.setChecked(True)
+        win.adjustSize()
+
+    def read():
+        p = state["proc"]
+        state["buf"] += bytes(p.readAllStandardOutput()).decode("utf-8", "replace")
+        *lines, state["buf"] = state["buf"].split("\n")
+        if state["buf"] and not lines:          # a question without a new line: show it
+            status.setText(state["buf"][-160:])
+        for ln in lines:
+            if ln.startswith(RESULT):
+                state["result"] = ln[len(RESULT):].strip()
+                continue
+            log.appendPlainText(ln)
+            words = plain(ln)
+            if words:
+                status.setText(words)
+
+    def start(cmd):
+        head.setText(f"Installing {name}…")
+        sub.setText("It asks for the PC's password first. This window shows what it's doing.")
+        for w in (go, text_btn, retry, open_btn):
+            w.hide()
+        bar.setRange(0, 0)
+        bar.show()
+        status.show()
+        for w in (ask_label, answer, send):
+            w.show()
+        close.setText("Hide")
+        state["result"] = ""
+        p = QProcess(win)
+        p.setProcessChannelMode(QProcess.MergedChannels)
+        p.readyReadStandardOutput.connect(read)
+        p.finished.connect(finished)
+        state["proc"] = p
+        p.start("pkexec", cmd)
+
+    def answer_it():
+        p = state["proc"]
+        if p and p.state() == QProcess.Running:
+            p.write((answer.text() + "\n").encode())
+            log.appendPlainText("> " + answer.text())
+            answer.clear()
+    send.clicked.connect(answer_it)
+    answer.returnPressed.connect(answer_it)
+
+    def clean_then_retry():
+        proc = subprocess.run(["pkexec", SELF, "--root-cleanup", slug(script)] + state.get("stale", []),
+                              capture_output=True, text=True)
+        log.appendPlainText(proc.stdout)
+        start([SELF, "--root-run", script] + args)
+    retry.clicked.connect(clean_then_retry)
+    go.clicked.connect(lambda: start([SELF, "--root-run", script] + args))
+    win.show()
+    shot = os.environ.get("KANTAN_WINDOW_SHOT", "")          # tests: "path:seconds"
+    if shot:
+        from PySide6.QtCore import QTimer
+        path, secs = shot.rsplit(":", 1)
+        QTimer.singleShot(int(float(secs) * 1000), lambda: (win.grab().save(path), app.quit()))
+    return app.exec()
+
+
+def manage():
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QIcon
+    from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QMessageBox, QPushButton,
+                                   QVBoxLayout, QWidget)
+    app = QApplication(sys.argv)
+    app.setApplicationName("Setup programs")
+    app.setDesktopFileName("kantanos-setup-programs")
+    win = QWidget()
+    win.setWindowTitle("Setup programs you installed")
+    win.setWindowIcon(QIcon.fromTheme("system-software-install"))
+    win.setMinimumWidth(520)
+    lay = QVBoxLayout(win)
+    lay.setContentsMargins(24, 20, 24, 20)
+
+    def fill():
+        while lay.count():
+            w = lay.takeAt(0).widget()
+            if w:
+                w.deleteLater()
+        recs = records()
+        lay.addWidget(QLabel("<b>Programs installed from setup files (.sh, .run)</b>" if recs else
+                             "No programs have been installed from setup files."))
+        for r in recs:
+            box = QWidget()
+            h = QHBoxLayout(box)
+            h.setContentsMargins(0, 6, 0, 6)
+            t = QLabel(f"<b>{r['name']}</b><br><small>Installed {r['when']} · {len(r['files'])} files"
+                       + (" · runs in the background" if r.get("units") else "") + "</small>")
+            t.setTextFormat(Qt.RichText)
+            b = QPushButton(QIcon.fromTheme("edit-delete"), "Uninstall")
+            b.clicked.connect(lambda _=False, n=r["name"]: remove(n))
+            h.addWidget(t, 1)
+            h.addWidget(b)
+            lay.addWidget(box)
+
+    def remove(n):
+        if QMessageBox.question(win, "Uninstall", f"Remove {n} from this PC?") != QMessageBox.Yes:
+            return
+        p = sh(["pkexec", SELF, "--root-uninstall", n])
+        if RESULT + " removed" not in p.stdout:
+            QMessageBox.warning(win, "Uninstall", f"{n} couldn't be removed.\n\n{p.stdout[-600:]}")
+        sh(["kbuildsycoca6"])
+        fill()
+    fill()
+    win.show()
+    return app.exec()
+
+
+# ---------- checks ----------
+
+def self_test():
+    assert dest_for("share/dwagent/agent.py") == "/usr/local/share/dwagent/agent.py"
+    assert dest_for("bin/dwagent") == "/usr/local/bin/dwagent"
+    assert dest_for("sbin/x") == "/usr/local/sbin/x"
+    assert dest_for("lib/systemd/system/dwagent.service") == "/etc/systemd/system/dwagent.service"
+    assert dest_for("lib/udev/rules.d/90-x.rules") == "/etc/udev/rules.d/90-x.rules"
+    assert dest_for("lib/modules/6.1/extra/x.ko") == ""
+    assert dest_for("lib/opt/tool/run", "lib/opt/") == "/usr/local/opt/tool/run"
+    moves = [("/usr/share/dwagent", "/usr/local/share/dwagent"), ("/usr/bin/dwagent", "/usr/local/bin/dwagent")]
+    t = 'ExecStart=/usr/share/dwagent/native/dwagsvc run\nExec="/usr/bin/dwagent" %u\nX=/usr/share/dwagentX\n'
+    assert rewrite(t, moves) == ('ExecStart=/usr/local/share/dwagent/native/dwagsvc run\n'
+                                 'Exec="/usr/local/bin/dwagent" %u\nX=/usr/share/dwagentX\n'), rewrite(t, moves)
+    assert rewrite("/usr/local/share/dwagent", moves) == "/usr/local/share/dwagent"
+    m = dict(moves_for([("/usr/share/zz-not-here/sub/a.py", "/usr/local/share/zz-not-here/sub/a.py")]))
+    assert m["/usr/share/zz-not-here"] == "/usr/local/share/zz-not-here", m
+    assert "/usr/share" not in m
+    assert slug("dwagent.sh") == "dwagent" and slug("My Tool-2.1_x86_64.run") == "my-tool"
+    assert CACHES.search("share/applications/mimeinfo.cache") and not CACHES.search("share/applications/a.desktop")
+    for s in (SYSTEMCTL_SHIM, BLOCK_SHIM, RPM_SHIM):
+        assert "{job}" in s
+    print("ok")
+    return 0
+
+
+def main():
+    a = sys.argv[1:]
+    if not a:
+        print(__doc__)
+        return 2
+    if a[0] == "--self-test":
+        return self_test()
+    if a[0] in ("--root-run", "--root-cleanup", "--root-uninstall", "--scan") and os.geteuid() != 0:
+        print("This part runs as the PC's administrator (pkexec).")
+        return 1
+    if a[0] == "--root-run":
+        return root_run(a[1], a[2:])
+    if a[0] == "--root-cleanup":
+        return root_cleanup(a[1], a[2:])
+    if a[0] == "--root-uninstall":
+        return root_uninstall(a[1])
+    if a[0] == "--scan":
+        return scan()
+    if a[0] == "--manage":
+        return manage()
+    return window(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

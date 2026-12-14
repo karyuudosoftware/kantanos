@@ -12,7 +12,11 @@ At every start this makes sure the firmware has exactly one entry for the Kantan
 that start the same files (same partition, under \\EFI\\fedora\\) are removed, and "KantanOS" takes
 the first of their places in the start-up order, so the PC starts what it started before.
 Entries for anything else (Windows Boot Manager, other disks, the firmware's own) are never
-touched. It also names the entry KantanOS in \\EFI\\fedora\\BOOTX64.CSV, which the firmware's
+touched, with one exception: an entry named Fedora, Bazzite or KantanOS that starts \\EFI\\fedora\\
+on a partition that no longer exists on any disk in the PC. Those are left over from an earlier
+install on a drive that has since been wiped (a new install gives the partitions new IDs, but
+the firmware keeps the old entry), and they show up in the F12 menu as a second "Fedora"
+(seen 2026-12-13, after reinstalling over an earlier KantanOS). It also names the entry KantanOS in \\EFI\\fedora\\BOOTX64.CSV, which the firmware's
 fallback uses to make the entry again if the firmware forgets it.
 
   boot-entry              do it (as root, at start-up)
@@ -55,19 +59,37 @@ def parse(text):
     return order, entries
 
 
+OLD_NAMES = ("fedora", "bazzite", "kantanos")
+
+
+def stale(label, path, present):
+    """A left-over entry: one of our names, \\EFI\\fedora\\, on a partition no disk has now."""
+    g = re.search(r"hd\(\d+,gpt,([0-9a-f-]{36})", path)
+    return (bool(g) and bool(present) and g.group(1) not in present and "\\efi\\fedora\\" in path
+            and label.strip().lower().split(" ")[0] in OLD_NAMES)
+
+
+def partuuids():
+    """Every partition ID on every disk in the PC right now (lower case)."""
+    return {x.strip().lower() for x in sh("lsblk", "-lnpo", "PARTUUID").splitlines() if x.strip()}
+
+
 def ours(path, partuuid):
     """An entry that starts KantanOS's own files: our EFI partition, under \\EFI\\fedora\\."""
     return bool(partuuid) and partuuid in path and "\\efi\\fedora\\" in path
 
 
-def plan(order, entries, partuuid):
+def plan(order, entries, partuuid, present=()):
     """What to do: (create a new entry?, entries to delete, the new boot order or None).
-    The new entry's number isn't known before it exists: "NEW" stands for it in the order."""
+    The new entry's number isn't known before it exists: "NEW" stands for it in the order.
+    present: the partition IDs on the PC's disks now (for left-over entries; empty = skip)."""
+    gone = [i for i, (l, p) in entries.items() if not ours(p, partuuid) and stale(l, p, present)]
+    order = [i for i in order if i not in gone]
     mine = [i for i, (_l, p) in entries.items() if ours(p, partuuid)]
     keep = next((i for i in mine if entries[i][0] == LABEL and "\\shimx64.efi" in entries[i][1]), None)
     create = keep is None
     keep = keep or "NEW"
-    delete = [i for i in mine if i != keep]
+    delete = [i for i in mine if i != keep] + gone
     new, placed = [], False
     for i in order:
         if i in mine or i == keep:
@@ -136,11 +158,15 @@ def main(dry):
     if not entries:
         print("couldn't read the firmware's start-up entries: nothing changed")
         return 0
-    create, delete, new_order = plan(order, entries, partuuid)
+    present = partuuids()
+    if partuuid not in present:            # couldn't list the disks properly: no left-over clean-up
+        present = set()
+    create, delete, new_order = plan(order, entries, partuuid, present)
     if dry:
         print(f"EFI partition {esp} ({partuuid}); entries now:")
         for i, (label, path) in entries.items():
-            print(f"  {i} {label}: {path}{'  <- KantanOS files' if ours(path, partuuid) else ''}")
+            tag = "  <- KantanOS files" if ours(path, partuuid) else ("  <- left over" if stale(label, path, present) else "")
+            print(f"  {i} {label}: {path}{tag}")
         print(f"would: {'add ' + LABEL + '; ' if create else ''}remove {delete or 'nothing'}; "
               f"order {','.join(new_order) if new_order else 'unchanged'}")
         return 0
@@ -157,7 +183,9 @@ def main(dry):
         print(f"Added the {LABEL} start-up entry ({new_id}) for /dev/{disk} partition {part}")
     for i in delete:
         subprocess.run(["efibootmgr", "-q", "-b", i, "-B"], check=True)
-        print(f"Removed start-up entry {i} ({entries[i][0]}): it started KantanOS under another name")
+        why = ("it started KantanOS under another name" if ours(entries[i][1], partuuid)
+               else "it was left over from an earlier install on a wiped drive")
+        print(f"Removed start-up entry {i} ({entries[i][0]}): {why}")
     if new_order:
         subprocess.run(["efibootmgr", "-q", "-o", ",".join(new_order)], check=True)
 
@@ -201,6 +229,19 @@ def self_test():
     # Windows on the same EFI partition is never ours
     assert not ours(f"hd(1,gpt,{p},0x800)/\\efi\\microsoft\\boot\\bootmgfw.efi", p)
     assert not ours("hd(1,gpt,x)/\\efi\\fedora\\shimx64.efi", "")
+    # a left-over Fedora entry from an earlier install (partition gone) is removed too; Windows
+    # and other disks' entries never are, and nothing is removed if the disk list is unknown
+    old = "dddd4444-0000-0000-0000-000000000000"
+    p2 = "aaaa1111-0000-0000-0000-000000000000"
+    out5 = (f"BootOrder: 0005,0001,0000\n"
+            f"Boot0000* Windows Boot Manager\tHD(1,GPT,bbbb-2222,0x800,0x32000)/\\EFI\\Microsoft\\Boot\\bootmgfw.efi\n"
+            f"Boot0001* KantanOS\tHD(1,GPT,{p2},0x800,0x12c000)/\\EFI\\fedora\\shimx64.efi\n"
+            f"Boot0005* Fedora\tHD(1,GPT,{old},0x800,0x12c000)/\\EFI\\fedora\\shimx64.efi\n"
+            f"Boot0006* Fedora\tHD(1,GPT,eeee5555-0000-0000-0000-000000000000,0x800,0x12c000)/\\EFI\\fedora\\shimx64.efi\n")
+    present = {p2, "bbbb-2222", "eeee5555-0000-0000-0000-000000000000"}
+    assert plan(*parse(out5), p2, present) == (False, ["0005"], None)   # efibootmgr -B drops it from the order
+    assert plan(*parse(out5), p2, set()) == (False, [], None)
+    assert not stale("Windows Boot Manager", f"hd(1,gpt,{old},0x800)/\\efi\\microsoft\\boot\\bootmgfw.efi", present)
     assert CSV[:2] == b"\xff\xfe" and CSV.decode("utf-16").startswith("shimx64.efi,KantanOS,,")
     print("ok")
 

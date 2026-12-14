@@ -510,20 +510,45 @@ dnf5 versionlock delete plasma-setup >/dev/null 2>&1 || true
 dnf5 -y install plasma-setup efibootmgr
 rpm -q plasma-setup
 systemctl enable plasma-setup.service
-# Its "Dark Theme" switch only colours the wizard itself: the start-up screen after it stays light,
-# so people thought it was broken (2026-12-13). The switch is hidden; the light or dark look is
-# picked later in Settings. Checked, so a new plasma-setup can't bring it back.
-PREP=/usr/share/plasma/packages/org.kde.plasmasetup.prepare/contents/ui/main.qml
-python3 - "$PREP" <<'PY'
-import sys
-p = sys.argv[1]
-s = open(p, encoding="utf-8").read()
-old = "id: darkThemeCard\n"
-assert s.count(old) == 1, "plasma-setup changed: check the Dark Theme switch in " + p
-s = s.replace(old, old + "                    visible: false\n", 1)
-open(p, "w", encoding="utf-8").write(s)
+# Its first page ("Before we get started…") only had a "Dark Theme" switch, which coloured the
+# wizard itself and not the start-up screen after it, so people thought it was broken; with the
+# switch hidden the page was blank (2026-12-13). Now it is Kan-chan saying hello and what comes
+# next (/usr/share/kantanos/plasma-setup/intro.qml), titled "Welcome to KantanOS". Its last page
+# showed KDE's mascots; their picture is replaced with Kan-chan waving and "All set! Click Finish
+# to sign in." Checked, so a new plasma-setup that moves these files stops the build.
+PS=/usr/share/plasma/packages
+KS=/usr/share/kantanos/plasma-setup
+test -f "$PS/org.kde.plasmasetup.prepare/contents/ui/main.qml"
+grep -q "SetupModule" "$PS/org.kde.plasmasetup.prepare/contents/ui/main.qml"
+install -m 0644 "$KS/intro.qml" "$PS/org.kde.plasmasetup.prepare/contents/ui/main.qml"
+python3 - "$PS" "$KS" <<'PY'
+import glob, json, os, re, shutil, sys
+ps, ks = sys.argv[1:3]
+# page title of the first page
+for meta in glob.glob(os.path.join(ps, "org.kde.plasmasetup.prepare", "metadata.json")):
+    d = json.load(open(meta, encoding="utf-8"))
+    k = d["KPlugin"]
+    for key in [x for x in k if x.startswith("Name[")]:
+        del k[key]
+    k["Name"] = "Welcome to KantanOS"
+    k["Name[ja]"] = "KantanOSへようこそ"
+    json.dump(d, open(meta, "w", encoding="utf-8"), ensure_ascii=False, indent=4)
+# the last page: every picture it shows becomes Kan-chan
+ui = os.path.join(ps, "org.kde.plasmasetup.finished", "contents", "ui")
+qml = open(os.path.join(ui, "main.qml"), encoding="utf-8").read()
+pics = re.findall(r'source:\s*"([^"/]+\.(?:png|svg))"', qml)
+assert pics, "plasma-setup changed: no picture found on its last page (" + ui + ")"
+for name in pics:
+    dst = os.path.join(ui, name)
+    if name.endswith(".svg"):        # a picture drawn as SVG: point it at our PNG instead
+        qml = qml.replace('"%s"' % name, '"file://%s/kanchan-finished.png"' % ks)
+    else:
+        shutil.copyfile(os.path.join(ks, "kanchan-finished.png"), dst)
+open(os.path.join(ui, "main.qml"), "w", encoding="utf-8").write(qml)
+print("plasma-setup: Kan-chan on the last page in place of", pics)
 PY
-grep -A1 "id: darkThemeCard" "$PREP" | grep -q "visible: false"
+grep -q "kanchan-hello.png" "$PS/org.kde.plasmasetup.prepare/contents/ui/main.qml"
+! grep -q "darkThemeCard" "$PS/org.kde.plasmasetup.prepare/contents/ui/main.qml"
 
 # The app menu's Favorites: KantanOS's own list, not the base system's (which pinned the Bazzite
 # Portal, Lutris, Bazaar and the Konsole terminal; seen 2026-12-13). Read once per new account.
@@ -548,7 +573,14 @@ for csv in /usr/lib/efi/shim/*/EFI/fedora/BOOTX64.CSV; do
     test -f "$csv" || continue
     python3 -c 'import sys; open(sys.argv[1], "wb").write("shimx64.efi,KantanOS,,This is the boot entry for KantanOS\n".encode("utf-16"))' "$csv"
 done
+# bootupd (what the installer uses to fill the EFI partition) may copy from its own snapshot,
+# made when the base image was built, instead of /usr/lib/efi: name the entry there too.
+for csv in /usr/lib/bootupd/updates/EFI/*/BOOTX64.CSV; do
+    test -f "$csv" || continue
+    python3 -c 'import sys; open(sys.argv[1], "wb").write("shimx64.efi,KantanOS,,This is the boot entry for KantanOS\n".encode("utf-16"))' "$csv"
+done
 python3 -c 'import glob; fs = glob.glob("/usr/lib/efi/shim/*/EFI/fedora/BOOTX64.CSV"); assert fs and all("KantanOS" in open(f, "rb").read().decode("utf-16") for f in fs), fs'
+python3 -c 'import glob; fs = glob.glob("/usr/lib/bootupd/updates/EFI/*/BOOTX64.CSV"); assert all("KantanOS" in open(f, "rb").read().decode("utf-16") for f in fs), fs'
 
 # The system drive is called "KantanOS" in Files, not the installer's label "root" (once).
 systemctl enable kantanos-drive-label.service
@@ -578,6 +610,11 @@ done
 # install script (the safety net in /usr/libexec/kantanos/shims, linked from /usr/local/bin).
 # After the restart this finishes them: the installer's group, the app's background service.
 systemctl enable kantanos-app-finish.service
+# A maker's setup program (.sh, .run: double-click, or "Run installer as administrator" in Files)
+# runs on KantanOS itself with /usr kept safe, then its files move to /usr/local and /etc
+# (/usr/libexec/kantanos/script-install). Programs copied into /opt or /usr/local by hand get an
+# app menu entry (kantanos-new-programs.path).
+systemctl enable kantanos-new-programs.path
 
 # Block bad sites: the PC fetches Dan Pollock's list (someonewhocares.org/hosts) itself, soon
 # after start-up and then about weekly, and writes the names into its own part of /etc/hosts;

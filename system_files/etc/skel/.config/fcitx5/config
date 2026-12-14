@@ -1,0 +1,18 @@
+# KantanOS: Japanese typing (fcitx5) turns on and off with Ctrl+Space only.
+# fcitx5 normally also uses Win+Space to step through input groups; in KantanOS Win+Space is
+# the search box (KRunner), so that fcitx5 key is switched off here.
+[Hotkey]
+# Ctrl+Space and the Zenkaku/Hankaku key switch between English and Japanese
+EnumerateWithTriggerKeys=True
+
+[Hotkey/TriggerKeys]
+0=Control+space
+1=Zenkaku_Hankaku
+
+[Hotkey/EnumerateGroupForwardKeys]
+
+[Hotkey/EnumerateGroupBackwardKeys]
+
+[Hotkey/EnumerateForwardKeys]
+
+[Hotkey/EnumerateBackwardKeys]

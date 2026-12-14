@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Install a program
+Comment=Run a maker's setup program (.sh, .run) the KantanOS way
+Exec=/usr/libexec/kantanos/script-install %f
+Icon=system-software-install
+NoDisplay=true
+Categories=System;PackageManager;

@@ -15,8 +15,9 @@ with "Read-only file system". This does it the way that works here:
 - a Flatpak file from a website (.flatpakref, .flatpak, .flatpakrepo): installed with Flatpak;
 - an app in a compressed folder (.tar.gz, .tar.xz…): unpacked into ~/Applications and added to
   the app menu. One that holds no app opens in Ark instead; source code says so;
-- a setup program (.sh, .run, or install.sh inside a compressed folder): after "Allow?", run
-  inside the hidden Ubuntu box, never on KantanOS itself (ubuntu-apps script);
+- a setup program (.sh, .run, or install.sh inside a compressed folder): run on KantanOS
+  itself by script-install, which keeps it away from the read-only system while it runs and
+  then puts what it installed where it stays (menu, services, tray), with Uninstall;
 - a Snap (.snap, Ubuntu only): says so and looks the app up in the App Store;
 - apps in the app store (Flathub): the usual Flatpak install (install-window).
 
@@ -836,26 +837,17 @@ def window(argv):
         go.show()
 
     def plan_script(path, name=None):
-        name = name or os.path.basename(path)
         why = not_needed(path)
         if why:
             head.setText("This isn't needed on KantanOS")
             sub.setText(why)
             close.setText("Close")
             return
-        head.setText(f"Run the setup program {name}?")
-        sub.setText(f"Setup programs can change anything in your home folder, so only run ones from makers "
-                    f"you trust. {from_where(path)}<br><br>KantanOS runs it inside its hidden Ubuntu helper, "
-                    "away from the system itself, then adds what it installs to the app menu.")
-        go.setText("Allow")
-        go.setIcon(QIcon.fromTheme("dialog-ok"))
-        state["plan"] = lambda: os.execv("/usr/libexec/kantanos/ubuntu-apps", ["ubuntu-apps", "script", path])
-        editor = shutil.which("kwrite") or shutil.which("kate")
-        if path.lower().endswith(".sh") and editor:
-            extra.setText("Open as text")
-            state["extra"] = lambda: (subprocess.Popen([editor, path], start_new_session=True), win.close())
-            extra.show()
-        go.show()
+        # A maker's setup program runs on KantanOS itself, kept away from the read-only system
+        # while it runs and then moved where it stays (script-install). It used to run only in
+        # the hidden Ubuntu helper, where programs with a background service or a tray icon
+        # (DWService's dwagent.sh, 2026-12-13) didn't work.
+        os.execv("/usr/libexec/kantanos/script-install", ["script-install", path])
 
     def plan_tarball(path):
         name = plain_name(path)
@@ -889,11 +881,21 @@ def window(argv):
                     done(False, f"{name} couldn't be unpacked", "Something went wrong unpacking it. Download it again.")
                     return
                 rel = member[len(inner) + 1:] if inner and member.startswith(inner + "/") else member
-                os.execv("/usr/libexec/kantanos/ubuntu-apps", ["ubuntu-apps", "script", os.path.join(dest, rel)])
-            plan_script(path, f"{member.rsplit('/', 1)[-1]} (in {os.path.basename(path)})")
-            if state.get("plan"):
-                state["plan"] = unpack_then_run
-            extra.hide()
+                os.execv("/usr/libexec/kantanos/script-install", ["script-install", os.path.join(dest, rel)])
+            why = not_needed(member)
+            if why:
+                head.setText("This isn't needed on KantanOS")
+                sub.setText(why)
+                close.setText("Close")
+                return True
+            head.setText(f"Install {name}?")
+            sub.setText(f"This compressed folder holds a setup program ({member.rsplit('/', 1)[-1]}). It's "
+                        f"unpacked into your Applications folder, then the setup program runs. "
+                        f"{from_where(path)} Only install programs from makers you trust.")
+            go.setText("Next")
+            go.setIcon(QIcon.fromTheme("go-next"))
+            state["plan"] = unpack_then_run
+            go.show()
             return True
         head.setText(f"Install {name}?")
         sub.setText("This is an app in a compressed folder. It's unpacked into your Applications folder and "

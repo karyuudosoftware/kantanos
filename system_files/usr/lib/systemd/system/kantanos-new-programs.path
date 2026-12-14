@@ -1,0 +1,10 @@
+[Unit]
+Description=KantanOS: notice programs copied into /opt or /usr/local
+
+[Path]
+PathChanged=/opt
+PathChanged=/usr/local
+Unit=kantanos-new-programs.service
+
+[Install]
+WantedBy=multi-user.target

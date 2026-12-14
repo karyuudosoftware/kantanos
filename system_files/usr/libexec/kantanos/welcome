@@ -66,11 +66,9 @@ def main():
     import storelib
     import storeui
 
-    from PySide6.QtQuick import QQuickWindow
+    # Text is drawn the normal way, at the size Welcome.qml works out from the window: no scaling
+    # and no curve text (the scaled curve text of 2026-12-13 looked fuzzy, with a soft edge).
     app = QGuiApplication(sys.argv)
-    # The pages are scaled to fit the screen (Welcome.qml): KDE's usual text drawing goes blurry
-    # when scaled (seen 2026-12-13 on a 3440x1440 screen); curve text stays sharp at any size.
-    QQuickWindow.setTextRenderType(QQuickWindow.TextRenderType.CurveTextRendering)
     app.setApplicationName("Welcome")
     app.setDesktopFileName("kantanos-welcome")
     app.setWindowIcon(QIcon.fromTheme("kantanos"))
@@ -97,6 +95,11 @@ def main():
         path, page, secs = shot.rsplit(":", 2)
         win = engine.rootObjects()[0]
         win.setProperty("page", int(page))
+        size = os.environ.get("KANTAN_WINDOW_SIZE", "")      # tests: "WxH"
+        if size:
+            w, h = size.split("x")
+            win.setProperty("width", int(w))
+            win.setProperty("height", int(h))
         QTimer.singleShot(int(float(secs) * 1000), lambda: (win.grabWindow().save(path), app.quit()))
     return app.exec()
 

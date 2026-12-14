@@ -25,6 +25,18 @@ What is done, what is next, and the ideas waiting their turn. Updated as work la
   (`ujust kantan-speaker-test`).
 - **System:** signed daily updates from GitHub with one-step undo, Windows-friendly clock,
   Wake-on-LAN on wired ports, installer ISO and run-from-USB image.
+- **Setup programs (.sh, .run) on KantanOS itself (2026-12-14):** `script-install` runs them as
+  root with /usr and /etc as overlays, then moves what they made to /usr/local and /etc,
+  rewrites the old paths, switches their services on, adds menu and tray entries, and keeps a
+  record for Uninstall (app menu → Setup programs). "Clean up and retry" for leftovers;
+  installers that call dnf/rpm/apt are stopped. Right-click "Run installer as administrator"
+  in Files; programs copied into /opt get menu entries. *Tested in a container with a
+  dwagent-style script; still to test: the real dwagent.sh, through a reboot and an update.*
+- **First-start wizard:** Kan-chan's hello page replaces the blank "Before we get started…";
+  Kan-chan replaces KDE's mascots on the last page. *If a plasma-setup update breaks these
+  overrides (build.sh stops the build), make the hello page a KPackage module of its own.*
+- **Installer ISO on GitHub:** `.github/workflows/iso.yml` (weekly or by hand). *Needs the R2
+  secrets to publish a public download; not run yet.* Manual in `docs/manual/`.
 
 ## Order of work (agreed Nov 2026)
 

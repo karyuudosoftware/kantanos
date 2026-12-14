@@ -1,5 +1,15 @@
 [
   {
+    "id": "2026-12-14-setup-programs",
+    "title": "Setup programs install properly",
+    "text": "Double-click a maker's setup program (.sh or .run), or right-click it in Files and choose \"Run installer as administrator\": it now installs on KantanOS itself, appears in the app menu, starts its tray icon and background service, and stays through updates and undo. KantanOS keeps its own system safe while it runs. If an earlier try left files behind, \"Clean up and retry\" puts them aside. Remove these programs again from Setup programs in the app menu. Programs you copy into /opt get an app menu entry by themselves."
+  },
+  {
+    "id": "2026-12-14-welcome-sharp",
+    "title": "A sharper Welcome and a friendlier first start",
+    "text": "The Welcome tour's text is now drawn at its real size on every screen, so it's crisp, with Kan-chan right under her speech bubble and a clear Next button. The first-start setup now opens with Kan-chan saying hello and what comes next, and ends with her instead of KDE's mascots. Old \"Fedora\" entries left in the boot menu by an earlier install are cleaned up."
+  },
+  {
     "id": "2026-12-13-start-screen-live-tiles",
     "title": "Start Screen: live camera tiles, web search and tiles you arrange",
     "text": "\"Add shortcut\" now searches the web when you type something like \"Algonquin Park live feed\": the results open right in the window, you click the page you want and choose \"Use this page\". A shortcut can be a live tile that shows a park, traffic or home camera, or a YouTube live stream, right on the Start Screen (muted, and it opens full screen when you click it). Choose \"Arrange tiles\" (or right-click a tile) to drag tiles into a new order and make each one Small, Wide or Large. The tiles grow or shrink to fit your screen."

@@ -1,0 +1,8 @@
+[Unit]
+Description=KantanOS: app menu entries for programs copied into /opt or /usr/local
+# A program unpacked into /opt/<name> or /usr/local/<name> without a menu entry gets one
+# (script-install --scan); entries whose program is gone are removed again.
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/kantanos/script-install --scan

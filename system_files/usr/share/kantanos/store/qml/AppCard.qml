@@ -9,6 +9,7 @@ Rectangle {
     property bool busy: false
     property string tag: ""              // e.g. HOME THEATER
     property bool showWhere: false       // App Store: "From the app store (Flathub)" etc.
+    property real u: 1                   // size: Welcome sizes everything from its window
     signal details()
     signal install()
     signal open()
@@ -32,19 +33,19 @@ Rectangle {
         GradientStop { position: 0; color: "#2e8ec5ff" }
         GradientStop { position: 1; color: "#0d8ec5ff" }
     }
-    implicitHeight: row.implicitHeight + (big ? 32 : 26)
+    implicitHeight: row.implicitHeight + Math.round((big ? 32 : 26) * u)
     HoverHandler { id: hover; cursorShape: card.app.kind && card.app.kind !== "builtin" ? Qt.PointingHandCursor : Qt.ArrowCursor }
     TapHandler { onTapped: card.details() }
 
     RowLayout {
         id: row
         anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-        anchors.margins: big ? 16 : 13
+        anchors.margins: Math.round((big ? 16 : 13) * card.u)
         spacing: 14
         Image {
             Layout.alignment: Qt.AlignTop
-            Layout.preferredWidth: big ? 60 : 46
-            Layout.preferredHeight: big ? 60 : 46
+            Layout.preferredWidth: Math.round((big ? 60 : 46) * card.u)
+            Layout.preferredHeight: Math.round((big ? 60 : 46) * card.u)
             sourceSize.width: 128; sourceSize.height: 128
             fillMode: Image.PreserveAspectFit
             asynchronous: !!card.app.icon
@@ -58,7 +59,7 @@ Rectangle {
                 spacing: 8
                 Text {
                     text: card.app.name || "…"
-                    font.pixelSize: big ? 18 : 16
+                    font.pixelSize: Math.round((big ? 18 : 16) * card.u)
                     font.weight: Font.DemiBold
                     color: "#e8eef6"
                     elide: Text.ElideRight
@@ -68,12 +69,12 @@ Rectangle {
                     visible: card.tag !== ""
                     radius: 6; color: "#ffd479"
                     implicitWidth: tagText.implicitWidth + 14; implicitHeight: tagText.implicitHeight + 4
-                    Text { id: tagText; anchors.centerIn: parent; text: card.tag; font.pixelSize: 12; font.bold: true; color: "#2a1e00" }
+                    Text { id: tagText; anchors.centerIn: parent; text: card.tag; font.pixelSize: Math.round((12) * card.u); font.bold: true; color: "#2a1e00" }
                 }
                 Text {
                     visible: !!card.app.verified
                     text: "✓ verified"
-                    font.pixelSize: 12; color: "#9be3b0"
+                    font.pixelSize: Math.round((12) * card.u); color: "#9be3b0"
                 }
                 Item { Layout.fillWidth: card.tag !== "" }
             }
@@ -83,7 +84,7 @@ Rectangle {
                 wrapMode: Text.WordWrap
                 maximumLineCount: 4
                 elide: Text.ElideRight
-                font.pixelSize: 15
+                font.pixelSize: Math.round((15) * card.u)
                 lineHeight: 1.12
                 color: "#c3d0df"
             }
@@ -91,7 +92,7 @@ Rectangle {
                 Layout.fillWidth: true
                 visible: text !== ""
                 text: card.meta()
-                font.pixelSize: 13
+                font.pixelSize: Math.round((13) * card.u)
                 color: "#8ea3bb"
                 wrapMode: Text.WordWrap
             }
@@ -99,7 +100,7 @@ Rectangle {
                 Layout.fillWidth: true
                 visible: (card.showWhere || ["maker", "fedora", "github", "web", "ubuntu"].indexOf(card.app.kind) >= 0) && !!card.app.where
                 text: card.app.where || ""
-                font.pixelSize: 12
+                font.pixelSize: Math.round((12) * card.u)
                 color: "#7d93ab"
             }
             RowLayout {
@@ -108,9 +109,10 @@ Rectangle {
                 Text {
                     visible: !!card.app.installed && !card.busy
                     text: "✓ On this PC"
-                    font.pixelSize: 14; color: "#9be3b0"
+                    font.pixelSize: Math.round((14) * card.u); color: "#9be3b0"
                 }
                 Btn {
+                    u: card.u
                     visible: !!card.app.installed && !card.busy && card.app.kind !== "maker" && card.app.kind !== "fedora"
                     small: !card.big
                     ghost: !card.big
@@ -118,6 +120,7 @@ Rectangle {
                     onClicked: card.open()
                 }
                 Btn {
+                    u: card.u
                     visible: !card.app.installed && !card.busy && !!card.app.kind
                     small: !card.big
                     text: card.app.kind === "web" ? "Get it" : "Install"
@@ -126,7 +129,7 @@ Rectangle {
                 Text {
                     visible: card.busy
                     text: "Working on it… (see its window)"
-                    font.pixelSize: 14; color: "#ffd479"
+                    font.pixelSize: Math.round((14) * card.u); color: "#ffd479"
                 }
             }
         }

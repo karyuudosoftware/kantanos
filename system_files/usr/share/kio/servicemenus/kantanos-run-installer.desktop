@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Service
+MimeType=application/x-shellscript;text/x-shellscript;application/x-executable;
+Actions=kantanosRunInstaller
+X-KDE-Priority=TopLevel
+
+[Desktop Action kantanosRunInstaller]
+Name=Run installer as administrator (trusted makers only)
+Name[ja]=管理者としてインストーラーを実行（信頼できる提供元のみ）
+Icon=system-software-install
+Exec=/usr/libexec/kantanos/script-install %f
