@@ -180,7 +180,7 @@ is the owner's call; wait for the sketches before changing anything).
       files next to it) and offers "Play it here" = `kantan-windows game` (Proton through
       `umu-run`, own space in `~/.local/share/kantanos/windows-games`) instead of Real Windows, which
       has no graphics card. "It's a game" does the same for a game it didn't spot. Logic and window
-      tested off the PC; **not yet tried with real Proton on the real PC**. A game's *setup program*
+      tested off the PC; tried on the real PC 2026-12-14 with a Direct3D 11 game run from its folder (drawn by the RTX 4080); installing a game through its setup program this way is **not tried yet**. A game's *setup program*
       opened with "It's a game" installs into the games space, and `windows-games` reads the
       Start-menu and desktop shortcuts it made and adds app menu entries that run
       `kantan-windows game` (shortcut reader checked against real shortcuts written by Wine).
