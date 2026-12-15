@@ -1,5 +1,10 @@
 [
   {
+    "id": "2026-12-15-windows-open-remembers",
+    "title": "Windows programs open the way you chose last time",
+    "text": "The first time you double-click a Windows game, KantanOS offers three ways to open it: Play it here (Proton, the best one for games), Quick start (Wine) or Real Windows. It remembers your choice, so the next double-click just opens it. To pick another way, right-click the file and choose \"Open this Windows program\": Proton, Wine, Real Windows, or \"Ask me how to open it\"."
+  },
+  {
     "id": "2026-12-15-windows-games-drives",
     "title": "Games on Windows drives ask how to open, too",
     "text": "Double-clicking a Windows game on a Windows-formatted drive used to start it with plain Wine straight away, which is slow for games. Now it opens the same \"how should I open this?\" window as everywhere else, with \"Play it here\" for games."

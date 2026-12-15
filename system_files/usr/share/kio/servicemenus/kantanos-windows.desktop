@@ -1,21 +1,26 @@
 [Desktop Entry]
 Type=Service
 MimeType=application/x-ms-dos-executable;application/x-msdownload;application/x-msi;application/vnd.microsoft.portable-executable;application/x-msdos-program;
-Actions=game;quick;windows
+Actions=game;quick;windows;ask
 X-KDE-Submenu=Open this Windows program
 X-KDE-StartupNotify=false
 
 [Desktop Action game]
 Name=Play as a game (with Proton)
 Icon=applications-games
-Exec=kantan-windows game %f
+Exec=/usr/libexec/kantanos/windows-open --how game %f
 
 [Desktop Action quick]
 Name=Quick start (with Wine)
 Icon=wine
-Exec=kantan-windows wine %f
+Exec=/usr/libexec/kantanos/windows-open --how quick %f
 
 [Desktop Action windows]
 Name=In Real Windows
 Icon=computer
-Exec=kantan-windows vm run-file %f
+Exec=/usr/libexec/kantanos/windows-open --how windows %f
+
+[Desktop Action ask]
+Name=Ask me how to open it
+Icon=help-about
+Exec=/usr/libexec/kantanos/windows-open --ask %f

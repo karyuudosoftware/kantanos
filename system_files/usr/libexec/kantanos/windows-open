@@ -6,10 +6,16 @@ A window asks, in plain words, which way to open it:
   Real Windows  in the Windows virtual machine (works with almost everything; set up once)
 The best choice is marked: Real Windows once it is set up, Quick start before that.
 A game is different: Real Windows has no graphics card, so a game crawls there. When the file
-looks like a game, the first choice becomes "Play it here" (Proton, on this PC's own graphics
-card) and is always the marked one. "It's a game" picks that way for a game KantanOS didn't spot.
+looks like a game, a third choice comes first, "Play it here" (Proton, on this PC's own graphics
+card), and is always the marked one. "It's a game" picks that way for a game KantanOS didn't spot.
 
-  windows-open FILE           ask, then open FILE that way
+The choice is remembered for that file: the next double-click opens it the same way without
+asking. The right-click menu in Files ("Open this Windows program") picks another way, which is
+then the remembered one, or asks again.
+
+  windows-open FILE             open FILE the remembered way; the first time, ask
+  windows-open --ask FILE       ask again, whatever was remembered
+  windows-open --how WAY FILE   open FILE with WAY (game, quick or windows) and remember it
   windows-open --self-test
 """
 import json
@@ -23,6 +29,9 @@ LOOKS = os.environ.get("KANTAN_KANCHAN_LOOKS", "/usr/share/kantanos/helper/chara
 XDG_CONFIG = os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))
 VM_CONF = os.path.join(XDG_CONFIG, "kantanos", "windows-vm.json")
 SETUP_UNIT = "kantanos-windows-setup.service"
+MEMORY = os.path.join(XDG_CONFIG, "kantanos", "windows-open.json")   # {file: way}, newest last
+MEMORY_MAX = 400
+WAYS = ("game", "quick", "windows")
 OUTFIT = "techwear-2"          # the same Kan-chan as on the Welcome tour's Windows page
 
 
@@ -81,6 +90,46 @@ def looks_like_game(path):
         return False
 
 
+def remembered(path, memory=None):
+    """The way this file was opened last time, or None."""
+    try:
+        with open(memory or MEMORY, encoding="utf-8") as f:
+            how = json.load(f).get(os.path.realpath(path))
+    except (OSError, ValueError, AttributeError):
+        return None
+    return how if how in WAYS else None
+
+
+def remember(path, how, memory=None):
+    """Keeps the way a file was opened (or forgets it, with how=None)."""
+    memory = memory or MEMORY
+    try:
+        with open(memory, encoding="utf-8") as f:
+            known = json.load(f)
+        if not isinstance(known, dict):
+            known = {}
+    except (OSError, ValueError):
+        known = {}
+    known.pop(os.path.realpath(path), None)
+    if how in WAYS:
+        known[os.path.realpath(path)] = how
+    for old in list(known)[:-MEMORY_MAX]:
+        del known[old]
+    try:
+        os.makedirs(os.path.dirname(memory), exist_ok=True)
+        with open(memory + ".new", "w", encoding="utf-8") as f:
+            json.dump(known, f, indent=1)
+        os.replace(memory + ".new", memory)
+    except OSError:
+        pass
+
+
+def start(how, path):
+    cmd = command(how, path)
+    if cmd:
+        subprocess.Popen(cmd, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def command(how, path):
     """What to run for a choice."""
     if how == "game":
@@ -112,6 +161,22 @@ def self_test():
         make("e", "UnityPlayer.dll")
         assert looks_like_game(make("e", "island.exe"))
         assert not looks_like_game(make("b", "shooter.msi", b"D3D11.dll\0"))
+        memory = os.path.join(tmp, "m", "memory.json")
+        game = make("b", "shooter.exe")
+        assert remembered(game, memory) is None
+        remember(game, "game", memory)
+        remember(make("a", "setup.exe"), "quick", memory)
+        assert remembered(game, memory) == "game" and remembered(os.path.join(tmp, "a", "setup.exe"), memory) == "quick"
+        remember(game, "windows", memory)
+        assert remembered(game, memory) == "windows"
+        remember(game, None, memory)
+        assert remembered(game, memory) is None and remembered(os.path.join(tmp, "a", "setup.exe"), memory) == "quick"
+        remember(game, "nonsense", memory)
+        assert remembered(game, memory) is None
+        open(memory, "w").write("junk")
+        assert remembered(game, memory) is None
+        remember(game, "game", memory)
+        assert remembered(game, memory) == "game"
     assert vm_state()[0] in ("ready", "installing", "setup", "cannot")
     assert os.path.isfile(os.path.join(STORE, "qml", "WindowsOpen.qml"))
     assert os.path.isfile(os.path.join(LOOKS, OUTFIT, "full", "idle.png"))
@@ -123,7 +188,10 @@ def main():
     args = sys.argv[1:]
     if args[:1] == ["--self-test"]:
         return self_test()
-    if len(args) != 1:
+    ask = args[:1] == ["--ask"]
+    how = args[1] if args[:1] == ["--how"] and len(args) == 3 and args[1] in WAYS else None
+    args = args[1:] if ask else args[2:] if how else args
+    if len(args) != 1 or args[0].startswith("--"):
         print(__doc__)
         return 2
     path = os.path.abspath(args[0])
@@ -131,6 +199,15 @@ def main():
     if not os.path.isfile(path) and not shot:
         print(f"no such file: {path}")
         return 2
+    if how:                                              # picked in the right-click menu
+        remember(path, how)
+        start(how, path)
+        return 0
+    if not ask and not shot:
+        before = remembered(path)
+        if before and not (before == "windows" and vm_state()[0] == "cannot"):
+            start(before, path)
+            return 0
 
     sys.path.insert(0, STORE)
     from PySide6.QtCore import QObject, QUrl, Slot
@@ -147,10 +224,9 @@ def main():
     class Chooser(QObject):
         @Slot(str)
         def choose(self, how):
-            cmd = command(how, path)
-            if cmd:
-                subprocess.Popen(cmd, start_new_session=True,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if how in WAYS:
+                remember(path, how)
+                start(how, path)
             app.quit()
 
     pic = ""

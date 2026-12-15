@@ -8,9 +8,9 @@ import QtQuick.Window
 ApplicationWindow {
     id: win
     title: "Open a Windows program"
-    width: 880
+    width: isGame ? 1180 : 880
     height: 680
-    minimumWidth: 780
+    minimumWidth: isGame ? 1080 : 780
     minimumHeight: 620
     visible: true
     color: "#0f1c2e"
@@ -127,7 +127,7 @@ ApplicationWindow {
                     wrapMode: Text.Wrap; Layout.fillWidth: true
                 }
                 Text {
-                    text: (isGame ? "Games made for Windows need a little help to run on KantanOS, and there are two ways to give it. "
+                    text: (isGame ? "Games made for Windows need a little help to run on KantanOS, and there are three ways to give it. "
                                   : "Programs made for Windows need a little help to run on KantanOS, and there are two ways to give it. ")
                           + "<b>Not sure? Pick the one marked “Best choice”.</b>"
                     textFormat: Text.StyledText
@@ -142,16 +142,26 @@ ApplicationWindow {
             Layout.fillWidth: true
             Layout.fillHeight: true
             Choice {
-                how: isGame ? "game" : "quick"
-                emoji: isGame ? "🎮" : "⚡"
-                heading: isGame ? "Play it here" : "Quick start"
-                sub: isGame ? "with Proton" : "with Wine"
+                visible: isGame
+                how: "game"
+                emoji: "🎮"
+                heading: "Play it here"
+                sub: "with Proton"
+                body: "<b>Proton</b> is the free helper that Steam uses to play Windows games. It uses this PC's <b>own graphics card</b>, so games run at full speed.<br><br>"
+                      + "Most games work. The first game downloads Proton once (about 1 GB, a few minutes)."
+                button: "Play it here"
+            }
+            Choice {
+                how: "quick"
+                emoji: "⚡"
+                heading: "Quick start"
+                sub: "with Wine"
                 body: isGame
-                      ? "<b>Proton</b> is the free helper that Steam uses to play Windows games. It uses this PC's <b>own graphics card</b>, so games run at full speed.<br><br>"
-                        + "Most games work. The first game downloads Proton once (about 1 GB, a few minutes)."
+                      ? "<b>Wine</b> is the helper built into KantanOS for everyday Windows programs.<br><br>"
+                        + "Simple and older games can work with it, but it is <b>slower for games</b> than Proton. Worth a try if “Play it here” doesn't work."
                       : "<b>Wine</b> is a free helper built into KantanOS that lets it understand Windows programs by itself.<br><br>"
                         + "It starts in seconds and works with many programs, but <b>not all of them</b>."
-                button: isGame ? "Play it here" : "Use Quick start"
+                button: "Use Quick start"
             }
             Choice {
                 how: "windows"
@@ -184,8 +194,10 @@ ApplicationWindow {
             spacing: 12
             Layout.fillWidth: true
             Text {
-                text: isGame ? "💡  The game didn't work right? Double-click the file again. Games that check for cheating often only run on a PC with Windows itself."
-                             : "💡  Tried one way and the program didn't work right? Just double-click the file again and pick the other way."
+                text: (isGame ? "💡  The game doesn't work? Right-click the file, choose “Open this Windows program” and pick another way: Proton, Wine or Real Windows. "
+                              : "💡  The program doesn't work? Right-click the file, choose “Open this Windows program” and pick the other way. ")
+                      + "KantanOS remembers your choice, so next time it opens without asking."
+                      + (isGame ? " Games that check for cheating often only run on a PC with Windows itself." : "")
                 font.pixelSize: 15; color: "#c3d0df"
                 wrapMode: Text.WordWrap; Layout.fillWidth: true
             }

@@ -184,6 +184,11 @@ is the owner's call; wait for the sketches before changing anything).
       opened with "It's a game" installs into the games space, and `windows-games` reads the
       Start-menu and desktop shortcuts it made and adds app menu entries that run
       `kantan-windows game` (shortcut reader checked against real shortcuts written by Wine).
+      The chooser shows three ways for a game (Proton marked, Wine, Real Windows) and remembers
+      the choice per file (`~/.config/kantanos/windows-open.json`); the right-click menu picks
+      another way or asks again. A program started directly (double-click on an NTFS drive, where
+      every file is runnable, went to plain Wine through binfmt) now opens the chooser
+      (`windows-direct`); the binfmt change is **not yet seen working on a real PC**.
       Ideas: spot game setup programs by themselves; offer "Play as a game" for games already
       installed with Quick start; show these games in Steam's Game Mode (games-sync).
 - [x] **Anti-cheat games:** "Windows" tile on the start screen (only on PCs with Windows), app
