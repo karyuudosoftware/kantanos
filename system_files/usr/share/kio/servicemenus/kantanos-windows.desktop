@@ -1,9 +1,14 @@
 [Desktop Entry]
 Type=Service
 MimeType=application/x-ms-dos-executable;application/x-msdownload;application/x-msi;application/vnd.microsoft.portable-executable;application/x-msdos-program;
-Actions=quick;windows
+Actions=game;quick;windows
 X-KDE-Submenu=Open this Windows program
 X-KDE-StartupNotify=false
+
+[Desktop Action game]
+Name=Play as a game (with Proton)
+Icon=applications-games
+Exec=kantan-windows game %f
 
 [Desktop Action quick]
 Name=Quick start (with Wine)
