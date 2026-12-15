@@ -109,6 +109,10 @@ case "${1:-}" in
         if [ "$rc" -ne 0 ] && [ $((SECONDS - began)) -lt 20 ]; then
             say "$(basename "$file") didn't start as a game. Double-click it again and pick another way."
         fi
+        # A setup program just installed a game? Proton puts nothing in the app menu, so
+        # KantanOS does (and takes away the entries of games that were uninstalled).
+        new=$(KANTAN_GAMES_PREFIX="$games" /usr/libexec/kantanos/windows-games shortcuts 2>/dev/null | head -1)
+        [ -n "$new" ] && say "$new is ready. Find it in the app menu or with search."
         exit "$rc"
         ;;
     setup)

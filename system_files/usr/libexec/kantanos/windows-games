@@ -1,0 +1,250 @@
+#!/usr/bin/python3
+"""KantanOS: app menu entries for Windows games installed with "Play it here" (Proton).
+
+Proton, unlike Wine, puts nothing in the app menu when a game's setup program makes its
+Start-menu and desktop shortcuts. This reads those shortcuts (.lnk) in the games space and
+gives each game an app menu entry that starts it with `kantan-windows game`. Entries whose
+game is gone (uninstalled) are removed again.
+
+  windows-games shortcuts     add new entries, remove dead ones; prints what was added
+  windows-games --self-test
+"""
+import hashlib
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+
+XDG_DATA = os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share"))
+PREFIX = os.environ.get("KANTAN_GAMES_PREFIX", os.path.join(XDG_DATA, "kantanos", "windows-games"))
+APPS = os.path.join(XDG_DATA, "applications")
+ICONS = os.path.join(XDG_DATA, "kantanos", "windows-games-icons")
+MARK = "kantanos-game-"
+# Shortcuts a setup program adds next to the game that nobody wants in the app menu.
+NOT_A_GAME = re.compile(r"(?i)unins|uninstall|remove|readme|read me|manual|help|website|web site|"
+                        r"licen[cs]e|support|register|update|redist|directx|vcredist|dotnet")
+
+
+def read_shortcut(data):
+    """(target, arguments, working folder) of a Windows shortcut file, as Windows paths.
+    Raises ValueError when it isn't one or has no file target."""
+    if len(data) < 0x4C or data[:4] != b"\x4c\x00\x00\x00":
+        raise ValueError("not a shortcut")
+    flags = struct.unpack_from("<I", data, 0x14)[0]
+    pos = 0x4C
+    if flags & 0x01:                                   # the target as a list of items: skipped
+        pos += 2 + struct.unpack_from("<H", data, pos)[0]
+    target = ""
+    if flags & 0x02:                                   # the target as a path
+        size, header, _f, _vol, base, _net, suffix = struct.unpack_from("<7I", data, pos)
+
+        def text(off, wide=False):
+            if not off:
+                return ""
+            start = pos + off
+            if wide:
+                end = start
+                while data[end:end + 2] not in (b"\x00\x00", b""):
+                    end += 2
+                return data[start:end].decode("utf-16-le", "replace")
+            return data[start:data.index(b"\x00", start)].decode("cp1252", "replace")
+        if header >= 0x24:
+            wbase, wsuffix = struct.unpack_from("<2I", data, pos + 0x1C)
+            target = text(wbase, True) + text(wsuffix, True)
+        if not target:
+            target = text(base) + text(suffix)
+        pos += size
+    strings = {}
+    for bit, key in ((0x04, "name"), (0x08, "relative"), (0x10, "folder"), (0x20, "arguments"), (0x40, "icon")):
+        if flags & bit:
+            count = struct.unpack_from("<H", data, pos)[0]
+            pos += 2
+            if flags & 0x80:
+                strings[key] = data[pos:pos + count * 2].decode("utf-16-le", "replace")
+                pos += count * 2
+            else:
+                strings[key] = data[pos:pos + count].decode("cp1252", "replace")
+                pos += count
+    strings = {k: v.split("\0")[0] for k, v in strings.items()}     # Wine counts the closing zero in
+    if not target and strings.get("folder") and strings.get("relative"):
+        target = strings["folder"].rstrip("\\") + "\\" + strings["relative"].rsplit("\\", 1)[-1]
+    if not target:
+        raise ValueError("no file target")
+    return target, strings.get("arguments", ""), strings.get("folder", "")
+
+
+def unix_path(win_path, prefix=None):
+    """A C:\\ path inside the games space as a real file path (Windows ignores upper and lower
+    case; KantanOS doesn't), or None when it isn't there."""
+    m = re.match(r"(?i)^c:[\\/](.*)$", win_path)
+    if not m:
+        return None
+    here = os.path.join(prefix or PREFIX, "drive_c")
+    for part in re.split(r"[\\/]+", m.group(1)):
+        if not part:
+            continue
+        try:
+            names = os.listdir(here)
+        except OSError:
+            return None
+        match = part if part in names else next((n for n in names if n.lower() == part.lower()), None)
+        if match is None:
+            return None
+        here = os.path.join(here, match)
+    return here
+
+
+def shortcut_files(prefix=None):
+    """Every shortcut in the games space's Start menus and desktops."""
+    c = os.path.join(prefix or PREFIX, "drive_c")
+    roots = [os.path.join(c, "ProgramData", "Microsoft", "Windows", "Start Menu")]
+    users = os.path.join(c, "users")
+    try:
+        for user in sorted(os.listdir(users)):
+            roots += [os.path.join(users, user, "Desktop"),
+                      os.path.join(users, user, "AppData", "Roaming", "Microsoft", "Windows", "Start Menu")]
+    except OSError:
+        pass
+    found = []
+    for root in roots:
+        for folder, _dirs, files in os.walk(root):
+            found += [os.path.join(folder, f) for f in sorted(files) if f.lower().endswith(".lnk")]
+    return found
+
+
+def quoted(arg):
+    """One argument of a .desktop Exec line."""
+    return '"' + re.sub(r'(["`$\\])', r"\\\1", arg).replace("%", "%%") + '"'
+
+
+def game_icon(exe, key):
+    """The game's own picture, when the tools to read it are there; a games icon otherwise."""
+    if shutil.which("wrestool") and shutil.which("icotool"):
+        try:
+            os.makedirs(ICONS, exist_ok=True)
+            ico, png = os.path.join(ICONS, key + ".ico"), os.path.join(ICONS, key + ".png")
+            subprocess.run(["wrestool", "-x", "-t", "14", "-o", ico, exe], capture_output=True, timeout=20)
+            if os.path.isfile(ico) and os.path.getsize(ico):
+                out = subprocess.run(["icotool", "-l", ico], capture_output=True, text=True, timeout=20).stdout
+                sizes = [(int(w) * int(b), i) for i, w, b in
+                         re.findall(r"--index=(\d+) --width=(\d+) .*?--bit-depth=(\d+)", out)]
+                if sizes:
+                    subprocess.run(["icotool", "-x", "-i", max(sizes)[1], "-o", png, ico],
+                                   capture_output=True, timeout=20)
+                    if os.path.isfile(png) and os.path.getsize(png):
+                        return png
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return "applications-games"
+
+
+def sync(prefix=None, apps=None):
+    """Adds app menu entries for new game shortcuts and removes entries whose game is gone.
+    Returns the names added."""
+    apps = apps or APPS
+    wanted = {}
+    for lnk in shortcut_files(prefix):
+        name = os.path.splitext(os.path.basename(lnk))[0]
+        try:
+            with open(lnk, "rb") as f:
+                target, arguments, _folder = read_shortcut(f.read())
+        except (OSError, ValueError, struct.error):
+            continue
+        exe = unix_path(target, prefix)
+        if not exe or not exe.lower().endswith(".exe") or NOT_A_GAME.search(name) \
+                or NOT_A_GAME.search(os.path.basename(exe)) or "/windows/" in exe.lower().replace(os.sep, "/"):
+            continue
+        key = hashlib.sha1((exe + "\0" + arguments).encode()).hexdigest()[:12]
+        wanted.setdefault(key, (name, exe, arguments))       # Start menu and desktop: one entry
+    os.makedirs(apps, exist_ok=True)
+    have = {f[len(MARK):-len(".desktop")] for f in os.listdir(apps)
+            if f.startswith(MARK) and f.endswith(".desktop")}
+    for key in have - set(wanted):
+        os.unlink(os.path.join(apps, MARK + key + ".desktop"))
+    added = []
+    for key in sorted(set(wanted) - have):
+        name, exe, arguments = wanted[key]
+        line = "kantan-windows game " + quoted(exe) + (" " + arguments.replace("%", "%%") if arguments else "")
+        with open(os.path.join(apps, MARK + key + ".desktop"), "w", encoding="utf-8") as f:
+            f.write("[Desktop Entry]\nType=Application\n"
+                    f"Name={name}\nComment=Windows game\nExec={line}\nIcon={game_icon(exe, key)}\n"
+                    "Categories=Game;\nTerminal=false\nStartupNotify=true\n")
+        added.append(name)
+    if (added or have - set(wanted)) and shutil.which("update-desktop-database"):
+        subprocess.run(["update-desktop-database", apps], capture_output=True)
+    return added
+
+
+def make_shortcut(target, arguments="", wide=True):
+    """A shortcut file like the ones setup programs write (for the self-test)."""
+    base = target.encode("cp1252") + b"\0"
+    info = struct.pack("<7I", 0x1C + len(base) + 1, 0x1C, 1, 0, 0x1C, 0, 0x1C + len(base)) + base + b"\0"
+    flags = 0x02 | (0x20 if arguments else 0) | (0x80 if wide else 0)
+    out = b"\x4c\x00\x00\x00" + b"\0" * 16 + struct.pack("<I", flags) + b"\0" * (0x4C - 0x18) + info
+    if arguments:
+        out += struct.pack("<H", len(arguments)) + (arguments.encode("utf-16-le") if wide else arguments.encode("cp1252"))
+    return out
+
+
+def self_test():
+    import tempfile
+    assert read_shortcut(make_shortcut("C:\\Games\\Fun\\fun.exe", "-windowed")) == ("C:\\Games\\Fun\\fun.exe", "-windowed", "")
+    assert read_shortcut(make_shortcut("C:\\a.exe", "-x", wide=False))[1] == "-x"
+    assert read_shortcut(make_shortcut("C:\\a.exe", "-x\0"))[1] == "-x"          # as Wine writes them
+    for bad in (b"", b"MZ" * 60, make_shortcut("C:\\a.exe")[:0x30]):
+        try:
+            read_shortcut(bad)
+            raise AssertionError("accepted a broken shortcut")
+        except (ValueError, struct.error):
+            pass
+    assert quoted('/a b/c"$d.exe') == '"/a b/c\\"\\$d.exe"'
+    with tempfile.TemporaryDirectory() as tmp:
+        prefix, apps = os.path.join(tmp, "p"), os.path.join(tmp, "apps")
+        c = os.path.join(prefix, "drive_c")
+        game = os.path.join(c, "Program Files (x86)", "Fun Game")
+        menu = os.path.join(c, "ProgramData", "Microsoft", "Windows", "Start Menu", "Programs", "Fun Game")
+        desk = os.path.join(c, "users", "steamuser", "Desktop")
+        for d in (game, menu, desk, os.path.join(c, "windows")):
+            os.makedirs(d)
+        for exe in ("Fun.exe", "unins000.exe"):
+            open(os.path.join(game, exe), "wb").write(b"MZ")
+        open(os.path.join(c, "windows", "notepad.exe"), "wb").write(b"MZ")
+
+        def put(folder, name, target, arguments=""):
+            open(os.path.join(folder, name), "wb").write(make_shortcut(target, arguments))
+        put(menu, "Fun Game.lnk", "c:\\program files (x86)\\FUN GAME\\fun.exe")       # Windows ignores case
+        put(desk, "Fun Game.lnk", "c:\\program files (x86)\\FUN GAME\\fun.exe")
+        put(menu, "Uninstall Fun Game.lnk", "C:\\Program Files (x86)\\Fun Game\\unins000.exe")
+        put(menu, "Notepad.lnk", "C:\\windows\\notepad.exe")
+        put(menu, "Gone.lnk", "C:\\nowhere\\gone.exe")
+        open(os.path.join(menu, "Broken.lnk"), "wb").write(b"junk")
+        assert unix_path("C:\\PROGRAM FILES (X86)\\fun game\\FUN.EXE", prefix) == os.path.join(game, "Fun.exe")
+        assert unix_path("D:\\x.exe", prefix) is None
+        assert sync(prefix, apps) == ["Fun Game"]
+        entries = os.listdir(apps)
+        assert len(entries) == 1, entries
+        text = open(os.path.join(apps, entries[0]), encoding="utf-8").read()
+        assert f'Exec=kantan-windows game "{os.path.join(game, "Fun.exe")}"\n' in text and "Name=Fun Game\n" in text
+        assert sync(prefix, apps) == [] and os.listdir(apps) == entries          # nothing twice
+        os.unlink(os.path.join(game, "Fun.exe"))                                  # uninstalled
+        assert sync(prefix, apps) == [] and os.listdir(apps) == []
+    print("ok")
+    return 0
+
+
+def main():
+    args = sys.argv[1:]
+    if args[:1] == ["--self-test"]:
+        return self_test()
+    if args[:1] == ["shortcuts"]:
+        for name in sync():
+            print(name)
+        return 0
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

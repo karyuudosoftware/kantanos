@@ -2,7 +2,7 @@
   {
     "id": "2026-12-15-windows-games",
     "title": "Windows games play on this PC's graphics card",
-    "text": "Double-click a Windows game and KantanOS now offers \"Play it here\": the game runs with Proton, the helper Steam uses, at full speed on this PC's own graphics card, instead of in Real Windows, which has no graphics card and is far too slow for games. If KantanOS doesn't spot that a program is a game, press \"It's a game\". The first game downloads Proton once (about 1 GB)."
+    "text": "Double-click a Windows game and KantanOS now offers \"Play it here\": the game runs with Proton, the helper Steam uses, at full speed on this PC's own graphics card, instead of in Real Windows, which has no graphics card and is far too slow for games. If KantanOS doesn't spot that a program is a game, press \"It's a game\"; that works for a game's setup program too, and the installed game then appears in the app menu. The first game downloads Proton once (about 1 GB)."
   },
   {
     "id": "2026-12-14-setup-programs",

@@ -180,10 +180,12 @@ is the owner's call; wait for the sketches before changing anything).
       files next to it) and offers "Play it here" = `kantan-windows game` (Proton through
       `umu-run`, own space in `~/.local/share/kantanos/windows-games`) instead of Real Windows, which
       has no graphics card. "It's a game" does the same for a game it didn't spot. Logic and window
-      tested off the PC; **not yet tried with real Proton on the real PC**. Still to do: a game's
-      *setup program* picked as "It's a game" installs into the games space but gets no app menu
-      entry (Proton makes none): read the new Start-menu shortcuts and add entries that run
-      `kantan-windows game`.
+      tested off the PC; **not yet tried with real Proton on the real PC**. A game's *setup program*
+      opened with "It's a game" installs into the games space, and `windows-games` reads the
+      Start-menu and desktop shortcuts it made and adds app menu entries that run
+      `kantan-windows game` (shortcut reader checked against real shortcuts written by Wine).
+      Ideas: spot game setup programs by themselves; offer "Play as a game" for games already
+      installed with Quick start; show these games in Steam's Game Mode (games-sync).
 - [x] **Anti-cheat games:** "Windows" tile on the start screen (only on PCs with Windows), app
       menu entry and Welcome → Games: Windows starts once (firmware BootNext), no password.
 - [ ] **Anti-cheat games on KantanOS itself** (Easy Anti-Cheat for Linux, version 2): a game
