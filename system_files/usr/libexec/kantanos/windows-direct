@@ -1,0 +1,20 @@
+#!/usr/bin/bash
+# KantanOS: what Linux runs when a Windows program (.exe) is started directly, as if it were
+# a Linux program. That happens when someone double-clicks a game on a Windows-formatted
+# drive: every file there counts as "a program that can run", so Files starts it without
+# asking KantanOS how. Left alone, Linux hands the file to plain Wine, which is the slowest
+# way to run a game and skips the "Play it here / Quick start / Real Windows" choice.
+# (Registered in place of /usr/bin/wine in /usr/lib/binfmt.d by build.sh.)
+#
+# From a terminal, from a script that passes options, or from inside KantanOS's own Windows
+# helpers, it stays plain Wine, as before.
+file="${1:-}"
+[ $# -gt 0 ] && shift
+wine="${KANTAN_DIRECT_WINE:-/usr/bin/wine}"
+chooser="${KANTAN_DIRECT_CHOOSER:-/usr/bin/kantan-windows}"
+if [ -n "${KANTAN_WINDOWS_DIRECT:-}" ] || [ $# -gt 0 ] || [ -t 0 ] || [ -t 1 ] \
+   || [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || [ ! -x "$chooser" ]; then
+    exec "$wine" "$file" "$@"
+fi
+export KANTAN_WINDOWS_DIRECT=1
+exec "$chooser" run "$file"

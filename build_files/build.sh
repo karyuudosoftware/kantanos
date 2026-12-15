@@ -31,6 +31,12 @@ python3 -c "import PySide6.QtQuick"
 
 # Windows programs (kantan-windows): Wine with its .NET and web-view helpers.
 dnf5 -y install wine wine-mono mingw32-wine-gecko mingw64-wine-gecko
+# A Windows program started directly (a game double-clicked on a Windows-formatted drive, where
+# every file counts as runnable) would go straight to plain Wine. Send it to KantanOS's "how
+# should I open this?" window instead (/usr/libexec/kantanos/windows-direct).
+WINE_BINFMT=$(grep -l ':/usr/bin/wine:' /usr/lib/binfmt.d/*.conf)
+sed -i 's|:/usr/bin/wine:|:/usr/libexec/kantanos/windows-direct:|' $WINE_BINFMT
+grep -q ':MZ::/usr/libexec/kantanos/windows-direct:' $WINE_BINFMT
 # Windows virtual machine (/usr/libexec/kantanos/windows-vm): QEMU run by the user, a software
 # TPM chip, the setup window, and xorriso for the answers disc. Secure Boot firmware
 # (edk2-ovmf) and the Remote Desktop client (freerdp) are already in the base.
