@@ -3,6 +3,7 @@ Type=Service
 MimeType=application/x-shellscript;text/x-shellscript;application/x-executable;
 Actions=kantanosRunInstaller
 X-KDE-Priority=TopLevel
+X-KDE-StartupNotify=false
 
 [Desktop Action kantanosRunInstaller]
 Name=Run installer as administrator (trusted makers only)

@@ -502,8 +502,11 @@ def save_record(rec):
     if not rec["files"]:
         return
     os.makedirs(RECORDS, exist_ok=True)
-    with open(os.path.join(RECORDS, rec["name"] + ".json"), "w") as f:
+    os.chmod(RECORDS, 0o755)
+    path = os.path.join(RECORDS, rec["name"] + ".json")
+    with open(path, "w") as f:
         json.dump(rec, f, indent=1)
+    os.chmod(path, 0o644)
 
 
 def records():
@@ -528,15 +531,42 @@ def leftovers(name):
     places = ["/etc", "/etc/systemd/system", "/etc/xdg/autostart", os.path.realpath("/opt"), "/var/opt",
               LOCAL, LOCAL + "/bin", LOCAL + "/share", LOCAL + "/share/applications"]
     found = []
+    # the whole name: dwagent → dwagent, dwagent.service, dwagent_systray.desktop,
+    # kantanos-found-dwagent.desktop; but google ↛ google-cloud-sdk, node22 ↛ node22-stock
+    whole = re.compile(r"(^|[-_.])" + re.escape(name) + r"($|[._])")
     for d in places:
         try:
             for n in os.listdir(d):
                 p = os.path.join(d, n)
-                if name in n.lower() and p not in known and p not in found:
+                if whole.search(n.lower()) and p not in known and p not in found:
                     found.append(p)
         except OSError:
             pass
     return found
+
+
+def by_hand():
+    """Programs in /opt that no record knows: installed earlier without KantanOS (by hand, or by a
+    setup program run some other way). [(name, folder, leftovers)] for the Setup programs window,
+    where they can be put aside. Folders a system package made (links into /usr) are left out."""
+    known = set()
+    for r in records():
+        known.update(r.get("files", []))
+        known.update(r.get("dirs", []))
+    out, seen = [], set()
+    for d in dict.fromkeys([os.path.realpath("/opt"), "/var/opt"]):
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for n in names:
+            p = os.path.join(d, n)
+            if (n.startswith(".") or os.path.islink(p) or not os.path.isdir(p) or p in known
+                    or len(n) < 3 or n.lower() in seen):
+                continue
+            seen.add(n.lower())
+            out.append((n, p, leftovers(n.lower())))
+    return out
 
 
 def root_cleanup(name, paths):
@@ -872,11 +902,20 @@ def window(argv):
         elif r.startswith("stale:"):
             bar.hide()
             state["stale"] = json.loads(r.split(":", 1)[1])
-            head.setText(f"An earlier install of {name} got in the way")
-            sub.setText("The installer thinks it's already installed, but the program isn't there. Some "
-                        "files from an earlier try are left over:<br>" +
-                        "<br>".join(f"• {p}" for p in state["stale"][:8]) +
-                        "<br><br>KantanOS can put them aside (not delete them) and try again.")
+            there = [p for p in state["stale"] if os.path.isdir(p) and not p.startswith("/etc")]
+            listed = "<br>".join(f"• {p}" for p in state["stale"][:8])
+            if there:
+                head.setText(f"{name} is already on this PC")
+                sub.setText(f"It was installed earlier without KantanOS, so its installer stopped. Its files:"
+                            f"<br>{listed}<br><br>You can keep it as it is: it's listed under app menu → "
+                            "<b>Setup programs</b>, where you can also remove it. Or click <b>Clean up and "
+                            "retry</b>: KantanOS puts the old copy aside (it isn't deleted) and installs "
+                            f"{name} fresh.")
+            else:
+                head.setText(f"An earlier install of {name} got in the way")
+                sub.setText("The installer thinks it's already installed, but the program isn't there. Some "
+                            f"files from an earlier try are left over:<br>{listed}"
+                            "<br><br>KantanOS can put them aside (not delete them) and try again.")
             retry.show()
         elif code in (126, 127) and not r:
             bar.hide()
@@ -941,6 +980,8 @@ def window(argv):
     retry.clicked.connect(clean_then_retry)
     go.clicked.connect(lambda: start([SELF, "--root-run", script] + args))
     win.show()
+    win.raise_()
+    win.activateWindow()
     shot = os.environ.get("KANTAN_WINDOW_SHOT", "")          # tests: "path:seconds"
     if shot:
         from PySide6.QtCore import QTimer
@@ -970,8 +1011,9 @@ def manage():
             if w:
                 w.deleteLater()
         recs = records()
+        found = by_hand()
         lay.addWidget(QLabel("<b>Programs installed from setup files (.sh, .run)</b>" if recs else
-                             "No programs have been installed from setup files."))
+                             "No programs have been installed from setup files through KantanOS yet."))
         for r in recs:
             box = QWidget()
             h = QHBoxLayout(box)
@@ -984,6 +1026,37 @@ def manage():
             h.addWidget(t, 1)
             h.addWidget(b)
             lay.addWidget(box)
+        if found:
+            lab = QLabel("<br><b>Also on this PC</b> (installed without KantanOS, in /opt)")
+            lab.setTextFormat(Qt.RichText)
+            lay.addWidget(lab)
+        for n, folder, left in found:
+            box = QWidget()
+            h = QHBoxLayout(box)
+            h.setContentsMargins(0, 6, 0, 6)
+            extra = len([p for p in left if p != folder])
+            t = QLabel(f"<b>{n}</b><br><small>{folder}" + (f" · and {extra} more of its files" if extra else "")
+                       + "</small>")
+            t.setTextFormat(Qt.RichText)
+            b = QPushButton(QIcon.fromTheme("edit-delete"), "Remove")
+            b.clicked.connect(lambda _=False, n=n, left=left: put_aside(n, left))
+            h.addWidget(t, 1)
+            h.addWidget(b)
+            lay.addWidget(box)
+        lay.addStretch(1)
+        win.adjustSize()
+
+    def put_aside(n, left):
+        if QMessageBox.question(win, "Remove", f"Remove {n} from this PC?\n\nIts files are put aside in "
+                                f"{CAPTURE} (not deleted), and anything of it that runs in the background "
+                                "is stopped.") != QMessageBox.Yes:
+            return
+        p = sh(["pkexec", SELF, "--root-cleanup", n.lower()] + left)
+        if RESULT + " cleaned" not in p.stdout:
+            QMessageBox.warning(win, "Remove", f"{n} couldn't be removed.\n\n{p.stdout[-600:]}")
+        sh(["update-desktop-database", LOCAL + "/share/applications"])
+        sh(["kbuildsycoca6"])
+        fill()
 
     def remove(n):
         if QMessageBox.question(win, "Uninstall", f"Remove {n} from this PC?") != QMessageBox.Yes:
@@ -995,6 +1068,13 @@ def manage():
         fill()
     fill()
     win.show()
+    win.raise_()
+    win.activateWindow()
+    shot = os.environ.get("KANTAN_WINDOW_SHOT", "")          # tests: "path:seconds"
+    if shot:
+        from PySide6.QtCore import QTimer
+        path, secs = shot.rsplit(":", 1)
+        QTimer.singleShot(int(float(secs) * 1000), lambda: (win.grab().save(path), app.quit()))
     return app.exec()
 
 
@@ -1016,6 +1096,19 @@ def self_test():
     m = dict(moves_for([("/usr/share/zz-not-here/sub/a.py", "/usr/local/share/zz-not-here/sub/a.py")]))
     assert m["/usr/share/zz-not-here"] == "/usr/local/share/zz-not-here", m
     assert "/usr/share" not in m
+    import tempfile
+    t = tempfile.mkdtemp()
+    for n in ("dwagent", "dwagent.service", "dwagent_systray.desktop", "google", "google-cloud-sdk", "node22-stock"):
+        open(os.path.join(t, n), "w").close()
+    global LOCAL
+    keep, LOCAL = LOCAL, t
+    try:
+        mine = lambda n: sorted(os.path.basename(x) for x in leftovers(n) if x.startswith(t + "/"))
+        assert mine("dwagent") == ["dwagent", "dwagent.service", "dwagent_systray.desktop"], mine("dwagent")
+        assert mine("google") == ["google"], mine("google")
+    finally:
+        LOCAL = keep
+        shutil.rmtree(t)
     assert slug("dwagent.sh") == "dwagent" and slug("My Tool-2.1_x86_64.run") == "my-tool"
     assert CACHES.search("share/applications/mimeinfo.cache") and not CACHES.search("share/applications/a.desktop")
     for s in (SYSTEMCTL_SHIM, BLOCK_SHIM, RPM_SHIM):
@@ -1042,9 +1135,23 @@ def main():
         return root_uninstall(a[1])
     if a[0] == "--scan":
         return scan()
-    if a[0] == "--manage":
-        return manage()
-    return window(a)
+    try:
+        if a[0] == "--manage":
+            return manage()
+        return window(a)
+    except Exception:
+        import traceback
+        err = traceback.format_exc()
+        note = os.path.expanduser("~/.cache/kantanos/script-install.log")
+        try:
+            os.makedirs(os.path.dirname(note), exist_ok=True)
+            with open(note, "a") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + " ".join(sys.argv) + "\n" + err + "\n")
+        except OSError:
+            pass
+        sh(["kdialog", "--title", TITLE, "--error",
+            "The installer window couldn't open.\n\nWhat went wrong is noted in " + note])
+        raise
 
 
 if __name__ == "__main__":
