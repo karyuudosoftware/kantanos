@@ -5,6 +5,9 @@ A window asks, in plain words, which way to open it:
   Quick start   with Wine, right on KantanOS (starts in seconds; works with many programs)
   Real Windows  in the Windows virtual machine (works with almost everything; set up once)
 The best choice is marked: Real Windows once it is set up, Quick start before that.
+A game is different: Real Windows has no graphics card, so a game crawls there. When the file
+looks like a game, the first choice becomes "Play it here" (Proton, on this PC's own graphics
+card) and is always the marked one. "It's a game" picks that way for a game KantanOS didn't spot.
 
   windows-open FILE           ask, then open FILE that way
   windows-open --self-test
@@ -48,8 +51,40 @@ def vm_state():
     return "setup", ""
 
 
+# What gives a game away. Inside the program: the Windows parts it asks for to draw 3D or read a
+# game controller. Next to it: the files game engines (and programs drawn like games) come with.
+GAME_PARTS = re.compile(rb"(?i)\b(d3d8|d3d9|d3d10|d3d10_1|d3d11|d3d12|ddraw|dinput8?|xinput[0-9_]+|"
+                        rb"opengl32|vulkan-1|xaudio2_[0-9]|steam_api(64)?|sdl2|sdl3|glfw3?)\.dll(?![a-z0-9])")
+GAME_FILES = {"unityplayer.dll", "gameassembly.dll", "steam_api.dll", "steam_api64.dll", "d3dcompiler_47.dll",
+              "libglesv2.dll", "sdl2.dll", "sdl3.dll", "openal32.dll", "fmod.dll", "fmodex.dll", "fmodstudio.dll",
+              "physx3_x64.dll", "bink2w64.dll", "xinput1_3.dll", "d3dx9_43.dll", "love.dll", "data.win",
+              "rgss3a", "nw.pak"}
+GAME_SCAN_BYTES = 96 * 1024 * 1024     # the list of parts is near the start; huge files are not read whole
+
+
+def looks_like_game(path):
+    """True when a Windows program looks like a game: it needs a graphics card, which Real
+    Windows doesn't have. Setup programs don't show it; the "It's a game" button is for those."""
+    if not path.lower().endswith(".exe"):
+        return False
+    try:
+        if any(f.lower() in GAME_FILES for f in os.listdir(os.path.dirname(path) or ".")):
+            return True
+        import mmap
+        with open(path, "rb") as f:
+            size = min(os.fstat(f.fileno()).st_size, GAME_SCAN_BYTES)
+            if not size:
+                return False
+            with mmap.mmap(f.fileno(), size, access=mmap.ACCESS_READ) as m:
+                return GAME_PARTS.search(m) is not None
+    except (OSError, ValueError):
+        return False
+
+
 def command(how, path):
     """What to run for a choice."""
+    if how == "game":
+        return ["kantan-windows", "game", path]
     if how == "quick":
         return ["kantan-windows", "wine", path]
     if how == "windows":
@@ -61,6 +96,22 @@ def self_test():
     assert command("quick", "/a b.exe") == ["kantan-windows", "wine", "/a b.exe"]
     assert command("windows", "/x.msi") == ["kantan-windows", "vm", "run-file", "/x.msi"]
     assert command("cancel", "/x.msi") is None
+    assert command("game", "/g.exe") == ["kantan-windows", "game", "/g.exe"]
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        def make(folder, name, data=b"MZ plain"):
+            os.makedirs(os.path.join(tmp, folder), exist_ok=True)
+            with open(os.path.join(tmp, folder, name), "wb") as f:
+                f.write(data)
+            return os.path.join(tmp, folder, name)
+        assert not looks_like_game(make("a", "setup.exe"))
+        assert not looks_like_game(make("a", "empty.exe", b""))
+        assert looks_like_game(make("b", "shooter.exe", b"MZ" + b"\0" * 5000 + b"KERNEL32.dll\0D3D11.dll\0"))
+        assert looks_like_game(make("c", "pad.exe", b"MZ user32.dll\0XINPUT1_4.dll\0"))
+        assert not looks_like_game(make("d", "notes.exe", b"MZ myd3d11xdll and d3d11.dllx"))
+        make("e", "UnityPlayer.dll")
+        assert looks_like_game(make("e", "island.exe"))
+        assert not looks_like_game(make("b", "shooter.msi", b"D3D11.dll\0"))
     assert vm_state()[0] in ("ready", "installing", "setup", "cannot")
     assert os.path.isfile(os.path.join(STORE, "qml", "WindowsOpen.qml"))
     assert os.path.isfile(os.path.join(LOOKS, OUTFIT, "full", "idle.png"))
@@ -116,6 +167,9 @@ def main():
     ctx.setContextProperty("fileName", os.path.basename(path))
     ctx.setContextProperty("vmState", os.environ.get("KANTAN_VM_STATE", state))      # tests can pick
     ctx.setContextProperty("vmReason", reason)
+    game = os.environ.get("KANTAN_IS_GAME")                                           # tests can pick
+    ctx.setContextProperty("isGame", game == "1" if game else looks_like_game(path))
+    ctx.setContextProperty("canBeGame", path.lower().endswith(".exe"))
     ctx.setContextProperty("kanchanPic", pic)
     engine.load(QUrl.fromLocalFile(os.path.join(STORE, "qml", "WindowsOpen.qml")))
     if not engine.rootObjects():

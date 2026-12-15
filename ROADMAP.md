@@ -175,6 +175,15 @@ is the owner's call; wait for the sketches before changing anything).
       (openMSX with C-BIOS), ZX Spectrum (Fuse); a folder per computer in `~/Vintage`.
       VM-tested: DOS, Amiga, Atari ST, Spectrum. Still to try: a real Windows 95/98 install,
       the Mac with a real ROM, C64 and MSX.
+- [~] **Windows games from a file** (a game that isn't from Steam, Heroic or Lutris): double-click
+      the .exe and the chooser spots a game (the 3D and controller parts it asks for, or game-engine
+      files next to it) and offers "Play it here" = `kantan-windows game` (Proton through
+      `umu-run`, own space in `~/.local/share/kantanos/windows-games`) instead of Real Windows, which
+      has no graphics card. "It's a game" does the same for a game it didn't spot. Logic and window
+      tested off the PC; **not yet tried with real Proton on the real PC**. Still to do: a game's
+      *setup program* picked as "It's a game" installs into the games space but gets no app menu
+      entry (Proton makes none): read the new Start-menu shortcuts and add entries that run
+      `kantan-windows game`.
 - [x] **Anti-cheat games:** "Windows" tile on the start screen (only on PCs with Windows), app
       menu entry and Welcome → Games: Windows starts once (firmware BootNext), no password.
 - [ ] **Anti-cheat games on KantanOS itself** (Easy Anti-Cheat for Linux, version 2): a game

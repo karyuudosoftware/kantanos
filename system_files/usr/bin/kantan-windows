@@ -6,6 +6,8 @@
 #   kantan-windows run <file.exe|file.msi>          ask how to open it: Quick start (Wine) or
 #                                                     Real Windows (/usr/libexec/kantanos/windows-open)
 #   kantan-windows wine <file.exe|file.msi> [args]  install or start a Windows program with Wine
+#   kantan-windows game <file.exe> [args]            play a Windows game with Proton (the helper
+#                                                     Steam uses), on this PC's own graphics card
 #   kantan-windows setup                              create the Windows space (automatic)
 #   kantan-windows c-drive                            open C: in Files
 #   kantan-windows settings                           Wine settings (Windows version, drives)
@@ -79,6 +81,36 @@ case "${1:-}" in
             *)     exec wine "$file" "$@" ;;
         esac
         ;;
+    game)
+        # Games need more than plain Wine: Proton (through umu-run, part of Bazzite) draws
+        # Direct3D with the graphics card and knows game controllers. Games get a Windows
+        # space of their own, because Proton and Wine cannot share one.
+        shift
+        file="${1:-}"
+        [ -n "$file" ] && [ -f "$file" ] || { echo "usage: kantan-windows game <file.exe>"; exit 2; }
+        shift
+        runner="${KANTAN_GAME_RUNNER:-umu-run}"
+        case "${file,,}" in
+            *.exe) ;;
+            *) exec "$0" wine "$file" "$@" ;;
+        esac
+        command -v "$runner" >/dev/null || exec "$0" wine "$file" "$@"
+        data="${XDG_DATA_HOME:-$HOME/.local/share}"
+        games="${KANTAN_GAMES_PREFIX:-$data/kantanos/windows-games}"
+        if [ ! -d "$data/umu" ]; then
+            say "Getting this PC ready for Windows games. The first time, this downloads about 1 GB and can take a few minutes. The game starts by itself after that."
+        fi
+        mkdir -p "$games"
+        file=$(realpath "$file")
+        cd "$(dirname "$file")" || exit 1      # games look for their files next to themselves
+        began=$SECONDS
+        WINEPREFIX="$games" GAMEID="${GAMEID:-umu-default}" PROTONPATH="${PROTONPATH:-GE-Proton}" "$runner" "$file" "$@"
+        rc=$?
+        if [ "$rc" -ne 0 ] && [ $((SECONDS - began)) -lt 20 ]; then
+            say "$(basename "$file") didn't start as a game. Double-click it again and pick another way."
+        fi
+        exit "$rc"
+        ;;
     setup)
         setup
         ;;
@@ -118,7 +150,7 @@ case "${1:-}" in
         exec /usr/libexec/kantanos/windows-vm "$@"
         ;;
     *)
-        echo "usage: kantan-windows run <file> | wine <file> | setup | c-drive | settings | install-notepadpp | vm"
+        echo "usage: kantan-windows run <file> | wine <file> | game <file> | setup | c-drive | settings | install-notepadpp | vm"
         exit 2
         ;;
 esac

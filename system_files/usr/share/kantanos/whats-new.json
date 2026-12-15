@@ -1,5 +1,10 @@
 [
   {
+    "id": "2026-12-15-windows-games",
+    "title": "Windows games play on this PC's graphics card",
+    "text": "Double-click a Windows game and KantanOS now offers \"Play it here\": the game runs with Proton, the helper Steam uses, at full speed on this PC's own graphics card, instead of in Real Windows, which has no graphics card and is far too slow for games. If KantanOS doesn't spot that a program is a game, press \"It's a game\". The first game downloads Proton once (about 1 GB)."
+  },
+  {
     "id": "2026-12-14-setup-programs",
     "title": "Setup programs install properly",
     "text": "Double-click a maker's setup program (.sh or .run), or right-click it in Files and choose \"Run installer as administrator\": it now installs on KantanOS itself, appears in the app menu, starts its tray icon and background service, and stays through updates and undo. KantanOS keeps its own system safe while it runs. If an earlier try left files behind, \"Clean up and retry\" puts them aside. Remove these programs again from Setup programs in the app menu. Programs you copy into /opt get an app menu entry by themselves."
