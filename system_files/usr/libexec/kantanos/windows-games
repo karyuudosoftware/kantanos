@@ -223,13 +223,15 @@ def self_test():
         assert unix_path("C:\\PROGRAM FILES (X86)\\fun game\\FUN.EXE", prefix) == os.path.join(game, "Fun.exe")
         assert unix_path("D:\\x.exe", prefix) is None
         assert sync(prefix, apps) == ["Fun Game"]
-        entries = os.listdir(apps)
+        def made():                      # update-desktop-database adds a file of its own
+            return [f for f in os.listdir(apps) if f.startswith(MARK)]
+        entries = made()
         assert len(entries) == 1, entries
         text = open(os.path.join(apps, entries[0]), encoding="utf-8").read()
         assert f'Exec=kantan-windows game "{os.path.join(game, "Fun.exe")}"\n' in text and "Name=Fun Game\n" in text
-        assert sync(prefix, apps) == [] and os.listdir(apps) == entries          # nothing twice
+        assert sync(prefix, apps) == [] and made() == entries                    # nothing twice
         os.unlink(os.path.join(game, "Fun.exe"))                                  # uninstalled
-        assert sync(prefix, apps) == [] and os.listdir(apps) == []
+        assert sync(prefix, apps) == [] and made() == []
     print("ok")
     return 0
 
