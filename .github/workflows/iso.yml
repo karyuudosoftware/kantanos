@@ -33,10 +33,11 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache \
                       /usr/local/share/boost /usr/local/share/powershell /usr/share/swift
           sudo docker image prune -af || true
-          # podman keeps images on the big scratch disk
-          sudo mkdir -p /mnt/containers /mnt/kantan-iso /mnt/out
-          printf '[storage]\ndriver = "overlay"\ngraphroot = "/mnt/containers"\nrunroot = "/run/containers/storage"\n' \
-            | sudo tee /etc/containers/storage.conf
+          # podman keeps images on the big scratch disk. Its folder keeps its usual name
+          # (/var/lib/containers/storage) and only sits on /mnt: the ISO builder runs podman
+          # again inside a container, and podman refuses storage that was made under another name.
+          sudo mkdir -p /mnt/containers /mnt/kantan-iso /mnt/out /var/lib/containers/storage
+          sudo mount --bind /mnt/containers /var/lib/containers/storage
           df -h / /mnt
 
       - name: Build the ISO
