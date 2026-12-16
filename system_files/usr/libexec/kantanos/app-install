@@ -532,16 +532,18 @@ def flatpak_info(path):
             title = sec.get("Title", "") or app_id.rsplit(".", 1)[-1] or title
         except (configparser.Error, OSError, UnicodeDecodeError):
             pass
-    # -y, not --noninteractive: an app file from a website needs the PC's password (Flatpak asks
-    # for it itself), and --noninteractive forbids asking, so the install was refused outright
-    # ("InstallBundle not allowed for user", seen 2026-12-15 with the ArtCraft launcher).
+    # An app file from a website needs the PC's password. Flatpak asking for it by itself was
+    # refused outright with --noninteractive ("InstallBundle not allowed for user", ArtCraft
+    # launcher, 2026-12-15), and with -y no password box came up either on a fresh install
+    # (2026-12-16). pkexec shows the same password box as Setup programs, which works; flatpak
+    # then runs as the administrator, so nothing in it has to ask.
     if low.endswith(".flatpakref"):
-        cmd = ["flatpak", "install", "--system", "-y", "--from", path]
+        cmd = ["pkexec", "flatpak", "install", "--system", "-y", "--noninteractive", "--from", path]
     elif low.endswith(".flatpakrepo"):
         remote = slug_of(plain_name(path)) or "extra"
-        cmd = ["flatpak", "remote-add", "--system", "--if-not-exists", "--from", remote, path]
+        cmd = ["pkexec", "flatpak", "remote-add", "--system", "--if-not-exists", "--from", remote, path]
     else:
-        cmd = ["flatpak", "install", "--system", "-y", "--bundle", path]
+        cmd = ["pkexec", "flatpak", "install", "--system", "-y", "--noninteractive", "--bundle", path]
     return title, app_id, cmd
 
 
@@ -819,7 +821,8 @@ def window(argv):
                 elif any(w in text for w in ("could not resolve", "couldn't resolve", "network", "timed out")):
                     done(False, f"{title} couldn't be installed", "The internet connection didn't answer. "
                          "Check you're online, then try again.")
-                elif "not authorized" in text or "authentication" in text or "not allowed for user" in text:
+                elif code in (126, 127) or "not authorized" in text or "authentication" in text \
+                        or "not allowed for user" in text:     # pkexec: 126 box closed, 127 refused
                     done(False, f"{title} wasn't installed", "The PC's password wasn't given, so nothing was changed.")
                 else:
                     done(False, f"{title} couldn't be installed", "Nothing on the PC was changed. "
@@ -1199,9 +1202,9 @@ def self_test():
     assert not_needed("NVIDIA-Linux-x86_64-580.95.run") and not not_needed("game-installer.run")
     assert ARCH_PKG.search("yay-12.4-1-x86_64.pkg.tar.zst") and TARBALL.search("a.tar.zst")
     t, i, c = flatpak_info("/nope/org.example.App.flatpakref")
-    assert c[:3] == ["flatpak", "install", "--system"] and "--from" in c
+    assert c[:4] == ["pkexec", "flatpak", "install", "--system"] and "--from" in c
     assert "--bundle" in flatpak_info("/x/app.flatpak")[2]
-    assert all("--noninteractive" not in flatpak_info(f)[2] for f in ("/x/a.flatpak", "/x/a.flatpakref"))
+    assert all(flatpak_info(f)[2][0] == "pkexec" for f in ("/x/a.flatpak", "/x/a.flatpakref", "/x/a.flatpakrepo"))
     print("ok")
 
 
