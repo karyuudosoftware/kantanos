@@ -9,8 +9,8 @@ import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
-from PySide6.QtCore import QObject, Signal, Slot
-from PySide6.QtGui import QImage
+from PySide6.QtCore import QObject, QUrl, Signal, Slot
+from PySide6.QtGui import QDesktopServices, QImage
 
 import storelib as S
 
@@ -171,7 +171,11 @@ class Store(QObject):
         c = S.card(key)
         cmd = S.install_command(c)
         if c["kind"] == "web":
-            subprocess.Popen(cmd)
+            # Through Qt, not a bare xdg-open: Qt hands the browser this click's permission to
+            # come to the front. Without it the page opens in a browser window that stays
+            # behind the store, and the button looks broken.
+            if not QDesktopServices.openUrl(QUrl(c["url"])):
+                subprocess.Popen(cmd)
         elif cmd:
             self._bg(self._after, key, cmd)
 
