@@ -1,0 +1,52 @@
+#!/usr/bin/bash
+# KantanOS: settings for PCs with 12 GB of memory or less (8 GB is still common), so a few apps
+# at once (Firefox and one more) fit instead of the PC filling up and closing one of them.
+# Runs at every start (kantanos-low-memory.service); PCs with more memory get none of it, and
+# a PC that gets more memory later has it taken away again.
+#
+#   1. The kernel moves idle memory to the squeezed overflow (zram) early and in small pieces,
+#      as phones and Chromebooks do (the thrashing guard for every PC is in tmpfiles.d/kantanos-memory.conf).
+#      The overflow itself is as big as the memory on these PCs: zram-generator.conf.d.
+#   2. Firefox unloads tabs you haven't looked at when memory runs low, and uses fewer helper
+#      processes (/usr/share/kantanos/low-memory/firefox.js).
+#   3. The Files search index keeps file names only, not every file's contents.
+#
+#   low-memory            do it (as root)
+#   low-memory --status   say whether this PC counts as low-memory and what's in place
+set -u
+SHARE=/usr/share/kantanos/low-memory
+FF=/var/lib/flatpak/extension/org.mozilla.firefox.systemconfig/x86_64/stable/defaults/pref
+FF_FILE=$FF/kantanos-low-memory.js
+BALOO=/etc/xdg/baloofilerc
+LIMIT_MIB=12800                     # 12 GB PCs show about 11,700 MiB, 16 GB ones about 15,500
+
+mib=$(awk '/^MemTotal:/ {printf "%d", $2 / 1024}' /proc/meminfo)
+small=0
+[ "${mib:-0}" -gt 0 ] && [ "$mib" -lt $LIMIT_MIB ] && small=1
+
+if [ "${1:-}" = "--status" ]; then
+    echo "Memory: ${mib} MiB. Low-memory settings: $([ $small = 1 ] && echo on || echo off)"
+    echo "  swappiness $(cat /proc/sys/vm/swappiness), page-cluster $(cat /proc/sys/vm/page-cluster)"
+    echo "  overflow (zram): $(zramctl --noheadings --output DISKSIZE,DATA,COMPR 2>/dev/null | head -1)"
+    echo "  Firefox: $([ -f "$FF_FILE" ] && echo "tab unloading on" || echo "Firefox's own defaults")"
+    echo "  Files index: $(grep -q KantanOS "$BALOO" 2>/dev/null && echo "file names only" || echo "Plasma's default")"
+    exit 0
+fi
+
+if [ $small = 1 ]; then
+    # Bazzite's handheld settings for squeezed swap (its desktop editions keep Fedora's 60)
+    sysctl -q -w vm.swappiness=180 vm.page-cluster=0 vm.watermark_boost_factor=0 \
+        vm.watermark_scale_factor=125 || true
+    mkdir -p "$FF"
+    cmp -s "$SHARE/firefox.js" "$FF_FILE" || install -m 0644 "$SHARE/firefox.js" "$FF_FILE"
+    # Only if nobody set up the index another way (/etc is the PC's own)
+    if [ ! -e "$BALOO" ] || grep -q "KantanOS (low-memory)" "$BALOO"; then
+        cmp -s "$SHARE/baloofilerc" "$BALOO" || install -m 0644 "$SHARE/baloofilerc" "$BALOO"
+    fi
+    echo "${mib} MiB of memory: low-memory settings on"
+else
+    rm -f "$FF_FILE"
+    grep -q "KantanOS (low-memory)" "$BALOO" 2>/dev/null && rm -f "$BALOO"
+    echo "${mib} MiB of memory: low-memory settings not needed"
+fi
+exit 0

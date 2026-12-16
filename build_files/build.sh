@@ -236,6 +236,12 @@ systemctl --global enable kantanos-games-sync.path
 systemctl --global enable kantanos-memory-notice.service
 systemctl is-enabled systemd-oomd.service
 
+# PCs with 12 GB of memory or less (8 GB is still common): a bigger squeezed overflow
+# (/usr/lib/systemd/zram-generator.conf.d/20-kantanos.conf), the kernel's swap settings for it,
+# Firefox unloading tabs you aren't using and the Files index keeping names only
+# (/usr/libexec/kantanos/low-memory, at every start; PCs with more memory get none of it).
+systemctl enable kantanos-low-memory.service
+
 # Virus scanning: ClamAV, its list of known viruses kept up to date in the background, and
 # "Scan for viruses" in Files (/usr/libexec/kantanos/virus-scan).
 dnf5 -y install clamav clamav-update

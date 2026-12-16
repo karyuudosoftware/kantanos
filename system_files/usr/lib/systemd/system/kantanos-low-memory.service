@@ -1,0 +1,12 @@
+[Unit]
+Description=KantanOS: settings for PCs with 12 GB of memory or less
+Documentation=file:///usr/libexec/kantanos/low-memory
+After=local-fs.target systemd-sysctl.service
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/kantanos/low-memory
+
+[Install]
+WantedBy=multi-user.target

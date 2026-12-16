@@ -1,0 +1,6 @@
+# KantanOS (low-memory): on PCs with 12 GB of memory or less, the Files search index keeps file
+# names only, not what's inside every document; reading every file's contents took hundreds
+# of MB in the background. Searching by name works as before. Put here by
+# /usr/libexec/kantanos/low-memory; it's removed again if the PC gets more memory.
+[General]
+only basic indexing=true

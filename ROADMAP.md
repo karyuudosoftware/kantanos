@@ -32,6 +32,12 @@ What is done, what is next, and the ideas waiting their turn. Updated as work la
   installers that call dnf/rpm/apt are stopped. Right-click "Run installer as administrator"
   in Files; programs copied into /opt get menu entries. *Tested in a container with a
   dwagent-style script; still to test: the real dwagent.sh, through a reboot and an update.*
+- **PCs with 8 GB of memory (2026-12-16):** at 12 GB or less, `low-memory` (every start) sets
+  swappiness 180 / page-cluster 0 for zram, gives Flathub Firefox tab unloading at 15% / 1 GB
+  free and 4 content processes (systemconfig `defaults/pref`, no "managed" banner), and keeps
+  the Files index to names only; zram is as big as the memory (drop-in). *Not measured on a
+  real 8 GB PC yet. Next ideas if it's still tight: lighter AI model below 12 GB, Steam's
+  web helper, KDE Connect.*
 - **First-start wizard:** Kan-chan's hello page replaces the blank "Before we get started…";
   Kan-chan replaces KDE's mascots on the last page. *If a plasma-setup update breaks these
   overrides (build.sh stops the build), make the hello page a KPackage module of its own.*
