@@ -269,6 +269,13 @@ sample discs (`tools/vm/make-test-isos.sh`).*
       Not tried yet: the RTX 4080 route, the Play Store registration step, ARM APK real-PC run.
 - [x] Notepad++ through Wine (one click in Welcome → Windows). Known Wine bug: its menu bar
       wraps into a column (Wine's own apps are fine); recheck on Wine updates. ArtCraft still to try.
+- [ ] Later / parked: **GPU passthrough for the Windows VM** (VFIO + Looking Glass) on PCs with
+      integrated CPU graphics (or a second PCIe GPU), so KDE stays running on the secondary GPU
+      while the main graphics card passes through dynamically to Windows 11 inside a normal window.
+      Single-GPU passthrough on a CPU without integrated graphics shuts down the entire KDE session
+      and still cannot run kernel anti-cheat games, so Proton ("Play it here"), the seamless Real
+      Windows VM, and dual-boot "Restart into Windows" stay the better choice until a CPU with
+      integrated graphics is installed (or kernel anti-cheat drops the Linux/VM block).
 - [ ] Watch: Mac apps through **Reef** (Cutefish's macOS compatibility layer: its own Mach-O
       loader, Objective-C runtime, AppKit/SwiftUI, no VM). Nov 2026: shown running NetNewsWire,
       Ghostty, CotEditor, Keka; not released, not open source, no date. Intel Mac programs only
@@ -614,12 +621,11 @@ Steps:
       about two-thirds of the memory (only the AI stops, never the PC), and has Kan-chan and the
       Helper say "This PC ran out of memory for the AI. Close a game or the web browser" instead
       of an error. Tested in the image; to try on the 8 GB PC before merging.
-- [ ] **Konsole: Ctrl+C / Ctrl+V copy and paste**, like Windows, instead of Ctrl+Shift+C / V.
+- [x] **Konsole: Ctrl+C / Ctrl+V copy and paste** (2026-12-17), like Windows, instead of Ctrl+Shift+C / V.
       "Stop the running program" (what Ctrl+C means in a terminal) moves to **Ctrl+Break**, as
       in the Windows console, and also to Ctrl+Shift+C for keyboards without a Break key
-      (most laptops). Done in the image's defaults: Konsole shortcuts for Copy (Ctrl+C) and
-      Paste (Ctrl+V), and a KantanOS key layout (keytab) that sends the same stop signal Ctrl+C sends today for
-      Ctrl+Break and Ctrl+Shift+C. Tell people once, in the Welcome Tools help.
+      (most laptops). Shipped in `/etc/xdg/konsolerc`, `/usr/share/konsole/KantanOS.{profile,keytab}`,
+      and `/etc/skel/.local/share/kxmlgui5/konsole/sessionui.rc`.
 - [x] **Updates with a progress window** (`update-window`, Welcome → Check for updates): runs
       the same update as the daily one and shows a progress bar and plain words ("Downloading
       the new KantanOS: 1.2 GB of 1.7 GB", "Updating your apps"), then "Restart to finish" or
