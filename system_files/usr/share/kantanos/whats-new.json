@@ -1,8 +1,8 @@
 [
   {
     "id": "2026-12-17-android-arm-support",
-    "title": "Android apps: phone apps (ARM) now install and run",
-    "text": "Android apps setup now adds Google's ARM translation layer (libndk_translation) inside Waydroid automatically, so ordinary phone .apk files can install and run on this PC instead of failing as ARM-only. PCs that already set up Android get it automatically the next time you install an .apk, without removing your apps."
+    "title": "Android apps back in the menu, with phone-app (ARM) support",
+    "text": "Android apps is back in the app menu and KantanOS Tools, and setup now adds Google's ARM translation layer (libndk_translation) inside Waydroid automatically so ordinary phone .apk files can install and run on this PC. PCs that already set up Android get it automatically the next time you install an .apk, without removing your apps."
   },
   {
     "id": "2026-12-17-kantaniptv-providers-logos",
