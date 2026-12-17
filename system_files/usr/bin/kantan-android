@@ -38,6 +38,20 @@ def is_set_up():
         return False
 
 
+def has_arm_support(cfg_path="/var/lib/waydroid/waydroid.cfg", overlay_dir="/var/lib/waydroid/overlay"):
+    """True if Google's libndk_translation ARM layer is installed and enabled for Waydroid."""
+    if not os.path.isfile(os.path.join(overlay_dir, "system/lib64/libndk_translation.so")):
+        return False
+    if not os.path.isfile(os.path.join(overlay_dir, "system/etc/init/ndk_translation.rc")):
+        return False
+    try:
+        with open(cfg_path, encoding="utf-8", errors="replace") as f:
+            txt = f.read()
+        return "libndk_translation.so" in txt and "arm64-v8a" in txt
+    except OSError:
+        return False
+
+
 def downloaded_mb(root="/var/lib/waydroid"):
     """Megabytes under Waydroid's folder so far (0 if it can't be read)."""
     total = 0
@@ -142,10 +156,38 @@ def notify(text, title="Android apps", actions=()):
         return ""
 
 
+def prepare_apk(path):
+    """Return (apk_path, cleanup_dir, error_text). Unpacks a single-APK .xapk bundle if needed."""
+    if not path.lower().endswith(".xapk"):
+        return os.path.abspath(path), None, ""
+    import tempfile
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as z:
+            apks = [i for i in z.infolist() if not i.is_dir() and i.filename.lower().endswith(".apk")]
+            if not apks:
+                return None, None, "No Android app (.apk) was found inside this .xapk file."
+            if len(apks) > 1:
+                return None, None, ("This .xapk file is split into several parts and can't be installed "
+                                    "directly. Try a single .apk file or install the app from the Play Store.")
+            tmp = tempfile.mkdtemp(prefix="kantanos-xapk-")
+            dest = os.path.join(tmp, os.path.basename(apks[0].filename) or "app.apk")
+            with z.open(apks[0]) as src, open(dest, "wb") as out:
+                shutil.copyfileobj(src, out, length=1 << 16)
+            return dest, tmp, ""
+    except (OSError, zipfile.BadZipFile):
+        return None, None, "This .xapk file looks damaged."
+
+
 def install(paths):
     if not is_set_up():
         notify("Android apps aren't set up yet. The setup window is opening.")
         return setup_window(then_install=paths)
+    if os.uname().machine == "x86_64" and not has_arm_support():
+        notify("Adding support for phone apps (once)…")
+        arm_code, _arm_out = run("pkexec", SETUP, "arm", timeout=300)
+        if arm_code != 0:
+            notify("Couldn't add phone-app support right now; trying to install anyway.")
     if not ensure_running(say=notify):
         notify("Android didn't start. Try again in a minute, or restart the PC.")
         return 1
@@ -153,26 +195,38 @@ def install(paths):
     for path in paths:
         before = app_list() or {}
         name = os.path.basename(path)
-        code, out = run("waydroid", "app", "install", os.path.abspath(path), timeout=300)
-        new = {}
-        end = time.time() + 60
-        while time.time() < end and not new:
-            new = {p: n for p, n in (app_list() or {}).items() if p not in before}
-            if not new:
-                time.sleep(2)
-        if new:
-            pkg, label = next(iter(new.items()))
-            worked += 1
-            write_menu_entry(pkg, label, path)
-            if notify(f"{label or pkg} is installed. It's in your apps menu.", f"Installed: {label or pkg}",
-                      [("open", "Open")]) == "open":
-                subprocess.Popen(["waydroid", "app", "launch", pkg], start_new_session=True)
-        elif code == 0:
-            worked += 1
-            notify(f"{name} was installed (or updated). It's in your apps menu.")
-        else:
-            notify(f"{name} couldn't be installed. It may be for a different kind of phone "
-                   f"(ARM only), or damaged.\n{out.strip()[-200:]}")
+        apk_path, tmp_dir, err = prepare_apk(path)
+        if err:
+            notify(f"{name} couldn't be installed. {err}")
+            continue
+        try:
+            code, out = run("waydroid", "app", "install", apk_path, timeout=300)
+            new = {}
+            end = time.time() + 60
+            while time.time() < end and not new:
+                new = {p: n for p, n in (app_list() or {}).items() if p not in before}
+                if not new:
+                    time.sleep(2)
+            if new:
+                pkg, label = next(iter(new.items()))
+                worked += 1
+                write_menu_entry(pkg, label, apk_path)
+                if notify(f"{label or pkg} is installed. It's in your apps menu.", f"Installed: {label or pkg}",
+                          [("open", "Open")]) == "open":
+                    subprocess.Popen(["waydroid", "app", "launch", pkg], start_new_session=True)
+            elif code == 0:
+                worked += 1
+                notify(f"{name} was installed (or updated). It's in your apps menu.")
+            else:
+                if has_arm_support():
+                    notify(f"{name} couldn't be installed. The file may be damaged or need a different "
+                           f"version of Android.\n{out.strip()[-200:]}")
+                else:
+                    notify(f"{name} couldn't be installed. It may be for a different kind of phone "
+                           f"(ARM only), or damaged.\n{out.strip()[-200:]}")
+        finally:
+            if tmp_dir:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
     return 0 if worked == len(paths) else 1
 
 
@@ -212,7 +266,7 @@ def setup_window(then_install=()):
     lay.addWidget(head)
     intro = QLabel("Run Android apps on this PC, each in its own window, listed in your apps menu like any "
                    "other app. To add one, double-click its .apk file in Files.<br><br>"
-                   "Setting up downloads Android once (about 1 GB).")
+                   "Setting up downloads Android and phone-app support once (about 1 GB).")
     intro.setWordWrap(True)
     intro.setTextFormat(Qt.TextFormat.RichText)
     lay.addWidget(intro)
@@ -233,10 +287,13 @@ def setup_window(then_install=()):
     row = QHBoxLayout()
     close = QPushButton(QIcon.fromTheme("window-close"), "Close")
     close.clicked.connect(w.close)
+    arm_btn = QPushButton(QIcon.fromTheme("download"), "Add phone-app support")
+    arm_btn.setVisible(False)
     go = QPushButton(QIcon.fromTheme("dialog-ok"), "Set up")
     go.setDefault(True)
     row.addStretch(1)
     row.addWidget(close)
+    row.addWidget(arm_btn)
     row.addWidget(go)
     lay.addLayout(row)
     bridge = Bridge(w)
@@ -244,7 +301,8 @@ def setup_window(then_install=()):
     w.chosen = None
 
     def work(kind):
-        p = subprocess.Popen(["pkexec", SETUP, "init", kind], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        cmd = ["pkexec", SETUP, "arm"] if kind == "ARM" else ["pkexec", SETUP, "init", kind]
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              text=True, stdin=subprocess.DEVNULL)
         tail = []
         phase = {"downloading": False}
@@ -265,18 +323,22 @@ def setup_window(then_install=()):
                 bridge.step.emit(line[6:])
         ok = p.wait() == 0
         if ok:
-            bridge.step.emit("Starting Android for the first time…")
+            bridge.step.emit("Starting Android…" if kind == "ARM" else "Starting Android for the first time…")
             ok = ensure_running(wait=300)
         bridge.done.emit(ok, "\n".join(tail))
 
     def done(ok, tail):
         go.setEnabled(True)
+        arm_btn.setEnabled(True)
         if not ok:
-            status_l.setText("<b>That didn't work.</b> Check the internet connection and press Set up to try "
-                             f"again.<br><small>{tail.replace(chr(10), '<br>')}</small>")
+            status_l.setText("<b>That didn't work.</b> Check the internet connection and try again."
+                             f"<br><small>{tail.replace(chr(10), '<br>')}</small>")
             go.setText("Set up")
             return
-        msg = ("<b>Android apps are ready.</b> Double-click an .apk file in Files to install an app; it then "
+        arm_btn.setVisible(False)
+        msg = ("<b>Phone-app support is ready.</b> Double-click an .apk file in Files to install an app; "
+               "it then appears in your apps menu." if w.chosen == "ARM" else
+               "<b>Android apps are ready.</b> Double-click an .apk file in Files to install an app; it then "
                "appears in your apps menu.")
         if w.chosen == "GAPPS":
             code, out = run("pkexec", SETUP, "android-id", timeout=60)
@@ -295,17 +357,25 @@ def setup_window(then_install=()):
 
     bridge.done.connect(done)
 
-    def start():
-        w.chosen = "GAPPS" if gapps.isChecked() else "VANILLA"
+    def start(kind=None):
+        w.chosen = kind or ("GAPPS" if gapps.isChecked() else "VANILLA")
         go.setEnabled(False)
+        arm_btn.setEnabled(False)
         go.setText("Working…")
         status_l.setText("<b>Starting…</b>")
         threading.Thread(target=work, args=(w.chosen,), daemon=True).start()
 
-    go.clicked.connect(start)
+    go.clicked.connect(lambda: start())
+    arm_btn.clicked.connect(lambda: start("ARM"))
     if is_set_up():
-        status_l.setText("Android apps are already set up. Setting up again starts Android afresh "
-                         "(apps you installed are removed).")
+        if os.uname().machine == "x86_64" and not has_arm_support():
+            arm_btn.setVisible(True)
+            status_l.setText("Android apps are already set up, but phone-app support isn't installed yet. "
+                             "Press Add phone-app support to add it without removing your apps, or Set up to "
+                             "start afresh (apps you installed are removed).")
+        else:
+            status_l.setText("Android apps are already set up (with phone-app support). Setting up again "
+                             "starts Android afresh (apps you installed are removed).")
     w.resize(1100, 620)
     w.show()
     w.status_label = status_l
@@ -335,6 +405,34 @@ def self_test():
     entry = open(write_menu_entry("org.example.app", "Example", apk), encoding="utf-8").read()
     assert "Exec=waydroid app launch org.example.app" in entry and "Name=Example" in entry
     assert "NoDisplay" not in entry
+    # ARM translation detection
+    cfg = os.path.join(tmp, "waydroid.cfg")
+    ov = os.path.join(tmp, "overlay")
+    assert not has_arm_support(cfg, ov)
+    os.makedirs(os.path.join(ov, "system/lib64"), exist_ok=True)
+    os.makedirs(os.path.join(ov, "system/etc/init"), exist_ok=True)
+    open(os.path.join(ov, "system/lib64/libndk_translation.so"), "wb").write(b"ELF")
+    open(os.path.join(ov, "system/etc/init/ndk_translation.rc"), "w", encoding="utf-8").write("on early-init\n")
+    open(cfg, "w", encoding="utf-8").write(
+        "[properties]\nro.dalvik.vm.native.bridge = libndk_translation.so\n"
+        "ro.product.cpu.abilist = x86_64,x86,arm64-v8a,armeabi-v7a,armeabi\n"
+    )
+    assert has_arm_support(cfg, ov)
+    # .xapk handling (single APK vs split bundle)
+    p, cdir, err = prepare_apk(apk)
+    assert p == os.path.abspath(apk) and cdir is None and not err
+    xapk1 = os.path.join(tmp, "single.xapk")
+    with zipfile.ZipFile(xapk1, "w") as z:
+        z.writestr("com.example.apk", b"PK-fake")
+    p, cdir, err = prepare_apk(xapk1)
+    assert p and os.path.isfile(p) and cdir and not err
+    shutil.rmtree(cdir, ignore_errors=True)
+    xapk2 = os.path.join(tmp, "split.xapk")
+    with zipfile.ZipFile(xapk2, "w") as z:
+        z.writestr("base.apk", b"1")
+        z.writestr("config.arm64_v8a.apk", b"2")
+    p, cdir, err = prepare_apk(xapk2)
+    assert p is None and "split" in err
     shutil.rmtree(tmp, ignore_errors=True)
     assert os.access(SETUP, os.X_OK) or not os.path.exists("/usr/libexec/kantanos"), SETUP
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

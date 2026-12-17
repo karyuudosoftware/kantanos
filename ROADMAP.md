@@ -245,10 +245,12 @@ sample discs (`tools/vm/make-test-isos.sh`).*
 - [x] `C:\` in the Files sidebar ("C: (Windows)").
 - [x] Android apps through Waydroid: "Android apps" (`kantan-android`, also in Welcome) sets
       it up in one window, with or without the Play Store, choosing the graphics route
-      (direct on AMD/Intel, Bazzite's waydroid-nvidia on NVIDIA, software otherwise) and
-      apps-as-windows. Double-clicking an .apk starts Android if needed, installs it and puts
-      it in the apps menu. VM-tested with F-Droid. Not tried yet: the RTX 4080 route, the
-      Play Store registration step.
+      (direct on AMD/Intel, Bazzite's waydroid-nvidia on NVIDIA, software otherwise), installing
+      Google's `libndk_translation` ARM layer into Waydroid's overlay so ARM/ARM64 phone APKs
+      run on x86_64 PCs (existing setups get it automatically on the next install or via
+      `android-setup arm`), and apps-as-windows. Double-clicking an .apk (or single-APK .xapk)
+      starts Android if needed, installs it and puts it in the apps menu. VM-tested with F-Droid.
+      Not tried yet: the RTX 4080 route, the Play Store registration step, ARM APK real-PC run.
 - [x] Notepad++ through Wine (one click in Welcome → Windows). Known Wine bug: its menu bar
       wraps into a column (Wine's own apps are fine); recheck on Wine updates. ArtCraft still to try.
 - [ ] Watch: Mac apps through **Reef** (Cutefish's macOS compatibility layer: its own Mach-O
