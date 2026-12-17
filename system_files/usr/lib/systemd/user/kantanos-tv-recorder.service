@@ -1,6 +1,8 @@
 [Unit]
 Description=KantanIPTV: records programmes at their times
 After=network-online.target
+# Stay out of memory until the user actually schedules a recording (kantanos-tv-recorder.path wakes it).
+ConditionPathExists=%h/.local/share/kantanos/tv/schedule.json
 
 [Service]
 ExecStart=/usr/bin/python3 /usr/share/kantanos/tv/recorder.py

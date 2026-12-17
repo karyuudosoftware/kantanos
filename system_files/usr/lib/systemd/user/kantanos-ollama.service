@@ -12,7 +12,11 @@ Environment=OLLAMA_MODELS=%h/.local/share/ollama/models
 Environment=OLLAMA_NO_CLOUD=1
 # Use the graphics card through Vulkan (NVIDIA, AMD and Intel)
 Environment=OLLAMA_VULKAN=1
+# Flash Attention + 8-bit KV cache cut the AI's working memory roughly in half
+Environment=OLLAMA_FLASH_ATTENTION=1
+Environment=OLLAMA_KV_CACHE_TYPE=q8_0
 # Unload the model after 10 idle minutes so games get the video memory back
+# (ollama-serve shortens this to 2m on PCs with 12 GB of memory or less)
 Environment=OLLAMA_KEEP_ALIVE=10m
 # One memory size for every app (Helper, Kan-chan, Letters and documents, Picture helper):
 # a request asking for a different size makes Ollama reload the whole model. ollama-serve

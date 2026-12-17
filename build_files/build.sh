@@ -223,8 +223,11 @@ tesseract --list-langs | grep -qx jpn
 
 # KantanIPTV: libmpv draws the picture inside the TV app; ffmpeg (already in Bazzite) records.
 dnf5 -y install mpv-libs
-# The recorder runs for everyone who signs in, idle until something is due.
-systemctl --global enable kantanos-tv-recorder.service
+# The recorder only starts once a recording is scheduled (path unit wakes the service),
+# keeping it out of memory for anyone who hasn't scheduled TV recordings.
+systemctl --global enable kantanos-tv-recorder.service kantanos-tv-recorder.path
+# Stop Waydroid automatically after 20 minutes frozen/idle to return its memory to the PC.
+systemctl --global enable kantanos-android-idle.timer
 
 # Game Mode library sync (/usr/libexec/kantanos/games-sync): games installed in Heroic or Lutris
 # appear in Steam's Game Mode by themselves (watched for every account; idle otherwise).
@@ -242,11 +245,12 @@ systemctl is-enabled systemd-oomd.service
 # (/usr/libexec/kantanos/low-memory, at every start; PCs with more memory get none of it).
 systemctl enable kantanos-low-memory.service
 
-# Virus scanning: ClamAV, its list of known viruses kept up to date in the background, and
-# "Scan for viruses" in Files (/usr/libexec/kantanos/virus-scan).
+# Virus scanning: ClamAV, its list of known viruses updated on a daily timer (0 MB resident
+# between runs), and "Scan for viruses" in Files (/usr/libexec/kantanos/virus-scan).
 dnf5 -y install clamav clamav-update
 sed -i 's/^Example/#Example/' /etc/freshclam.conf 2>/dev/null || true
-systemctl enable clamav-freshclam.service
+systemctl disable clamav-freshclam.service 2>/dev/null || true
+systemctl enable clamav-freshclam-once.timer
 
 # Firewall: the KantanOS zone (only the features that need incoming connections) instead of
 # Fedora Workstation's, which allows every port above 1024 and SSH.
@@ -390,13 +394,15 @@ grep -q '^Name=KantanOS Tools$' /usr/share/applications/io.github.ublue_os.yafti
 # Only KantanOS's own Welcome tour opens at sign-in (/etc/xdg/autostart/kantanos-welcome.desktop);
 # the base image gives every new account an autostart entry for the old one.
 rm -f /etc/skel/.config/autostart/bazzite-portal.desktop
-# The KantanOS App Store (dock icon) replaces Bazaar, Bazzite's app store: still installed (it
-# keeps its update service), just not in the app menu.
+# The KantanOS App Store (dock icon) replaces Bazaar, Bazzite's app store: hide it from the
+# menu and clear its MIME handlers so bazaar-daemon doesn't wake up and camp in RAM (~170 MB).
 f=/usr/share/applications/io.github.kolunmi.Bazaar.desktop
 if [ -f "$f" ]; then
     grep -q '^NoDisplay=' "$f" && sed -i 's/^NoDisplay=.*/NoDisplay=true/' "$f" || sed -i '0,/^\[Desktop Entry\]/{/^\[Desktop Entry\]/a NoDisplay=true
 }' "$f"
+    sed -i '/^MimeType=/d' "$f"
     grep -q '^NoDisplay=true' "$f"
+    ! grep -q '^MimeType=' "$f"
 fi
 # Bazzite's own help pages and forum ("Documentation", "Discourse") would send family members to
 # a gaming distro's docs; KantanOS's help is the Helper and Kan-chan.

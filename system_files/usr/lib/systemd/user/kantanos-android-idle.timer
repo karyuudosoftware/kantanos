@@ -1,0 +1,10 @@
+[Unit]
+Description=KantanOS Android apps: stop Waydroid after 20 idle minutes
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=5min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

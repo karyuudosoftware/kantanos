@@ -1,0 +1,9 @@
+[Unit]
+Description=KantanOS Android apps: stop Waydroid when frozen and idle
+ConditionPathExists=/var/lib/waydroid/waydroid.cfg
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/kantan-android idle-check
+Nice=19
+IOSchedulingClass=idle

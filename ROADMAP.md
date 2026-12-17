@@ -32,12 +32,19 @@ What is done, what is next, and the ideas waiting their turn. Updated as work la
   installers that call dnf/rpm/apt are stopped. Right-click "Run installer as administrator"
   in Files; programs copied into /opt get menu entries. *Tested in a container with a
   dwagent-style script; still to test: the real dwagent.sh, through a reboot and an update.*
-- **PCs with 8 GB of memory (2026-12-16):** at 12 GB or less, `low-memory` (every start) sets
-  swappiness 180 / page-cluster 0 for zram, gives Flathub Firefox tab unloading at 15% / 1 GB
-  free and 4 content processes (systemconfig `defaults/pref`, no "managed" banner), and keeps
-  the Files index to names only; zram is as big as the memory (drop-in). *Not measured on a
-  real 8 GB PC yet. Next ideas if it's still tight: lighter AI model below 12 GB, Steam's
-  web helper, KDE Connect.*
+- **Memory efficiency & PCs with 8–12 GB of memory (2026-12-16, expanded 2026-12-17):**
+  - *Every PC:* system-wide zram/write-back sysctls (`90-kantanos-memory.conf`: `vm.page-cluster=0`,
+    `vm.swappiness=100`, `vm.vfs_cache_pressure=50`, fixed 256 MB / 64 MB dirty write caps to stop
+    USB-copy freezes, `kernel.nmi_watchdog=0`), single-instance App Store, Bazaar MIME handlers
+    cleared so `bazaar-daemon` stays out of RAM, on-demand `kantanos-tv-recorder` (`.path`-activated
+    only when recordings are scheduled), ClamAV virus updates on a daily idle timer instead of a
+    resident daemon, `uupd` at idle I/O/CPU priority, Waydroid auto-stop after 20 min frozen/idle,
+    and Ollama Flash Attention + 8-bit KV cache (`OLLAMA_KV_CACHE_TYPE=q8_0`).
+  - *12 GB or less (`low-memory` at every start):* 100% zram, `swappiness=180`, Firefox tab
+    unloading (15% / 1 GB, 4 processes), Chrome/Chromium/Edge Memory Saver policy, Baloo indexing
+    off (live filename search still works), KWin glass blur/contrast off, journald capped at 32 MB,
+    and lighter local AI (`gemma3:1b` on CPU-only PCs with `OLLAMA_KEEP_ALIVE=2m`).
+  *Still to test on a real 8 GB PC.*
 - **First-start wizard:** Kan-chan's hello page replaces the blank "Before we get started…";
   Kan-chan replaces KDE's mascots on the last page. *If a plasma-setup update breaks these
   overrides (build.sh stops the build), make the hello page a KPackage module of its own.*

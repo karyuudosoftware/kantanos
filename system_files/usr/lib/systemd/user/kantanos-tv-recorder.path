@@ -1,0 +1,9 @@
+[Unit]
+Description=KantanIPTV: start the recorder when a recording is scheduled
+
+[Path]
+PathExists=%h/.local/share/kantanos/tv/schedule.json
+Unit=kantanos-tv-recorder.service
+
+[Install]
+WantedBy=default.target

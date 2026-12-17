@@ -56,8 +56,9 @@ def online_host(cfg):
 
 
 def pick_local_model():
-    """(model, download size) that fits the graphics card: Gemma 3 12B with 14 GB of video
-    memory or more, else Gemma 3 4B. Both read pictures as well as text."""
+    """(model, download size) that fits the graphics card and system memory:
+    Gemma 3 12B with 14 GB+ VRAM, Gemma 3 4B with 6 GB+ VRAM or > 12 GB RAM,
+    else Gemma 3 1B so 8 GB CPU-only PCs stay responsive alongside a browser."""
     vram = 0
     try:
         out = subprocess.run(["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
@@ -72,7 +73,11 @@ def pick_local_model():
                 vram = max(vram, int(open(p).read()) // (1024 * 1024))
             except (OSError, ValueError):
                 pass
-    return ("gemma3:12b", "about 8 GB") if vram >= 14000 else ("gemma3:4b", "about 3 GB")
+    if vram >= 14000:
+        return ("gemma3:12b", "about 8 GB")
+    if vram >= 5500 or not small_pc():
+        return ("gemma3:4b", "about 3 GB")
+    return ("gemma3:1b", "about 1 GB")
 
 
 def local_model(cfg):

@@ -236,6 +236,46 @@ def open_android():
     os.execvp("waydroid", ["waydroid", "show-full-ui"])
 
 
+def idle_check(now=None, state=None, stamp_path=None, timeout_sec=1200, stop_fn=None):
+    """Stop Waydroid after it has stayed FROZEN (no Android windows open) for timeout_sec.
+
+    Returns True if Waydroid was stopped to free its memory, False otherwise.
+    """
+    now = time.time() if now is None else now
+    if stamp_path is None:
+        runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+        stamp_path = os.path.join(runtime, "kantanos-android-frozen-since")
+    st = status() if state is None else state
+    if st.get("Session") != "RUNNING" or st.get("Container") != "FROZEN":
+        try:
+            os.remove(stamp_path)
+        except OSError:
+            pass
+        return False
+    try:
+        with open(stamp_path, encoding="utf-8") as f:
+            since = float(f.read().strip())
+    except (OSError, ValueError):
+        try:
+            os.makedirs(os.path.dirname(stamp_path), exist_ok=True)
+            with open(stamp_path, "w", encoding="utf-8") as f:
+                f.write(str(now))
+        except OSError:
+            pass
+        return False
+    if now - since < timeout_sec:
+        return False
+    try:
+        os.remove(stamp_path)
+    except OSError:
+        pass
+    if stop_fn is not None:
+        stop_fn()
+    else:
+        run("waydroid", "session", "stop", timeout=30)
+    return True
+
+
 # ---- the setup window -------------------------------------------------------------------------
 def setup_window(then_install=()):
     from PySide6.QtCore import QObject, Qt, Signal
@@ -433,6 +473,21 @@ def self_test():
         z.writestr("config.arm64_v8a.apk", b"2")
     p, cdir, err = prepare_apk(xapk2)
     assert p is None and "split" in err
+    # Idle auto-shutdown when Waydroid stays frozen
+    stamp = os.path.join(tmp, "frozen-since")
+    stopped = []
+    assert not idle_check(now=100, state={"Session": "STOPPED"}, stamp_path=stamp, stop_fn=lambda: stopped.append(1))
+    assert not os.path.exists(stamp)
+    assert not idle_check(now=100, state={"Session": "RUNNING", "Container": "FROZEN"}, stamp_path=stamp, stop_fn=lambda: stopped.append(1))
+    assert os.path.exists(stamp) and not stopped
+    assert not idle_check(now=500, state={"Session": "RUNNING", "Container": "FROZEN"}, stamp_path=stamp, stop_fn=lambda: stopped.append(1))
+    assert not stopped
+    assert idle_check(now=1400, state={"Session": "RUNNING", "Container": "FROZEN"}, stamp_path=stamp, stop_fn=lambda: stopped.append(1))
+    assert stopped == [1] and not os.path.exists(stamp)
+    # Active container clears any frozen stamp
+    assert not idle_check(now=2000, state={"Session": "RUNNING", "Container": "FROZEN"}, stamp_path=stamp, stop_fn=lambda: stopped.append(1))
+    assert not idle_check(now=2100, state={"Session": "RUNNING", "Container": "RUNNING"}, stamp_path=stamp, stop_fn=lambda: stopped.append(1))
+    assert not os.path.exists(stamp)
     shutil.rmtree(tmp, ignore_errors=True)
     assert os.access(SETUP, os.X_OK) or not os.path.exists("/usr/libexec/kantanos"), SETUP
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -449,6 +504,10 @@ def main():
         return 0
     if args and args[0] == "setup":
         return setup_window()
+    if args and args[0] == "idle-check":
+        if is_set_up() and shutil.which("waydroid") is not None:
+            idle_check()
+        return 0
     if args and args[0] == "install":
         files = [a for a in args[1:] if a.lower().endswith((".apk", ".xapk")) or os.path.isfile(a)]
         if not files:
