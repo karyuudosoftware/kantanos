@@ -1,0 +1,285 @@
+#!/usr/bin/python3
+"""KantanOS: Connect cloud folders (OneDrive, Google Drive, Dropbox) as normal folders in Files.
+
+Uses rclone (already installed for KantanOS Backups) to sign in through the web browser and
+mount each chosen service under ~/OneDrive, ~/Google Drive, or ~/Dropbox via a systemd user
+service, pinned in Files' sidebar.
+
+  cloud-folders
+  cloud-folders --self-test
+"""
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import urllib.parse
+import xml.etree.ElementTree as ET
+
+SERVICES = (
+    ("onedrive", "OneDrive", "onedrive", "OneDrive", "folder-cloud"),
+    ("gdrive", "Google Drive", "drive", "Google Drive", "folder-cloud"),
+    ("dropbox", "Dropbox", "dropbox", "Dropbox", "folder-cloud"),
+)
+
+
+def remote_name(svc_id):
+    return f"kantan-cloud-{svc_id}"
+
+
+def unit_name(svc_id):
+    return f"kantanos-cloud-{svc_id}.service"
+
+
+def mount_dir(folder_name, home=None):
+    return os.path.join(home or os.path.expanduser("~"), folder_name)
+
+
+def service_unit_text(svc_id, label, folder_name):
+    rname = remote_name(svc_id)
+    return (
+        "[Unit]\n"
+        f"Description=KantanOS Cloud Folder ({label})\n"
+        "After=network-online.target\n\n"
+        "[Service]\n"
+        "Type=notify\n"
+        f'ExecStartPre=/usr/bin/mkdir -p "%h/{folder_name}"\n'
+        f'ExecStart=/usr/bin/rclone mount {rname}: "%h/{folder_name}" '
+        "--vfs-cache-mode writes --vfs-cache-max-age 24h --dir-cache-time 5m --poll-interval 1m\n"
+        f'ExecStop=/usr/bin/fusermount3 -u "%h/{folder_name}"\n'
+        "Restart=on-failure\n"
+        "RestartSec=10\n"
+        "Nice=10\n"
+        "IOSchedulingClass=idle\n\n"
+        "[Install]\n"
+        "WantedBy=default.target\n"
+    )
+
+
+def list_rclone_remotes():
+    try:
+        r = subprocess.run(["rclone", "listremotes"], capture_output=True, text=True, timeout=10)
+        if r.returncode == 0:
+            return {line.strip().rstrip(":") for line in r.stdout.splitlines() if line.strip()}
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return set()
+
+
+BOOKMARK_NS = "http://www.freedesktop.org/standards/desktop-bookmarks"
+ET.register_namespace("bookmark", BOOKMARK_NS)
+ET.register_namespace("kdepriv", "http://www.kde.org/kdepriv")
+ET.register_namespace("mime", "http://www.freedesktop.org/standards/shared-mime-info")
+
+
+def pin_in_files_sidebar(path, label, icon="folder-cloud", add=True, xbel_path=None):
+    """Add or remove a cloud folder bookmark in Dolphin's user-places.xbel."""
+    xbel_path = xbel_path or os.path.join(
+        os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share")), "user-places.xbel"
+    )
+    href = "file://" + urllib.parse.quote(path)
+    if os.path.isfile(xbel_path):
+        try:
+            tree = ET.parse(xbel_path)
+            root = tree.getroot()
+        except ET.ParseError:
+            root = ET.Element("xbel")
+            tree = ET.ElementTree(root)
+    else:
+        if not add:
+            return
+        os.makedirs(os.path.dirname(xbel_path), exist_ok=True)
+        root = ET.Element("xbel")
+        tree = ET.ElementTree(root)
+
+    for bm in list(root.findall("bookmark")):
+        if bm.get("href") == href:
+            root.remove(bm)
+
+    if add:
+        bm = ET.SubElement(root, "bookmark", {"href": href})
+        ET.SubElement(bm, "title").text = label
+        info = ET.SubElement(bm, "info")
+        meta = ET.SubElement(info, "metadata", {"owner": "http://freedesktop.org"})
+        ET.SubElement(meta, f"{{{BOOKMARK_NS}}}icon", {"name": icon})
+
+    tree.write(xbel_path, encoding="utf-8", xml_declaration=True)
+
+
+def connect_service(svc_id, label, backend, folder_name):
+    rname = remote_name(svc_id)
+    r = subprocess.run(["rclone", "config", "create", rname, backend],
+                       capture_output=True, text=True, timeout=300)
+    if r.returncode != 0:
+        return False, (r.stderr or r.stdout or "Sign-in was cancelled or failed.").strip()[-240:]
+    udir = os.path.expanduser("~/.config/systemd/user")
+    os.makedirs(udir, exist_ok=True)
+    with open(os.path.join(udir, unit_name(svc_id)), "w", encoding="utf-8") as f:
+        f.write(service_unit_text(svc_id, label, folder_name))
+    mdir = mount_dir(folder_name)
+    os.makedirs(mdir, exist_ok=True)
+    subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True, timeout=15)
+    s = subprocess.run(["systemctl", "--user", "enable", "--now", unit_name(svc_id)],
+                       capture_output=True, text=True, timeout=30)
+    pin_in_files_sidebar(mdir, label, add=True)
+    if s.returncode != 0:
+        return False, (s.stderr or "Signed in, but the folder didn't mount.").strip()[-240:]
+    return True, f"{label} is connected at {mdir} and pinned in Files."
+
+
+def disconnect_service(svc_id, label, folder_name):
+    uname = unit_name(svc_id)
+    subprocess.run(["systemctl", "--user", "disable", "--now", uname], capture_output=True, timeout=20)
+    upath = os.path.expanduser(f"~/.config/systemd/user/{uname}")
+    if os.path.exists(upath):
+        os.remove(upath)
+    subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True, timeout=15)
+    subprocess.run(["rclone", "config", "delete", remote_name(svc_id)], capture_output=True, timeout=15)
+    mdir = mount_dir(folder_name)
+    subprocess.run(["fusermount3", "-u", mdir], capture_output=True, timeout=10)
+    pin_in_files_sidebar(mdir, label, add=False)
+    return True, f"{label} was disconnected. Your files in the cloud were not touched."
+
+
+def run_ui():
+    from PySide6.QtCore import QObject, Signal
+    from PySide6.QtGui import QFont, QIcon
+    from PySide6.QtWidgets import (
+        QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
+    )
+
+    class Bridge(QObject):
+        done = Signal(bool, str)
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setDesktopFileName("kantanos-cloud-folders")
+    w = QWidget()
+    w.setWindowTitle("Connect cloud folders")
+    w.setWindowIcon(QIcon.fromTheme("folder-cloud", QIcon.fromTheme("folder-remote")))
+    f = w.font()
+    f.setPointSizeF(f.pointSizeF() * 1.2)
+    w.setFont(f)
+
+    lay = QVBoxLayout(w)
+    lay.setContentsMargins(36, 28, 36, 24)
+    lay.setSpacing(14)
+
+    head = QLabel("Connect cloud folders")
+    hf = QFont(w.font())
+    hf.setPointSizeF(hf.pointSizeF() * 1.5)
+    hf.setBold(True)
+    head.setFont(hf)
+    lay.addWidget(head)
+
+    intro = QLabel("Use OneDrive, Google Drive or Dropbox just like normal folders in Files. "
+                   "Press Connect to sign in with your web browser; files stay in the cloud and open on demand.")
+    intro.setWordWrap(True)
+    lay.addWidget(intro)
+
+    rows = {}
+    status_l = QLabel("")
+    status_l.setWordWrap(True)
+    bridge = Bridge(w)
+
+    def refresh():
+        remotes = list_rclone_remotes()
+        for svc_id, label, _backend, folder_name, _icon in SERVICES:
+            connected = remote_name(svc_id) in remotes
+            st_lbl, act_btn, open_btn = rows[svc_id]
+            st_lbl.setText(f"Connected ({mount_dir(folder_name)})" if connected else "Not connected")
+            act_btn.setText("Disconnect" if connected else "Connect")
+            act_btn.setEnabled(True)
+            open_btn.setVisible(connected)
+
+    def on_done(ok, msg):
+        status_l.setText(("<b>" + msg + "</b>") if ok else f"<b>Couldn't finish:</b> {msg}")
+        refresh()
+
+    bridge.done.connect(on_done)
+
+    for svc_id, label, backend, folder_name, icon in SERVICES:
+        box = QFrame()
+        box.setFrameShape(QFrame.Shape.StyledPanel)
+        rlay = QHBoxLayout(box)
+        rlay.setContentsMargins(16, 12, 16, 12)
+        left = QVBoxLayout()
+        title = QLabel(f"<b>{label}</b>")
+        st_lbl = QLabel("Checking…")
+        left.addWidget(title)
+        left.addWidget(st_lbl)
+        rlay.addLayout(left, 1)
+        open_btn = QPushButton("Open folder")
+        open_btn.clicked.connect(lambda _=False, fn=folder_name: subprocess.Popen(["xdg-open", mount_dir(fn)], start_new_session=True))
+        act_btn = QPushButton("Connect")
+
+        def make_click(sid=svc_id, lbl=label, bck=backend, fn=folder_name):
+            def clicked():
+                for _s, (_st, ab, _ob) in rows.items():
+                    ab.setEnabled(False)
+                is_conn = remote_name(sid) in list_rclone_remotes()
+                if is_conn:
+                    status_l.setText(f"Disconnecting {lbl}…")
+                    threading.Thread(target=lambda: bridge.done.emit(*disconnect_service(sid, lbl, fn)), daemon=True).start()
+                else:
+                    status_l.setText(f"Opening your browser to sign in to {lbl}…")
+                    threading.Thread(target=lambda: bridge.done.emit(*connect_service(sid, lbl, bck, fn)), daemon=True).start()
+            return clicked
+
+        act_btn.clicked.connect(make_click())
+        rlay.addWidget(open_btn)
+        rlay.addWidget(act_btn)
+        lay.addWidget(box)
+        rows[svc_id] = (st_lbl, act_btn, open_btn)
+
+    lay.addWidget(status_l)
+    lay.addStretch(1)
+
+    brow = QHBoxLayout()
+    close_btn = QPushButton(QIcon.fromTheme("window-close"), "Close")
+    close_btn.clicked.connect(w.close)
+    brow.addStretch(1)
+    brow.addWidget(close_btn)
+    lay.addLayout(brow)
+
+    if shutil.which("rclone") is None:
+        status_l.setText("<b>rclone is not installed on this PC.</b>")
+        for _st, ab, _ob in rows.values():
+            ab.setEnabled(False)
+    else:
+        refresh()
+
+    w.resize(740, 440)
+    w.show()
+    if "--self-test" in sys.argv:
+        return app, w
+    return app.exec()
+
+
+def self_test():
+    import tempfile
+    txt = service_unit_text("onedrive", "OneDrive", "OneDrive")
+    assert "kantan-cloud-onedrive:" in txt and "--vfs-cache-mode writes" in txt and "IOSchedulingClass=idle" in txt
+    with tempfile.TemporaryDirectory() as tmp:
+        xbel = os.path.join(tmp, "user-places.xbel")
+        pin_in_files_sidebar("/home/test/OneDrive", "OneDrive", add=True, xbel_path=xbel)
+        ET.parse(xbel)  # must be valid XML with bound namespaces
+        data = open(xbel, encoding="utf-8").read()
+        assert "file:///home/test/OneDrive" in data and "OneDrive" in data and "bookmark:icon" in data
+        pin_in_files_sidebar("/home/test/OneDrive", "OneDrive", add=False, xbel_path=xbel)
+        assert "file:///home/test/OneDrive" not in open(xbel, encoding="utf-8").read()
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    _app, w = run_ui()
+    assert w.windowTitle() == "Connect cloud folders"
+    w.close()
+    print("ok")
+
+
+def main():
+    if "--self-test" in sys.argv[1:]:
+        self_test()
+        return 0
+    return run_ui()
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

@@ -330,6 +330,11 @@ screens:
   - title: "Windows"
     description: "Windows programs"
     actions:
+      - id: "winimport"
+        title: "Bring my stuff from Windows"
+        description: "Copy your Documents, Pictures, Music, Videos, Desktop and Chrome or Edge bookmarks from a Windows drive into KantanOS, without overwriting anything already here."
+        default: false
+        script: "nohup setsid /usr/libexec/kantanos/windows-import >&/dev/null"
       - id: "notepadpp"
         title: "Notepad++"
         description: "The Windows Notepad++ text editor, downloaded from its official page and installed in your Windows programs."
@@ -448,6 +453,16 @@ screens:
         description: "Set it up once: choose a USB drive, your NAS, Google Drive or OneDrive, and your documents, photos, music and videos are backed up every 30 minutes, locked with your own backup key. Getting files back is in the same place."
         default: false
         script: "nohup setsid /usr/libexec/kantanos/backup --setup >&/dev/null"
+      - id: "cloudfolders"
+        title: "Connect cloud folders"
+        description: "Use OneDrive, Google Drive or Dropbox just like normal folders in Files, pinned in the sidebar."
+        default: false
+        script: "nohup setsid /usr/libexec/kantanos/cloud-folders >&/dev/null"
+      - id: "printers"
+        title: "Add a printer or scanner"
+        description: "Find a printer or scanner on Wi-Fi or USB, set it up with one click and print a test page."
+        default: false
+        script: "nohup setsid /usr/libexec/kantanos/printer-setup >&/dev/null"
       - id: "virusscan"
         title: "Scan Downloads for viruses"
         description: "Checks your Downloads folder with ClamAV. To check anything else, right-click it in Files and choose Scan for viruses."

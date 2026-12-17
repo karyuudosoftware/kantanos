@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Open disc image
+Name[ja]=ディスクイメージを開く
+Comment=Mount this .iso file as a drive and open it in Files
+Exec=/usr/libexec/kantanos/iso-mount %f
+Icon=media-optical
+NoDisplay=true
+MimeType=application/x-cd-image;application/vnd.efi.iso;

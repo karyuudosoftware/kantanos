@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Task Manager
+Name[ja]=タスクマネージャー
+Comment=See running apps and processor, memory and graphics card use
+Exec=plasma-systemmonitor
+Icon=utilities-system-monitor
+X-KDE-Shortcuts=Ctrl+Shift+Esc

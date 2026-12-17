@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Add a printer or scanner
+Comment=Find a printer or scanner on Wi-Fi or USB, set it up, and print a test page
+Exec=/usr/libexec/kantanos/printer-setup
+Icon=printer
+Categories=Settings;HardwareSettings;
+Keywords=printer;scanner;print;scan;hp;canon;epson;brother;

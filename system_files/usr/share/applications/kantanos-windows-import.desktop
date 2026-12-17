@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Bring my stuff from Windows
+Name[ja]=Windows からデータを移行
+Comment=Copy your files and web bookmarks from a Windows drive
+Exec=/usr/libexec/kantanos/windows-import
+Icon=folder-sync
+Categories=Utility;
+Keywords=windows;import;migrate;files;bookmarks;copy;transfer;

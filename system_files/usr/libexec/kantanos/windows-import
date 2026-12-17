@@ -1,0 +1,393 @@
+#!/usr/bin/python3
+"""KantanOS: Bring my stuff from Windows.
+
+Finds mounted Windows user folders (/run/media/*/*/Users/*, /mnt/*/Users/*), lets the person
+tick which personal folders (Desktop, Documents, Pictures, Music, Videos, Downloads) and
+browser bookmarks (Chrome/Edge) to bring over, and copies them safely without overwriting
+existing files.
+
+  windows-import
+  windows-import --self-test
+"""
+import glob
+import html
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+
+SKIP_USERS = {"all users", "default", "default user", "public", "defaultapppool"}
+FOLDERS = ("Desktop", "Documents", "Pictures", "Music", "Videos", "Downloads")
+BOOKMARK_PATHS = (
+    ("Google Chrome", os.path.join("AppData", "Local", "Google", "Chrome", "User Data", "Default", "Bookmarks")),
+    ("Microsoft Edge", os.path.join("AppData", "Local", "Microsoft", "Edge", "User Data", "Default", "Bookmarks")),
+)
+
+
+def find_windows_users(roots=None):
+    """Return list of (label, user_dir) for Windows user profiles on mounted drives."""
+    if roots is None:
+        roots = glob.glob("/run/media/*/*") + glob.glob("/mnt/*")
+    found = []
+    seen = set()
+    for r in sorted(roots):
+        users_dir = os.path.join(r, "Users")
+        if not os.path.isdir(users_dir):
+            continue
+        drive = os.path.basename(r.rstrip("/")) or r
+        try:
+            entries = sorted(os.listdir(users_dir))
+        except OSError:
+            continue
+        for name in entries:
+            if name.lower() in SKIP_USERS:
+                continue
+            udir = os.path.join(users_dir, name)
+            if not os.path.isdir(udir) or udir in seen:
+                continue
+            if any(os.path.isdir(os.path.join(udir, f)) for f in FOLDERS):
+                seen.add(udir)
+                found.append((f"{name} ({drive})", udir))
+    return found
+
+
+def folder_stats(path):
+    """Return (file_count, total_bytes) for a folder."""
+    count, total = 0, 0
+    for r, _ds, fs in os.walk(path):
+        for f in fs:
+            if f.lower() == "desktop.ini":
+                continue
+            try:
+                total += os.lstat(os.path.join(r, f)).st_size
+                count += 1
+            except OSError:
+                pass
+    return count, total
+
+
+def fmt_size(num):
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if num < 1024 or unit == "TB":
+            return f"{num:.1f} {unit}" if unit != "B" else f"{int(num)} B"
+        num /= 1024.0
+    return f"{num:.1f} TB"
+
+
+def find_bookmark_files(user_dir):
+    out = []
+    for browser, rel in BOOKMARK_PATHS:
+        fp = os.path.join(user_dir, rel)
+        if os.path.isfile(fp):
+            out.append((browser, fp))
+    return out
+
+
+def export_chromium_bookmarks(json_path, html_out, title="Bookmarks from Windows"):
+    """Convert a Chrome/Edge Bookmarks JSON file to standard Netscape HTML bookmarks."""
+    with open(json_path, encoding="utf-8", errors="replace") as f:
+        data = json.load(f)
+
+    lines = [
+        "<!DOCTYPE NETSCAPE-Bookmark-file-1>",
+        '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">',
+        f"<TITLE>{html.escape(title)}</TITLE>",
+        f"<H1>{html.escape(title)}</H1>",
+        "<DL><p>",
+    ]
+
+    def walk(node, indent="  "):
+        ntype = node.get("type")
+        name = html.escape(node.get("name") or "")
+        if ntype == "url" and node.get("url"):
+            url = html.escape(node["url"], quote=True)
+            lines.append(f'{indent}<DT><A HREF="{url}">{name}</A>')
+        elif ntype == "folder":
+            lines.append(f"{indent}<DT><H3>{name}</H3>")
+            lines.append(f"{indent}<DL><p>")
+            for child in node.get("children") or []:
+                walk(child, indent + "  ")
+            lines.append(f"{indent}</DL><p>")
+
+    for root in (data.get("roots") or {}).values():
+        if isinstance(root, dict):
+            walk(root)
+    lines.append("</DL><p>\n")
+    os.makedirs(os.path.dirname(html_out), exist_ok=True)
+    with open(html_out, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+    return html_out
+
+
+def copy_folder_safe(src_dir, dst_dir, on_progress=None):
+    """Copy files from src_dir into dst_dir, never overwriting an existing file.
+    Returns (copied_count, skipped_count, error_count)."""
+    copied, skipped, errors = 0, 0, 0
+    for r, _ds, fs in os.walk(src_dir):
+        rel = os.path.relpath(r, src_dir)
+        target_dir = dst_dir if rel == "." else os.path.join(dst_dir, rel)
+        try:
+            os.makedirs(target_dir, exist_ok=True)
+        except OSError:
+            errors += len(fs)
+            continue
+        for f in fs:
+            if f.lower() == "desktop.ini":
+                continue
+            src = os.path.join(r, f)
+            dst = os.path.join(target_dir, f)
+            if os.path.exists(dst):
+                skipped += 1
+            else:
+                try:
+                    shutil.copy2(src, dst)
+                    copied += 1
+                except OSError:
+                    errors += 1
+            if on_progress:
+                on_progress(f, copied + skipped + errors)
+    return copied, skipped, errors
+
+
+def run_ui():
+    from PySide6.QtCore import QObject, Qt, Signal
+    from PySide6.QtGui import QFont, QIcon
+    from PySide6.QtWidgets import (
+        QApplication, QCheckBox, QComboBox, QFileDialog, QHBoxLayout,
+        QLabel, QProgressBar, QPushButton, QVBoxLayout, QWidget,
+    )
+
+    class Bridge(QObject):
+        progress = Signal(int, int, str)
+        done = Signal(str)
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setDesktopFileName("kantanos-windows-import")
+    w = QWidget()
+    w.setWindowTitle("Bring my stuff from Windows")
+    w.setWindowIcon(QIcon.fromTheme("folder-sync", QIcon.fromTheme("folder")))
+    f = w.font()
+    f.setPointSizeF(f.pointSizeF() * 1.2)
+    w.setFont(f)
+
+    lay = QVBoxLayout(w)
+    lay.setContentsMargins(36, 28, 36, 24)
+    lay.setSpacing(12)
+
+    head = QLabel("Bring my stuff from Windows")
+    hf = QFont(w.font())
+    hf.setPointSizeF(hf.pointSizeF() * 1.5)
+    hf.setBold(True)
+    head.setFont(hf)
+    lay.addWidget(head)
+
+    intro = QLabel("Copy your personal folders and web bookmarks from an attached Windows drive into your "
+                   "KantanOS home folder. Nothing on your Windows drive is changed, and existing files "
+                   "here are never overwritten.")
+    intro.setWordWrap(True)
+    lay.addWidget(intro)
+
+    src_row = QHBoxLayout()
+    combo = QComboBox()
+    browse = QPushButton("Choose folder…")
+    src_row.addWidget(QLabel("Windows account:"))
+    src_row.addWidget(combo, 1)
+    src_row.addWidget(browse)
+    lay.addLayout(src_row)
+
+    checks = {}
+    for name in FOLDERS:
+        cb = QCheckBox(name)
+        cb.setChecked(name in ("Desktop", "Documents", "Pictures", "Music", "Videos"))
+        lay.addWidget(cb)
+        checks[name] = cb
+
+    bm_cb = QCheckBox("Export Chrome / Edge web bookmarks (saved to Documents as an HTML file)")
+    bm_cb.setChecked(True)
+    lay.addWidget(bm_cb)
+
+    bar = QProgressBar()
+    bar.setVisible(False)
+    lay.addWidget(bar)
+
+    status_l = QLabel("")
+    status_l.setWordWrap(True)
+    lay.addWidget(status_l)
+    lay.addStretch(1)
+
+    btn_row = QHBoxLayout()
+    close_btn = QPushButton(QIcon.fromTheme("window-close"), "Close")
+    close_btn.clicked.connect(w.close)
+    go_btn = QPushButton(QIcon.fromTheme("go-next"), "Copy selected")
+    go_btn.setDefault(True)
+    btn_row.addStretch(1)
+    btn_row.addWidget(close_btn)
+    btn_row.addWidget(go_btn)
+    lay.addLayout(btn_row)
+
+    accounts = find_windows_users()
+    for label, path in accounts:
+        combo.addItem(label, path)
+    if not accounts:
+        status_l.setText("No Windows drive found yet. Open your Windows drive once in Files, or press "
+                         "<b>Choose folder…</b> to pick a Windows Users folder.")
+        go_btn.setEnabled(False)
+
+    def refresh_for_selected():
+        udir = combo.currentData()
+        if not udir or not os.path.isdir(udir):
+            go_btn.setEnabled(False)
+            return
+        go_btn.setEnabled(True)
+        for name, cb in checks.items():
+            p = os.path.join(udir, name)
+            exists = os.path.isdir(p)
+            cb.setEnabled(exists)
+            cb.setText(name if exists else f"{name} (not found)")
+            if not exists:
+                cb.setChecked(False)
+        bms = find_bookmark_files(udir)
+        bm_cb.setEnabled(bool(bms))
+        if bms:
+            names = ", ".join(b for b, _ in bms)
+            bm_cb.setText(f"Export web bookmarks ({names}) to Documents")
+        else:
+            bm_cb.setText("No Chrome or Edge bookmarks found")
+            bm_cb.setChecked(False)
+
+    def pick_folder():
+        d = QFileDialog.getExistingDirectory(w, "Choose a Windows user folder (e.g. Users/YourName)")
+        if d:
+            combo.addItem(f"{os.path.basename(d)} ({d})", d)
+            combo.setCurrentIndex(combo.count() - 1)
+            status_l.setText("")
+            refresh_for_selected()
+
+    browse.clicked.connect(pick_folder)
+    combo.currentIndexChanged.connect(lambda _i: refresh_for_selected())
+    refresh_for_selected()
+
+    bridge = Bridge(w)
+    bridge.progress.connect(lambda done, total, txt: (
+        bar.setMaximum(max(1, total)),
+        bar.setValue(min(done, max(1, total))),
+        status_l.setText(txt),
+    ))
+
+    def on_done(msg):
+        go_btn.setEnabled(True)
+        status_l.setText(msg)
+        bar.setValue(bar.maximum())
+
+    bridge.done.connect(on_done)
+
+    def start_copy():
+        udir = combo.currentData()
+        if not udir:
+            return
+        chosen = [n for n, cb in checks.items() if cb.isEnabled() and cb.isChecked()]
+        do_bm = bm_cb.isEnabled() and bm_cb.isChecked()
+        if not chosen and not do_bm:
+            status_l.setText("Tick at least one folder or bookmarks to copy.")
+            return
+        go_btn.setEnabled(False)
+        bar.setVisible(True)
+        bar.setValue(0)
+        status_l.setText("Counting files…")
+
+        def worker():
+            home = os.path.expanduser("~")
+            total = sum(folder_stats(os.path.join(udir, n))[0] for n in chosen)
+            done_so_far = 0
+            tot_copied = tot_skipped = tot_err = 0
+            for n in chosen:
+                src = os.path.join(udir, n)
+                dst = os.path.join(home, n)
+
+                def prog(fname, count, base=done_so_far, folder=n):
+                    bridge.progress.emit(base + count, total, f"Copying {folder}: {fname}")
+
+                c, s, e = copy_folder_safe(src, dst, on_progress=prog)
+                done_so_far += c + s + e
+                tot_copied += c
+                tot_skipped += s
+                tot_err += e
+            bm_notes = []
+            if do_bm:
+                for browser, bp in find_bookmark_files(udir):
+                    safe = browser.lower().replace(" ", "-")
+                    out = os.path.join(home, "Documents", f"Windows-{safe}-bookmarks.html")
+                    try:
+                        export_chromium_bookmarks(bp, out, title=f"{browser} Bookmarks (from Windows)")
+                        bm_notes.append(os.path.basename(out))
+                    except (OSError, ValueError):
+                        tot_err += 1
+            msg = f"<b>Done.</b> Copied {tot_copied} files"
+            if tot_skipped:
+                msg += f" ({tot_skipped} already existed and were kept as-is)"
+            if tot_err:
+                msg += f", {tot_err} couldn't be read"
+            msg += "."
+            if bm_notes:
+                msg += f" Bookmarks saved to Documents ({', '.join(bm_notes)}) — open Firefox → Bookmarks → Import HTML to load them."
+            bridge.done.emit(msg)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    go_btn.clicked.connect(start_copy)
+    w.resize(760, 540)
+    w.show()
+    if "--self-test" in sys.argv:
+        return app, w
+    return app.exec()
+
+
+def self_test():
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        fake_user = os.path.join(tmp, "WinDrive", "Users", "Alex")
+        os.makedirs(os.path.join(fake_user, "Documents"))
+        os.makedirs(os.path.join(tmp, "WinDrive", "Users", "Public", "Documents"))
+        with open(os.path.join(fake_user, "Documents", "hello.txt"), "w", encoding="utf-8") as f:
+            f.write("hi")
+        with open(os.path.join(fake_user, "Documents", "desktop.ini"), "w", encoding="utf-8") as f:
+            f.write("ignore")
+        found = find_windows_users([os.path.join(tmp, "WinDrive")])
+        assert len(found) == 1 and found[0][1] == fake_user, found
+        cnt, sz = folder_stats(os.path.join(fake_user, "Documents"))
+        assert cnt == 1 and sz == 2
+        dst = os.path.join(tmp, "HomeDocs")
+        os.makedirs(dst)
+        open(os.path.join(dst, "keep.txt"), "w", encoding="utf-8").write("existing")
+        c, s, e = copy_folder_safe(os.path.join(fake_user, "Documents"), dst)
+        assert (c, s, e) == (1, 0, 0)
+        assert os.path.isfile(os.path.join(dst, "hello.txt")) and not os.path.exists(os.path.join(dst, "desktop.ini"))
+        c2, s2, e2 = copy_folder_safe(os.path.join(fake_user, "Documents"), dst)
+        assert (c2, s2, e2) == (0, 1, 0)
+        bm_in = os.path.join(tmp, "Bookmarks")
+        with open(bm_in, "w", encoding="utf-8") as f:
+            json.dump({"roots": {"bookmark_bar": {"type": "folder", "name": "Bar", "children": [
+                {"type": "url", "name": "Example", "url": "https://example.com/"}
+            ]}}}, f)
+        bm_out = os.path.join(tmp, "out", "bm.html")
+        export_chromium_bookmarks(bm_in, bm_out)
+        txt = open(bm_out, encoding="utf-8").read()
+        assert "https://example.com/" in txt and "Example" in txt
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    _app, w = run_ui()
+    assert w.windowTitle() == "Bring my stuff from Windows"
+    w.close()
+    print("ok")
+
+
+def main():
+    if "--self-test" in sys.argv[1:]:
+        self_test()
+        return 0
+    return run_ui()
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

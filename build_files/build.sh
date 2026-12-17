@@ -478,6 +478,9 @@ for m in ("application/x-ms-dos-executable", "application/x-msdownload", "applic
     c.set("Default Applications", m, "kantanos-windows-program.desktop")
 # Double-clicking an Android app (.apk) starts Android if needed and installs it (kantan-android).
 c.set("Default Applications", "application/vnd.android.package-archive", "kantanos-android-install.desktop")
+# Double-clicking a disc image (.iso) mounts it as a drive and opens it in Files (like Windows 10/11).
+for m in ("application/x-cd-image", "application/vnd.efi.iso"):
+    c.set("Default Applications", m, "kantanos-iso-mount.desktop")
 # Double-clicking a Linux app installs it the KantanOS way (/usr/libexec/kantanos/app-install):
 # .rpm, AppImage, .deb (Ubuntu box), Arch packages (Arch box), Flatpak files from websites,
 # Snaps (points to the App Store), setup scripts (after "Allow?", in the Ubuntu box) and apps in

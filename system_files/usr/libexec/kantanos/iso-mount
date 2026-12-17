@@ -1,0 +1,81 @@
+#!/usr/bin/python3
+"""KantanOS: double-click a disc image (.iso) to mount it as a drive and open it in Files,
+just like Windows 10/11 (eject it from the Files sidebar when done).
+
+  iso-mount FILE.iso
+  iso-mount --self-test
+"""
+import os
+import re
+import subprocess
+import sys
+
+
+def parse_loop_dev(text):
+    m = re.search(r"(/dev/loop\d+)", text)
+    return m.group(1) if m else ""
+
+
+def parse_mount_point(text):
+    m = re.search(r"Mounted\s+\S+\s+at\s+(.+?)\.?\s*$", text, re.M)
+    if m:
+        return m.group(1).strip()
+    m = re.search(r"already mounted at\s+[`'\"]?([^`'\".\n]+)", text, re.I)
+    return m.group(1).strip() if m else ""
+
+
+def notify(title, body):
+    try:
+        subprocess.run(["notify-send", "-a", "KantanOS", "-i", "media-optical", title, body],
+                       capture_output=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def mount_iso(path):
+    path = os.path.abspath(path)
+    if not os.path.isfile(path):
+        notify("Couldn't open disc image", f"The file {os.path.basename(path)} wasn't found.")
+        return 1
+    r = subprocess.run(["udisksctl", "loop-setup", "-r", "-f", path],
+                       capture_output=True, text=True, timeout=30)
+    out = (r.stdout or "") + "\n" + (r.stderr or "")
+    dev = parse_loop_dev(out)
+    if r.returncode != 0 or not dev:
+        notify("Couldn't open disc image", f"{os.path.basename(path)} couldn't be mounted.\n{out.strip()[-180:]}")
+        return 1
+    m = subprocess.run(["udisksctl", "mount", "-b", dev],
+                       capture_output=True, text=True, timeout=30)
+    mout = (m.stdout or "") + "\n" + (m.stderr or "")
+    mnt = parse_mount_point(mout)
+    if not mnt:
+        f = subprocess.run(["findmnt", "-n", "-o", "TARGET", dev],
+                           capture_output=True, text=True, timeout=10)
+        mnt = f.stdout.strip().splitlines()[0] if f.stdout.strip() else ""
+    if not mnt:
+        notify("Couldn't open disc image", f"{os.path.basename(path)} attached as {dev}, but couldn't be mounted.")
+        return 1
+    subprocess.Popen(["xdg-open", mnt], start_new_session=True)
+    return 0
+
+
+def self_test():
+    assert parse_loop_dev("Mapped file /tmp/test.iso as /dev/loop4.") == "/dev/loop4"
+    assert parse_loop_dev("error") == ""
+    assert parse_mount_point("Mounted /dev/loop4 at /run/media/owain/DISC_IMG.") == "/run/media/owain/DISC_IMG"
+    assert parse_mount_point("Error: /dev/loop4 is already mounted at `/run/media/owain/DISC'.") == "/run/media/owain/DISC"
+    print("ok")
+
+
+def main():
+    if "--self-test" in sys.argv[1:]:
+        self_test()
+        return 0
+    if len(sys.argv) < 2:
+        print("usage: iso-mount FILE.iso", file=sys.stderr)
+        return 2
+    return mount_iso(sys.argv[1])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

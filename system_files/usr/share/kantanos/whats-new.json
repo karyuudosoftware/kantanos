@@ -1,5 +1,10 @@
 [
   {
+    "id": "2026-12-17-windows-friendliness-pack",
+    "title": "Easier when coming from Windows: familiar shortcuts, cloud folders, printers and file import",
+    "text": "Ctrl+Shift+Esc now opens System Monitor (like Task Manager), the terminal copies and pastes with Ctrl+C and Ctrl+V (Ctrl+Break or Ctrl+Shift+C stops a running command), double-clicking an .iso disc image mounts and opens it in Files, and right-clicking a .zip or archive has a top-level \"Extract all…\" choice. Three new helpers are in the app menu and KantanOS Tools: \"Bring my stuff from Windows\" (copies your folders and Chrome/Edge bookmarks safely from a Windows drive), \"Connect cloud folders\" (OneDrive, Google Drive and Dropbox right in Files' sidebar), and \"Add a printer or scanner\" (finds Wi-Fi/USB printers and scanners and prints a test page)."
+  },
+  {
     "id": "2026-12-17-memory-efficiency-pass",
     "title": "Uses less memory on every PC, and much less on 8–12 GB PCs",
     "text": "KantanOS now trims unused background services (Android apps stop automatically after 20 idle minutes, the TV recorder only runs when recordings are scheduled, virus updates run on a daily timer, App Store reuses its open window, and hidden Bazaar stays out of memory), caps file-copy write buffers so slow USB drives don't freeze the desktop, and shrinks the local AI's memory footprint. On PCs with 12 GB of memory or less, Chrome and Edge also put idle tabs to sleep, heavy glass blur and background indexing turn off, and the local AI picks a lighter model."

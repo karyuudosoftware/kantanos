@@ -1,0 +1,7 @@
+<!DOCTYPE gui SYSTEM "kpartgui.dtd">
+<gui name="session" version="37">
+ <ActionProperties scheme="Default">
+  <Action name="edit_copy" shortcut="Ctrl+C; Ctrl+Ins"/>
+  <Action name="edit_paste" shortcut="Ctrl+V; Shift+Ins"/>
+ </ActionProperties>
+</gui>

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Connect cloud folders
+Name[ja]=クラウドフォルダーを接続
+Comment=Use OneDrive, Google Drive or Dropbox as normal folders in Files
+Exec=/usr/libexec/kantanos/cloud-folders
+Icon=folder-cloud
+Categories=Utility;FileTools;
+Keywords=onedrive;google drive;dropbox;cloud;sync;files;

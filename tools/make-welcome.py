@@ -151,6 +151,8 @@ doc += screen("Creative", "Photos, drawing, video and audio", "".join(app(*a) fo
     "xdg-open https://getartcraft.com/"))
 doc += screen("Media & Chat", "Players and messaging", "".join(app(*a) for a in MEDIA + CHAT))
 doc += screen("Windows", "Windows programs", "".join([
+    action("winimport", "Bring my stuff from Windows", "Copy your Documents, Pictures, Music, Videos, Desktop and Chrome or Edge bookmarks from a Windows drive into KantanOS, without overwriting anything already here.",
+           "nohup setsid /usr/libexec/kantanos/windows-import >&/dev/null"),
     action("notepadpp", "Notepad++", "The Windows Notepad++ text editor, downloaded from its official page and installed in your Windows programs.",
            task("Notepad++", "Downloading and installing Notepad++", "Notepad++ is installed. It's in the app menu.",
                 ["kantan-windows", "install-notepadpp"], failed="Notepad++ couldn't be installed")),
@@ -196,6 +198,10 @@ doc += screen("Tools", "Disk space and system helpers", "".join([
            "nohup setsid konsole -e claude >&/dev/null"),
     action("backups", "Back up your files (recommended)", "Set it up once: choose a USB drive, your NAS, Google Drive or OneDrive, and your documents, photos, music and videos are backed up every 30 minutes, locked with your own backup key. Getting files back is in the same place.",
            "nohup setsid /usr/libexec/kantanos/backup --setup >&/dev/null"),
+    action("cloudfolders", "Connect cloud folders", "Use OneDrive, Google Drive or Dropbox just like normal folders in Files, pinned in the sidebar.",
+           "nohup setsid /usr/libexec/kantanos/cloud-folders >&/dev/null"),
+    action("printers", "Add a printer or scanner", "Find a printer or scanner on Wi-Fi or USB, set it up with one click and print a test page.",
+           "nohup setsid /usr/libexec/kantanos/printer-setup >&/dev/null"),
     action("virusscan", "Scan Downloads for viruses", "Checks your Downloads folder with ClamAV. To check anything else, right-click it in Files and choose Scan for viruses.",
            "nohup setsid /usr/libexec/kantanos/virus-scan >&/dev/null"),
     action("viruswatch", "Check new downloads for viruses", "Off unless you turn it on. Each time something finishes downloading it is checked with ClamAV, and you only hear about it when a virus is found. Each check briefly uses about 1 GB of memory, which can slow down an older PC. Here you can turn it on or off.",

@@ -1,0 +1,431 @@
+#!/usr/bin/python3
+"""KantanOS: Add a printer or scanner in plain words.
+
+Finds network and USB printers (driverless IPP Everywhere + CUPS backends) and scanners
+(SANE), adds driverless printers with one click, prints a test page, and offers Skanpage
+for scanning.
+
+  printer-setup
+  printer-setup --add-queue <name> <uri>
+  printer-setup --self-test
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import urllib.parse
+
+ALLOWED_SCHEMES = ("ipp://", "ipps://", "dnssd://", "usb://", "socket://")
+TEST_PAGES = (
+    "/usr/share/cups/data/default-testpage.pdf",
+    "/usr/share/cups/data/testprint",
+)
+
+
+def safe_queue_name(label):
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", (label or "").strip()).strip("_-")
+    return (cleaned[:56] or "Printer")
+
+
+def valid_printer_uri(uri):
+    if not uri or any(c in uri for c in "\r\n\t "):
+        return False
+    return uri.startswith(ALLOWED_SCHEMES)
+
+
+def friendly_uri_name(uri):
+    """Turn a CUPS URI like dnssd://HP%20ENVY%206000._ipp._tcp.local/ into a readable name."""
+    rest = uri.split("://", 1)[1] if "://" in uri else uri
+    host = rest.split("/", 1)[0]
+    host = urllib.parse.unquote(host)
+    host = re.sub(r"\._(ipp|ipps|printer|pdl-datastream)\._tcp.*$", "", host)
+    host = host.replace("?serial=", " ")
+    if uri.startswith("usb://"):
+        parts = [urllib.parse.unquote(p.split("?", 1)[0]) for p in rest.split("/") if p]
+        label = " ".join(parts[:2]).strip()
+        if label:
+            return label
+    return host.strip() or uri
+
+
+def parse_driverless(output):
+    found = []
+    seen = set()
+    for raw in (output or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        # `driverless` prints URIs; `driverless list` prints `"URI" lang "Make Model" "Details"`
+        uri = line.split()[0].strip('"')
+        if not valid_printer_uri(uri) or uri in seen:
+            continue
+        seen.add(uri)
+        found.append((uri, friendly_uri_name(uri), True))
+    return found
+
+
+def parse_lpinfo(output):
+    found = []
+    seen = set()
+    for raw in (output or "").splitlines():
+        parts = raw.strip().split(None, 1)
+        if len(parts) != 2:
+            continue
+        uri = parts[1].strip()
+        if not valid_printer_uri(uri) or uri in seen:
+            continue
+        seen.add(uri)
+        found.append((uri, friendly_uri_name(uri), uri.startswith(("ipp://", "ipps://", "dnssd://"))))
+    return found
+
+
+def parse_lpstat_printers(output):
+    printers = []
+    for raw in (output or "").splitlines():
+        m = re.match(r"^printer\s+(\S+)\s+", raw.strip())
+        if m:
+            printers.append(m.group(1))
+    return printers
+
+
+def parse_scanners(output):
+    scanners = []
+    for raw in (output or "").splitlines():
+        m = re.match(r"^device\s+[`']([^`']+)[`']\s+is\s+a\s+(.+)$", raw.strip())
+        if not m:
+            continue
+        dev_id, desc = m.group(1).strip(), m.group(2).strip()
+        if dev_id.startswith("v4l:") or "webcam" in desc.lower():
+            continue
+        scanners.append((dev_id, desc))
+    return scanners
+
+
+def discover_devices():
+    """Probe installed queues, available printers, and scanners."""
+    existing = []
+    try:
+        r = subprocess.run(["lpstat", "-p"], capture_output=True, text=True, timeout=8)
+        if r.returncode == 0:
+            existing = parse_lpstat_printers(r.stdout)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+    discovered = []
+    seen_uris = set()
+    for cmd, parser in ((["driverless"], parse_driverless), (["lpinfo", "-v"], parse_lpinfo)):
+        if shutil.which(cmd[0]) is None:
+            continue
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+            if r.returncode == 0:
+                for uri, name, driverless_ok in parser(r.stdout):
+                    if uri not in seen_uris:
+                        seen_uris.add(uri)
+                        discovered.append((uri, name, driverless_ok))
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    scanners = []
+    if shutil.which("scanimage"):
+        try:
+            r = subprocess.run(["scanimage", "-L"], capture_output=True, text=True, timeout=15)
+            if r.returncode == 0:
+                scanners = parse_scanners(r.stdout)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    return existing, discovered, scanners
+
+
+def add_queue_privileged(name, uri):
+    """Run as root via pkexec to register a CUPS queue."""
+    qname = safe_queue_name(name)
+    if not valid_printer_uri(uri):
+        print("Unsupported printer address.", file=sys.stderr)
+        return 2
+    r = subprocess.run(
+        ["lpadmin", "-p", qname, "-E", "-v", uri, "-m", "everywhere"],
+        capture_output=True, text=True, timeout=30,
+    )
+    if r.returncode != 0:
+        msg = (r.stderr or r.stdout or "CUPS couldn't add this printer automatically.").strip()
+        print(msg, file=sys.stderr)
+        return 1
+    # Set as default if no default printer is chosen yet.
+    cur = subprocess.run(["lpstat", "-d"], capture_output=True, text=True, timeout=8)
+    if "system default destination:" not in (cur.stdout or ""):
+        subprocess.run(["lpadmin", "-d", qname], capture_output=True, timeout=10)
+    print(qname)
+    return 0
+
+
+def add_printer(name, uri):
+    qname = safe_queue_name(name)
+    try:
+        r = subprocess.run(
+            ["pkexec", "/usr/libexec/kantanos/printer-setup", "--add-queue", qname, uri],
+            capture_output=True, text=True, timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, str(exc)
+    if r.returncode == 0:
+        return True, f"{name} was added and is ready to print."
+    if r.returncode == 126:
+        return False, "Cancelled (the PC's password wasn't given)."
+    err = (r.stderr or r.stdout or "").strip()
+    return False, (
+        "This printer couldn't be set up automatically. Click \"More printer settings…\" below to "
+        f"pick its make and model. ({err[-180:]})" if err else
+        "This printer couldn't be set up automatically. Click \"More printer settings…\" below to pick its make and model."
+    )
+
+
+def print_test_page(queue_name):
+    for path in TEST_PAGES:
+        if os.path.isfile(path):
+            try:
+                r = subprocess.run(["lp", "-d", queue_name, path], capture_output=True, text=True, timeout=15)
+                if r.returncode == 0:
+                    return True, f"Sent a test page to {queue_name}."
+                return False, (r.stderr or r.stdout or "Couldn't send test page.").strip()[-200:]
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                return False, str(exc)
+    return False, "No test page file found on this PC."
+
+
+def scanner_app_command():
+    for cmd in ("skanpage", "simple-scan", "skanlite"):
+        if shutil.which(cmd):
+            return [cmd]
+    try:
+        r = subprocess.run(["flatpak", "info", "org.kde.skanpage"], capture_output=True, timeout=5)
+        if r.returncode == 0:
+            return ["flatpak", "run", "org.kde.skanpage"]
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
+def run_ui():
+    from PySide6.QtCore import QObject, Signal
+    from PySide6.QtGui import QFont, QIcon
+    from PySide6.QtWidgets import (
+        QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
+        QVBoxLayout, QWidget,
+    )
+
+    class Bridge(QObject):
+        discovered = Signal(list, list, list)
+        action_done = Signal(bool, str, bool)
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setDesktopFileName("kantanos-printer-setup")
+    w = QWidget()
+    w.setWindowTitle("Add a printer or scanner")
+    w.setWindowIcon(QIcon.fromTheme("printer", QIcon.fromTheme("preferences-devices-printer")))
+    f = w.font()
+    f.setPointSizeF(f.pointSizeF() * 1.2)
+    w.setFont(f)
+
+    lay = QVBoxLayout(w)
+    lay.setContentsMargins(36, 28, 36, 24)
+    lay.setSpacing(12)
+
+    head = QLabel("Add a printer or scanner")
+    hf = QFont(w.font())
+    hf.setPointSizeF(hf.pointSizeF() * 1.5)
+    hf.setBold(True)
+    head.setFont(hf)
+    lay.addWidget(head)
+
+    intro = QLabel("Turn your printer or scanner on and connect it to the same Wi-Fi (or plug in its USB cable). "
+                   "KantanOS looks for it automatically.")
+    intro.setWordWrap(True)
+    lay.addWidget(intro)
+
+    status_l = QLabel("Looking for printers and scanners…")
+    status_l.setWordWrap(True)
+    lay.addWidget(status_l)
+
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    content = QWidget()
+    cl = QVBoxLayout(content)
+    cl.setContentsMargins(0, 4, 0, 4)
+    cl.setSpacing(10)
+    scroll.setWidget(content)
+    lay.addWidget(scroll, 1)
+
+    tip = QLabel("Older printer not showing up or only has a Windows driver? Click <b>More printer settings…</b> "
+                 "to pick its make and model, or print from Real Windows.")
+    tip.setWordWrap(True)
+    lay.addWidget(tip)
+
+    brow = QHBoxLayout()
+    scan_btn = QPushButton(QIcon.fromTheme("view-refresh"), "Scan again")
+    more_btn = QPushButton(QIcon.fromTheme("configure"), "More printer settings…")
+    more_btn.clicked.connect(lambda: subprocess.Popen(["kcmshell6", "kcm_printer_manager"], start_new_session=True))
+    close_btn = QPushButton(QIcon.fromTheme("window-close"), "Close")
+    close_btn.clicked.connect(w.close)
+    brow.addWidget(scan_btn)
+    brow.addWidget(more_btn)
+    brow.addStretch(1)
+    brow.addWidget(close_btn)
+    lay.addLayout(brow)
+
+    bridge = Bridge(w)
+
+    def clear_content():
+        while cl.count():
+            item = cl.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+
+    def make_card(title_text, subtitle_text, btn_label, callback):
+        box = QFrame()
+        box.setFrameShape(QFrame.Shape.StyledPanel)
+        rl = QHBoxLayout(box)
+        rl.setContentsMargins(14, 10, 14, 10)
+        left = QVBoxLayout()
+        left.addWidget(QLabel(f"<b>{title_text}</b>"))
+        sub = QLabel(subtitle_text)
+        sub.setWordWrap(True)
+        left.addWidget(sub)
+        rl.addLayout(left, 1)
+        btn = QPushButton(btn_label)
+        btn.clicked.connect(callback)
+        rl.addWidget(btn)
+        return box
+
+    def start_scan():
+        scan_btn.setEnabled(False)
+        status_l.setText("Looking for printers and scanners…")
+        threading.Thread(target=lambda: bridge.discovered.emit(*discover_devices()), daemon=True).start()
+
+    def on_action_done(ok, msg, rescan):
+        status_l.setText(("<b>" + msg + "</b>") if ok else f"<b>Note:</b> {msg}")
+        if rescan:
+            start_scan()
+
+    def on_discovered(existing, discovered, scanners):
+        clear_content()
+        scan_btn.setEnabled(True)
+
+        cl.addWidget(QLabel("<b>Ready on this PC</b>"))
+        if existing:
+            for q in existing:
+                cl.addWidget(make_card(
+                    q.replace("_", " "),
+                    "Added and ready to print.",
+                    "Print test page",
+                    lambda _=False, qn=q: threading.Thread(
+                        target=lambda: bridge.action_done.emit(*print_test_page(qn), False), daemon=True
+                    ).start(),
+                ))
+        else:
+            cl.addWidget(QLabel("No printers added yet."))
+
+        cl.addWidget(QLabel("<b>Found on Wi-Fi or USB</b>"))
+        if discovered:
+            for uri, name, driverless_ok in discovered:
+                sub = "Modern printer — ready with one click." if driverless_ok else "Found — click Add to set up."
+                cl.addWidget(make_card(
+                    name,
+                    sub,
+                    "Add printer",
+                    lambda _=False, nm=name, u=uri: (
+                        status_l.setText(f"Adding {nm}…"),
+                        threading.Thread(
+                            target=lambda: bridge.action_done.emit(*add_printer(nm, u), True), daemon=True
+                        ).start(),
+                    ),
+                ))
+        else:
+            cl.addWidget(QLabel("No new printers spotted right now. Make sure the printer is switched on, then press Scan again."))
+
+        cl.addWidget(QLabel("<b>Scanners</b>"))
+        scan_cmd = scanner_app_command()
+        if scanners:
+            for _dev_id, desc in scanners:
+                if scan_cmd:
+                    cl.addWidget(make_card(
+                        desc, "Ready to scan.", "Open Scanner",
+                        lambda _=False, cmd=scan_cmd: subprocess.Popen(cmd, start_new_session=True),
+                    ))
+                else:
+                    cl.addWidget(make_card(
+                        desc, "Scanner found. Install Skanpage to scan pages and photos.", "Install Skanpage",
+                        lambda _=False: subprocess.Popen(
+                            ["/usr/libexec/kantanos/install-window", "install", "org.kde.skanpage", "--name", "Skanpage"],
+                            start_new_session=True,
+                        ),
+                    ))
+        else:
+            cl.addWidget(QLabel("No scanners spotted right now. (Many all-in-one printers include a scanner once connected to Wi-Fi or USB.)"))
+
+        cl.addStretch(1)
+        total = len(existing) + len(discovered) + len(scanners)
+        status_l.setText(f"Found {len(existing)} ready printer(s), {len(discovered)} nearby printer(s), and {len(scanners)} scanner(s)."
+                         if total else "Nothing spotted yet — check that the printer or scanner is switched on and try Scan again.")
+
+    bridge.discovered.connect(on_discovered)
+    bridge.action_done.connect(on_action_done)
+    scan_btn.clicked.connect(start_scan)
+
+    w.resize(780, 560)
+    w.show()
+    if "--self-test" in sys.argv:
+        return app, w
+    start_scan()
+    return app.exec()
+
+
+def self_test():
+    assert safe_queue_name("HP ENVY 6000 series (Wi-Fi)") == "HP_ENVY_6000_series_Wi-Fi"
+    assert valid_printer_uri("ipps://HP%20ENVY.local:631/ipp/print")
+    assert valid_printer_uri("usb://Brother/HL-L2350DW?serial=1234")
+    assert not valid_printer_uri("lpd")
+    assert not valid_printer_uri("file:///etc/passwd")
+    assert not valid_printer_uri("ipp://bad host/print")
+
+    dl = parse_driverless("ipps://Canon%20MF644Cdw._ipps._tcp.local/\n")
+    assert dl == [("ipps://Canon%20MF644Cdw._ipps._tcp.local/", "Canon MF644Cdw", True)], dl
+
+    lp = parse_lpinfo(
+        "network lpd\n"
+        "direct usb://Brother/HL-L2350DW?serial=ABC\n"
+        "network dnssd://HP%20LaserJet%20M404._ipp._tcp.local/\n"
+    )
+    assert len(lp) == 2 and lp[0][1] == "Brother HL-L2350DW" and lp[1][1] == "HP LaserJet M404", lp
+
+    st = parse_lpstat_printers("printer HP_LaserJet is idle.  enabled since Mon\nprinter Canon_MF printing\n")
+    assert st == ["HP_LaserJet", "Canon_MF"], st
+
+    sc = parse_scanners(
+        "device `v4l:/dev/video0' is a Noname Integrated Webcam virtual device\n"
+        "device `airscan:e0:Canon MF644Cdw' is a eSCL Canon MF644Cdw ip=192.168.1.50\n"
+    )
+    assert len(sc) == 1 and "Canon MF644Cdw" in sc[0][1], sc
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    _app, w = run_ui()
+    assert w.windowTitle() == "Add a printer or scanner"
+    w.close()
+    print("ok")
+
+
+def main():
+    if "--self-test" in sys.argv[1:]:
+        self_test()
+        return 0
+    if len(sys.argv) == 4 and sys.argv[1] == "--add-queue":
+        return add_queue_privileged(sys.argv[2], sys.argv[3])
+    return run_ui()
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

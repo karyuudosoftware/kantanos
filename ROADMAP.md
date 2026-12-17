@@ -87,10 +87,17 @@ is the owner's call; wait for the sketches before changing anything).
       explain them and open the right window (`other_linux.py`); never run them.
 - [x] Gaming mice, Logitech wireless, coloured lights: Piper, Solaar, OpenRGB in Welcome → Tools.
 - [x] Office look-alike fonts (Carlito, Caladea). WordCraft (ArtCraft) stays the owner's pick.
-- [ ] Printers and scanners: an "Add a printer or scanner" window (finds it, test page, plain
-      reasons). For old printers with only a Windows driver: PostScript ones ship a .PPD inside the
-      Windows driver that CUPS can use (extract with cabextract/7z); others: Gutenprint/foo2zjs,
-      or print through the Windows VM as a last resort. A general Windows-driver converter isn't possible.
+- [x] Printers and scanners (2026-12-17): "Add a printer or scanner" (`printer-setup`, app menu and
+      KantanOS Tools) discovers Wi-Fi/USB printers (`driverless`, `lpinfo -v`) and scanners
+      (`scanimage -L`), adds driverless printers with one click, prints a test page, installs or
+      opens Skanpage for scanners, and links to KDE Printer settings / Real Windows for older
+      Windows-only models.
+- [x] Windows-friendly shortcuts, files & migration (2026-12-17): `Ctrl+Shift+Esc` opens System
+      Monitor (Task Manager), Konsole uses `Ctrl+C`/`Ctrl+V` for copy/paste (`Ctrl+Break` or
+      `Ctrl+Shift+C` interrupts), double-clicking an `.iso` mounts and opens it in Files
+      (`iso-mount`), right-clicking an archive offers top-level "Extract all…", and "Bring my stuff
+      from Windows" (`windows-import`) copies user folders and Chrome/Edge bookmarks safely from a
+      mounted Windows drive.
 - [ ] Remote help for family PCs: something as easy as DWService (web-based, adding PCs is easy;
       it might charge later). Try a simplified "Let someone help me" (RustDesk with our own
       server, one ID and code on screen) and compare with the owner.
@@ -101,8 +108,10 @@ is the owner's call; wait for the sketches before changing anything).
 - [ ] Parental controls: screen time and app limits per child account that the child can't
       change. A live USB can reset a Linux password, so: disk encryption (a password reset from a
       USB then can't read the drive) + firmware password + boot order locked; say so in plain words.
-- [ ] Cloud folders (Dropbox, OneDrive, Google Drive) as normal folders: Dropbox's own app,
-      OneDriver or the onedrive client, Google Drive through KDE accounts or rclone. iCloud is weak.
+- [x] Cloud folders (2026-12-17): "Connect cloud folders" (`cloud-folders`, app menu and KantanOS
+      Tools) signs into OneDrive, Google Drive or Dropbox via `rclone`, mounts them under
+      `~/OneDrive`, `~/Google Drive` or `~/Dropbox` via systemd user services, and pins them in
+      Files' sidebar. (iCloud remains unsupported.)
 - [ ] Owner to test: screen sharing in Teams for Linux and Discord on Wayland.
 - [ ] Game mods: Vortex under Wine is unreliable; the Nexus Mods App runs on Linux natively.
 
