@@ -23,6 +23,11 @@ import time
 
 # Warn at these (the automatic closing is at swap 85% / heavy stalling for 10 s).
 WARN_SWAP, WARN_AVAIL, WARN_STALL = 0.60, 0.06, 10.0
+# ...but full swap or stalling only counts while memory itself is getting short. The overflow
+# (zram) fills up with idle data from apps that have been open a long time even when half the
+# memory is free, and systemd-oomd only closes anything for swap when memory is short too
+# (under 15% free). A 64 GB PC with 48% free was told "Memory is almost full" (2026-12-17).
+SHORT = 0.25
 # ...and warn again only after memory has properly recovered (or 5 minutes later).
 CLEAR_SWAP, CLEAR_AVAIL, CLEAR_STALL = 0.45, 0.15, 2.0
 REPEAT_AFTER = 300
@@ -92,11 +97,11 @@ def memory_state(meminfo="/proc/meminfo", pressure="/proc/pressure/memory"):
 
 
 def nearly_full(avail, swap, stall):
-    return swap >= WARN_SWAP or avail <= WARN_AVAIL or stall >= WARN_STALL
+    return avail <= WARN_AVAIL or (avail <= SHORT and (swap >= WARN_SWAP or stall >= WARN_STALL))
 
 
 def recovered(avail, swap, stall):
-    return swap < CLEAR_SWAP and avail > CLEAR_AVAIL and stall < CLEAR_STALL
+    return avail > CLEAR_AVAIL and stall < CLEAR_STALL and (swap < CLEAR_SWAP or avail > SHORT + 0.05)
 
 
 def largest_app(root=None, lookup=desktop_name):
@@ -167,7 +172,10 @@ def self_test():
         assert abs(avail - 0.05) < 1e-9 and abs(swap - 0.75) < 1e-9 and stall == 12.5
         assert nearly_full(avail, swap, stall) and not recovered(avail, swap, stall)
         assert not nearly_full(0.40, 0.10, 0.0) and recovered(0.40, 0.10, 0.0)
-        assert nearly_full(0.30, 0.62, 0.0) and nearly_full(0.30, 0.0, 11.0)
+        assert nearly_full(0.20, 0.62, 0.0) and nearly_full(0.20, 0.0, 11.0)
+        # plenty of memory free: a full overflow or one app being held back isn't "memory full"
+        assert not nearly_full(0.48, 0.70, 0.0) and not nearly_full(0.48, 0.10, 15.0)
+        assert recovered(0.48, 0.70, 0.0) and not recovered(0.20, 0.70, 0.0)
         for unit, mem in (("app-flatpak-org.mozilla.firefox-1.scope", 3_000_000_000),
                           ("app-steam@2.service", 1_000_000_000), ("kanchan.scope", 9_000_000_000)):
             os.makedirs(os.path.join(d, "app", unit))
