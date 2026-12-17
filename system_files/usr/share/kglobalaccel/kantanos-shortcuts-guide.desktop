@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Keyboard shortcuts guide
+Comment=Open the KantanOS Keyboard shortcuts cheat sheet
+Exec=/usr/libexec/kantanos/shortcuts-guide
+Icon=preferences-desktop-keyboard-shortcuts
+NoDisplay=true
+X-KDE-Shortcuts=Meta+/,Meta+?

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Memory & performance
+Comment=Choose Low-Memory mode (Automatic, Always on, Always off) or free up idle memory now
+Exec=/usr/libexec/kantanos/low-memory-settings
+Icon=memory
+Categories=Settings;HardwareSettings;
+Keywords=memory;ram;performance;low memory;blur;speed;free ram;

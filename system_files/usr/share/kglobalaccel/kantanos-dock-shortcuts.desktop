@@ -1,0 +1,53 @@
+[Desktop Entry]
+Type=Application
+Name=KantanOS Dock Shortcuts
+Comment=Switch to or launch pinned apps on the KantanOS Dock (Win+1 through Win+9)
+Exec=/usr/libexec/kantanos/dock-activate 1
+Icon=kantanos
+NoDisplay=true
+Actions=Slot1;Slot2;Slot3;Slot4;Slot5;Slot6;Slot7;Slot8;Slot9;
+
+[Desktop Action Slot1]
+Name=Open Dock App 1
+Exec=/usr/libexec/kantanos/dock-activate 1
+X-KDE-Shortcuts=Meta+1
+
+[Desktop Action Slot2]
+Name=Open Dock App 2
+Exec=/usr/libexec/kantanos/dock-activate 2
+X-KDE-Shortcuts=Meta+2
+
+[Desktop Action Slot3]
+Name=Open Dock App 3
+Exec=/usr/libexec/kantanos/dock-activate 3
+X-KDE-Shortcuts=Meta+3
+
+[Desktop Action Slot4]
+Name=Open Dock App 4
+Exec=/usr/libexec/kantanos/dock-activate 4
+X-KDE-Shortcuts=Meta+4
+
+[Desktop Action Slot5]
+Name=Open Dock App 5
+Exec=/usr/libexec/kantanos/dock-activate 5
+X-KDE-Shortcuts=Meta+5
+
+[Desktop Action Slot6]
+Name=Open Dock App 6
+Exec=/usr/libexec/kantanos/dock-activate 6
+X-KDE-Shortcuts=Meta+6
+
+[Desktop Action Slot7]
+Name=Open Dock App 7
+Exec=/usr/libexec/kantanos/dock-activate 7
+X-KDE-Shortcuts=Meta+7
+
+[Desktop Action Slot8]
+Name=Open Dock App 8
+Exec=/usr/libexec/kantanos/dock-activate 8
+X-KDE-Shortcuts=Meta+8
+
+[Desktop Action Slot9]
+Name=Open Dock App 9
+Exec=/usr/libexec/kantanos/dock-activate 9
+X-KDE-Shortcuts=Meta+9

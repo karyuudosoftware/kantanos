@@ -488,6 +488,16 @@ screens:
         description: "KantanOS keeps the screen on and the PC awake and unlocked unless you choose otherwise. Here you can have the screen turn off, the PC go to sleep, or lock itself, after a time you pick."
         default: false
         script: "nohup setsid /usr/libexec/kantanos/power-settings >&/dev/null"
+      - id: "memory"
+        title: "Memory & performance"
+        description: "Choose Automatic (on for PCs with 12 GB or less), Always on (save maximum memory for older PCs, VMs or games) or Always off, or free up idle AI and Android memory right now."
+        default: false
+        script: "nohup setsid /usr/libexec/kantanos/low-memory-settings >&/dev/null"
+      - id: "shortcuts"
+        title: "Keyboard shortcuts"
+        description: "See all the Windows-familiar keyboard shortcuts built into KantanOS (Win+R, Win+Tab, Win+1–9, Ctrl+Shift+Esc and more). Shortcut: Win+/."
+        default: false
+        script: "nohup setsid /usr/libexec/kantanos/shortcuts-guide >&/dev/null"
       - id: "fixdock"
         title: "Dock or screen missing?"
         description: "Puts the dock back, and lists the screens KantanOS sees (an AV receiver on HDMI can count as a screen). To choose the main screen: System Settings → Display & Monitor."

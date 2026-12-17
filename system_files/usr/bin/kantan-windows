@@ -103,6 +103,9 @@ case "${1:-}" in
         mkdir -p "$games"
         file=$(realpath "$file")
         cd "$(dirname "$file")" || exit 1      # games look for their files next to themselves
+        if [ "$runner" != "echo" ] && [ -x /usr/libexec/kantanos/free-memory ]; then
+            /usr/libexec/kantanos/free-memory --quiet >/dev/null 2>&1 || true
+        fi
         began=$SECONDS
         WINEPREFIX="$games" GAMEID="${GAMEID:-umu-default}" PROTONPATH="${PROTONPATH:-GE-Proton}" "$runner" "$file" "$@"
         rc=$?

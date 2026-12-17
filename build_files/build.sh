@@ -449,9 +449,12 @@ done
 mv /usr/bin/dolphin /usr/libexec/kantanos/dolphin-bin
 install -m 0755 /usr/libexec/kantanos/files-name /usr/bin/dolphin
 
-# Spotlight-style search: Win+Space opens it too (Cmd+Space on a Mac), besides Alt+Space.
-sed -i 's|^X-KDE-Shortcuts=Alt+Space,Alt+F2,Search$|X-KDE-Shortcuts=Meta+Space,Alt+Space,Alt+F2,Search|'     /usr/share/kglobalaccel/org.kde.krunner.desktop
-grep -q '^X-KDE-Shortcuts=Meta+Space' /usr/share/kglobalaccel/org.kde.krunner.desktop
+# Spotlight-style search & Windows Run: Win+Space and Win+R open search (besides Alt+Space).
+# Free Meta+R from Spectacle's region screen recorder (which keeps Win+Shift+R).
+sed -i 's|^X-KDE-Shortcuts=Alt+Space,Alt+F2,Search$|X-KDE-Shortcuts=Meta+Space,Meta+R,Alt+Space,Alt+F2,Search|'     /usr/share/kglobalaccel/org.kde.krunner.desktop
+grep -q '^X-KDE-Shortcuts=Meta+Space,Meta+R' /usr/share/kglobalaccel/org.kde.krunner.desktop
+sed -i 's|^X-KDE-Shortcuts=Meta+Shift+R,Meta+R$|X-KDE-Shortcuts=Meta+Shift+R|' /usr/share/kglobalaccel/org.kde.spectacle.desktop
+grep -q '^X-KDE-Shortcuts=Meta+Shift+R$' /usr/share/kglobalaccel/org.kde.spectacle.desktop
 
 # The Welcome app's search plugin calls its results "Bazzite Portal Actions". The name is
 # compiled into the plugin, so swap it for a text of exactly the same length (22 letters:
@@ -503,6 +506,14 @@ grep -q 'x-msi=kantanos-windows-program.desktop' /etc/xdg/mimeapps.list
 sed -i 's|^Exec=sh -c "\[ -e /dev/nvidia0 \] && exec /usr/bin/nvidia-settings --load-config-only"$|Exec=sh -c "[ -e /dev/nvidia0 ] \|\| exit 0; exec /usr/bin/nvidia-settings --load-config-only"|' \
     /etc/xdg/autostart/nvidia-settings-load.desktop
 grep -q 'nvidia0 \] || exit 0' /etc/xdg/autostart/nvidia-settings-load.desktop
+
+# Trim unused login background daemons (UnifiedPush distributor & Cinnamon XApp tray watcher;
+# Plasma already runs its own native tray watcher and no KantanOS default app uses UnifiedPush).
+for f in /etc/xdg/autostart/org.kde.kunifiedpush-distributor.desktop \
+         /etc/xdg/autostart/xapp-sn-watcher.desktop; do
+    [ -f "$f" ] || continue
+    grep -q '^Hidden=' "$f" && sed -i 's/^Hidden=.*/Hidden=true/' "$f" || echo 'Hidden=true' >> "$f"
+done
 
 # Waydroid's own menu entry opens its "Initialize Waydroid" window, which asks for download
 # addresses nobody knows. Send it to KantanOS's Android setup instead (addresses filled in).

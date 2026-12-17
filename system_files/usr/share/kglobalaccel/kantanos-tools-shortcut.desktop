@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=KantanOS Tools (Win+X)
+Comment=Open KantanOS Tools (Windows Win+X power-user menu equivalent)
+Exec=yafti_gtk.py /usr/share/yafti/yafti.yml
+Icon=kantanos
+NoDisplay=true
+X-KDE-Shortcuts=Meta+X

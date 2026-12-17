@@ -1,0 +1,7 @@
+[kwin]
+Overview=Meta+W\tMeta+Tab,Meta+W,Toggle Overview
+Switch One Desktop to the Left=Meta+Ctrl+Left,Meta+Ctrl+Left,Switch One Desktop to the Left
+Switch One Desktop to the Right=Meta+Ctrl+Right,Meta+Ctrl+Right,Switch One Desktop to the Right
+
+[plasmashell]
+next activity=none,Meta+Tab,Walk through activities

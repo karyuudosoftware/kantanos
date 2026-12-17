@@ -1,0 +1,159 @@
+#!/usr/bin/python3
+"""KantanOS: Low-memory / Performance mode settings window.
+
+Lets anyone choose Automatic (on at <= 12 GB RAM), Always on, or Always off,
+and offers a one-click "Free up memory now" button.
+
+  low-memory-settings
+  low-memory-settings --self-test
+"""
+import os
+import subprocess
+import sys
+
+MODE_FILE = "/etc/kantanos/low-memory.mode"
+
+
+def current_mode(mode_file=MODE_FILE):
+    try:
+        val = open(mode_file, encoding="utf-8").read().strip()
+        if val in ("on", "off"):
+            return val
+    except OSError:
+        pass
+    return "auto"
+
+
+def memory_gib():
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    return round(int(line.split()[1]) / 1048576)
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
+def run_ui():
+    from PySide6.QtGui import QFont, QIcon
+    from PySide6.QtWidgets import (
+        QApplication, QButtonGroup, QHBoxLayout, QLabel, QPushButton,
+        QRadioButton, QVBoxLayout, QWidget,
+    )
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setDesktopFileName("kantanos-low-memory")
+    w = QWidget()
+    w.setWindowTitle("Memory & performance")
+    w.setWindowIcon(QIcon.fromTheme("memory", QIcon.fromTheme("speedometer")))
+    f = w.font()
+    f.setPointSizeF(f.pointSizeF() * 1.2)
+    w.setFont(f)
+
+    lay = QVBoxLayout(w)
+    lay.setContentsMargins(36, 28, 36, 24)
+    lay.setSpacing(12)
+
+    head = QLabel("Memory & performance")
+    hf = QFont(w.font())
+    hf.setPointSizeF(hf.pointSizeF() * 1.5)
+    hf.setBold(True)
+    head.setFont(hf)
+    lay.addWidget(head)
+
+    gb = memory_gib()
+    intro = QLabel(
+        f"This PC has about <b>{gb} GB</b> of memory. Low-memory mode puts idle browser tabs to sleep, "
+        "turns off desktop glass blur and background file indexing, and caps log memory so more apps "
+        "or games fit cleanly."
+    )
+    intro.setWordWrap(True)
+    lay.addWidget(intro)
+
+    group = QButtonGroup(w)
+    rb_auto = QRadioButton("Automatic (recommended — turns on for PCs with 12 GB or less)")
+    rb_on = QRadioButton("Always on (save maximum memory — great for older PCs, VMs or heavy games)")
+    rb_off = QRadioButton("Always off (keep full glass blur and browser defaults)")
+    for btn, key in ((rb_auto, "auto"), (rb_on, "on"), (rb_off, "off")):
+        group.addButton(btn)
+        btn.setProperty("mode_key", key)
+        lay.addWidget(btn)
+
+    cur = current_mode()
+    {"auto": rb_auto, "on": rb_on, "off": rb_off}[cur].setChecked(True)
+
+    status_l = QLabel("")
+    status_l.setWordWrap(True)
+    lay.addWidget(status_l)
+    lay.addStretch(1)
+
+    def apply_mode():
+        chosen = "auto"
+        for btn in (rb_auto, rb_on, rb_off):
+            if btn.isChecked():
+                chosen = btn.property("mode_key")
+        r = subprocess.run(
+            ["pkexec", "/usr/libexec/kantanos/low-memory", "--set", chosen],
+            capture_output=True, text=True, timeout=60,
+        )
+        if r.returncode == 0:
+            # Ask KWin to reload blur setting immediately if running in a Plasma session.
+            subprocess.run(["qdbus6", "org.kde.KWin", "/KWin", "reconfigure"], capture_output=True, timeout=5)
+            status_l.setText(f"<b>Saved ({chosen}).</b> Browser tab changes apply next time you open your browser.")
+        elif r.returncode == 126:
+            status_l.setText("<b>Cancelled</b> (the PC's password wasn't given).")
+        else:
+            status_l.setText("<b>Couldn't save:</b> " + (r.stderr or r.stdout or "unknown error").strip()[-200:])
+
+    def free_now():
+        r = subprocess.run(["/usr/libexec/kantanos/free-memory"], capture_output=True, text=True, timeout=20)
+        msg = (r.stdout or "").strip() or "Done."
+        status_l.setText(f"<b>{msg}</b>")
+
+    brow = QHBoxLayout()
+    free_btn = QPushButton(QIcon.fromTheme("edit-clear-all"), "Free up memory now")
+    free_btn.clicked.connect(free_now)
+    save_btn = QPushButton(QIcon.fromTheme("dialog-ok-apply"), "Save")
+    save_btn.setDefault(True)
+    save_btn.clicked.connect(apply_mode)
+    close_btn = QPushButton(QIcon.fromTheme("window-close"), "Close")
+    close_btn.clicked.connect(w.close)
+    brow.addWidget(free_btn)
+    brow.addStretch(1)
+    brow.addWidget(save_btn)
+    brow.addWidget(close_btn)
+    lay.addLayout(brow)
+
+    w.resize(740, 390)
+    w.show()
+    if "--self-test" in sys.argv:
+        return app, w
+    return app.exec()
+
+
+def self_test():
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        p = os.path.join(tmp, "low-memory.mode")
+        assert current_mode(p) == "auto"
+        open(p, "w", encoding="utf-8").write("on\n")
+        assert current_mode(p) == "on"
+        open(p, "w", encoding="utf-8").write("off\n")
+        assert current_mode(p) == "off"
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    _app, w = run_ui()
+    assert w.windowTitle() == "Memory & performance"
+    w.close()
+    print("ok")
+
+
+def main():
+    if "--self-test" in sys.argv[1:]:
+        self_test()
+        return 0
+    return run_ui()
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

@@ -347,6 +347,8 @@ def notify(added, removed):
 
 def game_mode():
     """The Game Mode tile: sync first; if Steam is open and something changed, restart it."""
+    if os.path.exists("/usr/libexec/kantanos/free-memory"):
+        subprocess.run(["/usr/libexec/kantanos/free-memory", "--quiet"], capture_output=True, timeout=10)
     added, removed, done = sync(quiet=True)
     if not done:
         subprocess.Popen(["notify-send", "-a", "Game Mode", "-i", "input-gaming", "Game Mode library",

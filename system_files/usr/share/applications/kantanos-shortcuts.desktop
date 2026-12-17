@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Keyboard shortcuts
+Comment=See all Windows-familiar keyboard shortcuts built into KantanOS (Win+/)
+Exec=/usr/libexec/kantanos/shortcuts-guide
+Icon=preferences-desktop-keyboard-shortcuts
+Categories=Utility;
+Keywords=shortcuts;keyboard;hotkeys;windows;cheat sheet;help;

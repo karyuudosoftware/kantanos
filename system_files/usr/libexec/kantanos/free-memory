@@ -1,0 +1,159 @@
+#!/usr/bin/python3
+"""KantanOS: safely free up memory and video memory without closing any open apps.
+
+What it frees (lossless — never closes apps or discards unsaved work):
+  1. Unloads any local AI (Ollama) model currently sitting in RAM or GPU VRAM.
+  2. Stops Waydroid (Android apps) if its container is FROZEN (no Android app open).
+
+Called automatically when Game Mode or a Windows Proton game starts (--quiet),
+or on demand from KantanOS Stats / KantanOS Tools (--notify).
+
+  free-memory [--quiet | --notify]
+  free-memory --self-test
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+
+OLLAMA_URL = os.environ.get("KANTAN_OLLAMA", "http://127.0.0.1:11434")
+
+
+def _fmt_bytes(n):
+    if n >= 1024 ** 3:
+        return f"{n / (1024 ** 3):.1f} GB"
+    if n >= 1024 ** 2:
+        return f"{round(n / (1024 ** 2))} MB"
+    return f"{n} B"
+
+
+def unload_ollama_models(base_url=None):
+    """Unload any models currently held in memory by Ollama. Returns (names, bytes_freed)."""
+    url = (base_url or OLLAMA_URL).rstrip("/")
+    try:
+        with urllib.request.urlopen(url + "/api/ps", timeout=2) as r:
+            data = json.loads(r.read().decode("utf-8"))
+    except (OSError, ValueError):
+        return [], 0
+
+    models = data.get("models") or []
+    unloaded = []
+    freed = 0
+    for m in models:
+        name = m.get("name") or m.get("model")
+        if not name:
+            continue
+        size = int(m.get("size") or 0)
+        body = json.dumps({"model": name, "keep_alive": 0}).encode("utf-8")
+        req = urllib.request.Request(
+            url + "/api/generate",
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                resp.read()
+            unloaded.append(name)
+            freed += size
+        except (OSError, urllib.error.URLError):
+            pass
+    return unloaded, freed
+
+
+def stop_frozen_waydroid():
+    """Stop Waydroid session if running but frozen (no Android window open)."""
+    if shutil.which("waydroid") is None:
+        return False
+    try:
+        r = subprocess.run(["waydroid", "status"], capture_output=True, text=True, timeout=4)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    out = r.stdout or ""
+    if "Session:\tRUNNING" in out and "Container:\tFROZEN" in out:
+        try:
+            subprocess.run(["waydroid", "session", "stop"], capture_output=True, timeout=15)
+            return True
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+    return False
+
+
+def reclaim(base_url=None, check_waydroid=True):
+    actions = []
+    unloaded, freed_bytes = unload_ollama_models(base_url=base_url)
+    if unloaded:
+        size_note = f" (~{_fmt_bytes(freed_bytes)})" if freed_bytes > 0 else ""
+        actions.append(f"unloaded local AI{size_note}")
+    if check_waydroid and stop_frozen_waydroid():
+        actions.append("stopped idle Android background service")
+    if actions:
+        return "Freed memory: " + " and ".join(actions) + "."
+    return "Memory is already tidy — no idle AI or background services were holding extra memory."
+
+
+def self_test():
+    import http.server
+    import threading
+
+    seen = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/api/ps":
+                payload = json.dumps({"models": [{"name": "gemma3:4b", "size": 3_400_000_000}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(payload)
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            seen.append((self.path, body))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"done":true}')
+
+        def log_message(self, *_args):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        msg = reclaim(base_url=f"http://127.0.0.1:{port}", check_waydroid=False)
+        assert "unloaded local AI" in msg and "GB" in msg, msg
+        assert seen == [("/api/generate", {"model": "gemma3:4b", "keep_alive": 0})], seen
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    print("ok")
+
+
+def main():
+    args = sys.argv[1:]
+    if "--self-test" in args:
+        self_test()
+        return 0
+    msg = reclaim()
+    if "--quiet" not in args:
+        print(msg)
+    if "--notify" in args and shutil.which("notify-send"):
+        subprocess.Popen(
+            ["notify-send", "-a", "KantanOS", "-i", "memory", "Free up memory", msg],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

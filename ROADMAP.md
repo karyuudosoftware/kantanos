@@ -40,10 +40,13 @@ What is done, what is next, and the ideas waiting their turn. Updated as work la
     only when recordings are scheduled), ClamAV virus updates on a daily idle timer instead of a
     resident daemon, `uupd` at idle I/O/CPU priority, Waydroid auto-stop after 20 min frozen/idle,
     and Ollama Flash Attention + 8-bit KV cache (`OLLAMA_KV_CACHE_TYPE=q8_0`).
-  - *12 GB or less (`low-memory` at every start):* 100% zram, `swappiness=180`, Firefox tab
-    unloading (15% / 1 GB, 4 processes), Chrome/Chromium/Edge Memory Saver policy, Baloo indexing
-    off (live filename search still works), KWin glass blur/contrast off, journald capped at 32 MB,
-    and lighter local AI (`gemma3:1b` on CPU-only PCs with `OLLAMA_KEEP_ALIVE=2m`).
+  - *12 GB or less (`low-memory` at every start, plus manual `Memory & performance` toggle):*
+    100% zram, `swappiness=180`, Firefox tab unloading (15% / 1 GB, 4 processes), Chrome/Chromium/Edge
+    Memory Saver policy, Baloo indexing off (live filename search still works), KWin glass blur/contrast
+    off, journald capped at 32 MB, lighter local AI (`gemma3:1b` on CPU-only PCs, `4096` context,
+    `OLLAMA_KEEP_ALIVE=2m`), plus automatic idle AI/Waydroid memory reclaim (`free-memory`) when Game
+    Mode or Proton games launch and a one-click "Free up memory" button in KantanOS Stats. Redundant
+    login daemons (`kunifiedpush-distributor`, `xapp-sn-watcher`) are disabled by default.
   *Still to test on a real 8 GB PC.*
 - **First-start wizard:** Kan-chan's hello page replaces the blank "Before we get started…";
   Kan-chan replaces KDE's mascots on the last page. *If a plasma-setup update breaks these
@@ -93,11 +96,14 @@ is the owner's call; wait for the sketches before changing anything).
       opens Skanpage for scanners, and links to KDE Printer settings / Real Windows for older
       Windows-only models.
 - [x] Windows-friendly shortcuts, files & migration (2026-12-17): `Ctrl+Shift+Esc` opens System
-      Monitor (Task Manager), Konsole uses `Ctrl+C`/`Ctrl+V` for copy/paste (`Ctrl+Break` or
-      `Ctrl+Shift+C` interrupts), double-clicking an `.iso` mounts and opens it in Files
-      (`iso-mount`), right-clicking an archive offers top-level "Extract all…", and "Bring my stuff
-      from Windows" (`windows-import`) copies user folders and Chrome/Edge bookmarks safely from a
-      mounted Windows drive.
+      Monitor (Task Manager), `Win+R` opens Search/Run (Spectacle region recording moves to
+      `Win+Shift+R`), `Win+Tab` opens Overview (Task View), `Win+Ctrl+Left/Right` switches virtual
+      desktops, `Win+X` opens KantanOS Tools, `Win+1`–`9` opens/switches Dock apps (`dock-activate`),
+      `Win+/` opens the Keyboard shortcuts guide (`shortcuts-guide`), Konsole uses `Ctrl+C`/`Ctrl+V`
+      for copy/paste (`Ctrl+Break` or `Ctrl+Shift+C` interrupts), Files supports `Ctrl+Shift+N`
+      (New folder), `Alt+D` (address bar), `Backspace` (Back), right-click "Copy as path"
+      (`copy-path`), top-level "Extract all…", double-click `.iso` mount (`iso-mount`), and "Bring
+      my stuff from Windows" (`windows-import`).
 - [ ] Remote help for family PCs: something as easy as DWService (web-based, adding PCs is easy;
       it might charge later). Try a simplified "Let someone help me" (RustDesk with our own
       server, one ID and code on screen) and compare with the owner.
@@ -614,13 +620,11 @@ Steps:
       Also the plain-words "what KantanOS does and doesn't do" page for a public release:
       updates are automatic and can be undone; whether a game runs is up to its makers;
       one-time steps the person does themselves.
-- [ ] **Local AI sized to the PC's memory** (ready on the branch `ai-memory-fix`, not merged):
-      on the i5 with 8 GB, asking Kan-chan for a recipe with Steam and a browser open filled
-      memory to 97% and froze the PC. The branch gives PCs with 12 GB or less a smaller AI
-      working memory (4096 instead of 16384) and one conversation at a time, caps the AI at
-      about two-thirds of the memory (only the AI stops, never the PC), and has Kan-chan and the
-      Helper say "This PC ran out of memory for the AI. Close a game or the web browser" instead
-      of an error. Tested in the image; to try on the 8 GB PC before merging.
+- [x] **Local AI sized to the PC's memory** (merged & expanded 2026-12-17):
+      on PCs with 12 GB or less, `ollama-serve` and `kantanai.py` use a 4096 context window, one
+      request at a time, 2-minute idle unload, and a service memory cap (`MemoryMax`), with a
+      plain-words out-of-memory error in `kantanai.py` and automatic memory reclaim (`free-memory`)
+      when games launch. Still to verify on a real 8 GB PC.
 - [x] **Konsole: Ctrl+C / Ctrl+V copy and paste** (2026-12-17), like Windows, instead of Ctrl+Shift+C / V.
       "Stop the running program" (what Ctrl+C means in a terminal) moves to **Ctrl+Break**, as
       in the Windows console, and also to Ctrl+Shift+C for keyboards without a Break key

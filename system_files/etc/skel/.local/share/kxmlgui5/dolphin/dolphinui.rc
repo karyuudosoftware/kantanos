@@ -134,8 +134,11 @@
         <Action name="movetotrash" iconText="Delete"/>
         <Action name="sort" iconText="Sort"/>
         <Action name="view_mode" iconText="View"/>
+        <Action name="create_dir" shortcut="Ctrl+Shift+N; F10"/>
+        <Action name="replace_location" shortcut="Ctrl+L; Alt+D"/>
+        <Action name="copy_location" shortcut="Ctrl+Alt+C"/>
         <Action priority="0" name="view_redisplay"/>
-        <Action priority="0" name="go_back"/>
+        <Action priority="0" name="go_back" shortcut="Alt+Left; Backspace; Back"/>
         <Action priority="0" name="go_forward"/>
         <Action priority="0" name="go_up"/>
         <Action priority="0" name="go_home"/>

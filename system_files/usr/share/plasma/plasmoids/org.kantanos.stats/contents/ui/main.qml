@@ -620,6 +620,13 @@ PlasmoidItem {
                         model: root.bigApps
                         Stat { name: modelData.name; value: root.bytes(modelData.mem) }
                     }
+                    PC.Button {
+                        Layout.alignment: Qt.AlignLeft
+                        Layout.topMargin: Kirigami.Units.smallSpacing
+                        icon.name: "edit-clear-all"
+                        text: i18n("Free up memory")
+                        onClicked: shell.run("setsid /usr/libexec/kantanos/free-memory --notify >/dev/null 2>&1 &")
+                    }
                 }
 
                 // ---- drives -------------------------------------------------------------

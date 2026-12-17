@@ -13,10 +13,12 @@
 #   4. Heavy desktop glass blur/contrast is turned off for smoother performance on weaker GPUs.
 #   5. systemd-journald's in-memory log cache is capped to 32 MB.
 #
-#   low-memory            do it (as root)
-#   low-memory --status   say whether this PC counts as low-memory and what's in place
+#   low-memory                  apply current mode (as root)
+#   low-memory --set auto|on|off  save override and apply (as root)
+#   low-memory --status         say whether low-memory mode is on and what's in place
 set -u
 SHARE=/usr/share/kantanos/low-memory
+MODE_FILE=/etc/kantanos/low-memory.mode
 FF=/var/lib/flatpak/extension/org.mozilla.firefox.systemconfig/x86_64/stable/defaults/pref
 FF_FILE=$FF/kantanos-low-memory.js
 CHROMIUM_DIRS=(
@@ -29,12 +31,39 @@ KWINRC=/etc/xdg/kwinrc
 JOURNALD=/etc/systemd/journald.conf.d/20-kantanos-low-memory.conf
 LIMIT_MIB=12800                     # 12 GB PCs show about 11,700 MiB, 16 GB ones about 15,500
 
+if [ "${1:-}" = "--set" ]; then
+    case "${2:-}" in
+        on|off)
+            mkdir -p "$(dirname "$MODE_FILE")"
+            printf '%s\n' "$2" > "$MODE_FILE"
+            chmod 0644 "$MODE_FILE"
+            ;;
+        auto)
+            rm -f "$MODE_FILE"
+            ;;
+        *)
+            echo "usage: low-memory --set auto|on|off" >&2
+            exit 2
+            ;;
+    esac
+fi
+
+mode=auto
+if [ -f "$MODE_FILE" ]; then
+    val=$(tr -d '[:space:]' < "$MODE_FILE" 2>/dev/null || true)
+    case "$val" in on|off) mode="$val" ;; esac
+fi
+
 mib=$(awk '/^MemTotal:/ {printf "%d", $2 / 1024}' /proc/meminfo)
 small=0
-[ "${mib:-0}" -gt 0 ] && [ "$mib" -lt $LIMIT_MIB ] && small=1
+if [ "$mode" = "on" ]; then
+    small=1
+elif [ "$mode" = "auto" ]; then
+    [ "${mib:-0}" -gt 0 ] && [ "$mib" -lt $LIMIT_MIB ] && small=1
+fi
 
 if [ "${1:-}" = "--status" ]; then
-    echo "Memory: ${mib} MiB. Low-memory settings: $([ $small = 1 ] && echo on || echo off)"
+    echo "Memory: ${mib} MiB. Mode: ${mode}. Low-memory settings: $([ $small = 1 ] && echo on || echo off)"
     echo "  swappiness $(cat /proc/sys/vm/swappiness), page-cluster $(cat /proc/sys/vm/page-cluster)"
     echo "  overflow (zram): $(zramctl --noheadings --output DISKSIZE,DATA,COMPR 2>/dev/null | head -1)"
     echo "  Firefox: $([ -f "$FF_FILE" ] && echo "tab unloading on" || echo "Firefox's own defaults")"

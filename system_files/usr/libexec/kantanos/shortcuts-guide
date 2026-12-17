@@ -1,0 +1,141 @@
+#!/usr/bin/python3
+"""KantanOS: plain-English keyboard shortcuts cheat sheet (Win+/ or KantanOS Tools).
+
+  shortcuts-guide
+  shortcuts-guide --self-test
+"""
+import os
+import sys
+
+SECTIONS = (
+    ("Windows & switching", (
+        ("Win + Space  or  Win + R", "Search for apps, files, settings or run a command"),
+        ("Win + Tab", "Show all open windows and virtual desktops (Task View)"),
+        ("Win + 1  through  Win + 9", "Open or switch to the 1st–9th app on your Dock"),
+        ("Win + D", "Show or hide the desktop"),
+        ("Win + Ctrl + ← / →", "Switch between virtual desktops"),
+        ("Win + X", "Open KantanOS Tools"),
+    )),
+    ("Everyday essentials", (
+        ("Win + E", "Open Files"),
+        ("Win + I", "Open System Settings"),
+        ("Win + V", "Clipboard history (paste something you copied earlier)"),
+        ("Win + .", "Emoji picker"),
+        ("Win + Shift + S", "Take a screenshot (or Print Screen)"),
+        ("Win + Shift + R", "Record a region of the screen"),
+        ("Win + P", "Switch monitors / projector display mode"),
+        ("Win + L", "Lock this PC"),
+    )),
+    ("Files & Terminal", (
+        ("Ctrl + Shift + N", "New folder in Files"),
+        ("Alt + D  or  Ctrl + L", "Jump to the address bar in Files or a browser"),
+        ("Backspace  or  Alt + ←", "Go back a folder in Files"),
+        ("F2", "Rename the selected file or folder"),
+        ("Ctrl + C  /  Ctrl + V", "Copy and paste everywhere — including the Terminal"),
+        ("Ctrl + Break  or  Ctrl + Shift + C", "Stop a running command in the Terminal"),
+    )),
+    ("Help, rescue & languages", (
+        ("Ctrl + Shift + Esc", "Open System Monitor (Task Manager)"),
+        ("Ctrl + Alt + Esc", "Force quit a frozen app"),
+        ("Win + K", "Talk to Kan-chan"),
+        ("Ctrl + Space", "Switch between English and Japanese typing"),
+        ("Win + /", "Open this Keyboard shortcuts guide"),
+    )),
+)
+
+
+def run_ui():
+    from PySide6.QtGui import QFont, QIcon
+    from PySide6.QtWidgets import (
+        QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
+        QScrollArea, QVBoxLayout, QWidget,
+    )
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setDesktopFileName("kantanos-shortcuts")
+    w = QWidget()
+    w.setWindowTitle("Keyboard shortcuts")
+    w.setWindowIcon(QIcon.fromTheme("preferences-desktop-keyboard-shortcuts", QIcon.fromTheme("input-keyboard")))
+    f = w.font()
+    f.setPointSizeF(f.pointSizeF() * 1.15)
+    w.setFont(f)
+
+    lay = QVBoxLayout(w)
+    lay.setContentsMargins(32, 24, 32, 20)
+    lay.setSpacing(10)
+
+    head = QLabel("Keyboard shortcuts")
+    hf = QFont(w.font())
+    hf.setPointSizeF(hf.pointSizeF() * 1.5)
+    hf.setBold(True)
+    head.setFont(hf)
+    lay.addWidget(head)
+
+    intro = QLabel("KantanOS uses the same shortcuts you already know from Windows. Press <b>Win + /</b> any time to see this list again.")
+    intro.setWordWrap(True)
+    lay.addWidget(intro)
+
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    inner = QWidget()
+    il = QVBoxLayout(inner)
+    il.setContentsMargins(0, 6, 8, 6)
+    il.setSpacing(14)
+
+    for title, items in SECTIONS:
+        box = QFrame()
+        box.setFrameShape(QFrame.Shape.StyledPanel)
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(16, 12, 16, 12)
+        bl.setSpacing(8)
+        bl.addWidget(QLabel(f"<b>{title}</b>"))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(18)
+        grid.setVerticalSpacing(6)
+        grid.setColumnStretch(1, 1)
+        for row, (keys, desc) in enumerate(items):
+            kl = QLabel(f"<code><b>{keys}</b></code>")
+            dl = QLabel(desc)
+            dl.setWordWrap(True)
+            grid.addWidget(kl, row, 0)
+            grid.addWidget(dl, row, 1)
+        bl.addLayout(grid)
+        il.addWidget(box)
+
+    il.addStretch(1)
+    scroll.setWidget(inner)
+    lay.addWidget(scroll, 1)
+
+    brow = QHBoxLayout()
+    close_btn = QPushButton(QIcon.fromTheme("window-close"), "Close")
+    close_btn.clicked.connect(w.close)
+    brow.addStretch(1)
+    brow.addWidget(close_btn)
+    lay.addLayout(brow)
+
+    w.resize(780, 620)
+    w.show()
+    if "--self-test" in sys.argv:
+        return app, w
+    return app.exec()
+
+
+def self_test():
+    assert len(SECTIONS) == 4
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    _app, w = run_ui()
+    assert w.windowTitle() == "Keyboard shortcuts"
+    w.close()
+    print("ok")
+
+
+def main():
+    if "--self-test" in sys.argv[1:]:
+        self_test()
+        return 0
+    return run_ui()
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

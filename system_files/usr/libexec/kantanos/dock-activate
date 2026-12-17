@@ -1,0 +1,124 @@
+#!/usr/bin/python3
+"""KantanOS: open or focus the Nth pinned app on the KantanOS Dock (Win+1 through Win+9).
+
+Reads the current launcher order from Plasma's desktop-appletsrc for org.kantanos.dock
+so Win+1..9 always matches the user's dock, falling back to KantanOS's default dock order.
+
+  dock-activate <1-9>
+  dock-activate --self-test
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+DEFAULT_LAUNCHERS = [
+    "applications:kantanos-modes.desktop",
+    "applications:org.kde.dolphin.desktop",
+    "applications:org.mozilla.firefox.desktop",
+    "applications:kantanos-app-store.desktop",
+    "applications:steam.desktop",
+    "applications:kantanos-helper.desktop",
+    "applications:systemsettings.desktop",
+]
+
+
+def read_dock_launchers(appletsrc=None):
+    path = appletsrc or os.path.join(
+        os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
+        "plasma-org.kde.plasma.desktop-appletsrc",
+    )
+    try:
+        text = open(path, encoding="utf-8", errors="ignore").read()
+    except OSError:
+        return list(DEFAULT_LAUNCHERS)
+
+    # Parse sections like [Containments][2][Applets][14]
+    sections = {}
+    cur = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            cur = line
+            sections.setdefault(cur, {})
+        elif cur and "=" in line:
+            k, v = line.split("=", 1)
+            sections[cur][k.strip()] = v.strip()
+
+    for header, kv in sections.items():
+        if kv.get("plugin") == "org.kantanos.dock":
+            cfg = sections.get(header + "[Configuration][General]", {})
+            raw_list = cfg.get("launchers", "")
+            items = [x.strip() for x in raw_list.split(",") if x.strip()]
+            if items:
+                return items
+    return list(DEFAULT_LAUNCHERS)
+
+
+def launcher_to_app_id(entry):
+    """Turn 'applications:org.kde.dolphin.desktop' or 'file:///.../foo.desktop' into desktop id."""
+    s = (entry or "").strip()
+    if s.startswith("applications:"):
+        s = s[len("applications:"):]
+    elif s.startswith("file://"):
+        s = os.path.basename(s[len("file://"):])
+    elif s.startswith("preferred://browser"):
+        s = "org.mozilla.firefox.desktop"
+    elif s.startswith("preferred://filemanager"):
+        s = "org.kde.dolphin.desktop"
+    s = re.sub(r"\.desktop$", "", s)
+    return s.strip()
+
+
+def activate_slot(slot, appletsrc=None, dry_run=False):
+    if slot < 1 or slot > 9:
+        return None
+    launchers = read_dock_launchers(appletsrc)
+    if slot > len(launchers):
+        return None
+    app_id = launcher_to_app_id(launchers[slot - 1])
+    if not app_id:
+        return None
+    if dry_run:
+        return app_id
+    if shutil.which("kstart"):
+        subprocess.Popen(["kstart", "--application", app_id], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif shutil.which("gtk-launch"):
+        subprocess.Popen(["gtk-launch", app_id], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return app_id
+
+
+def self_test():
+    import tempfile
+    assert activate_slot(2, appletsrc="/nonexistent", dry_run=True) == "org.kde.dolphin"
+    assert activate_slot(9, appletsrc="/nonexistent", dry_run=True) is None
+    with tempfile.TemporaryDirectory() as tmp:
+        rc = os.path.join(tmp, "appletsrc")
+        open(rc, "w", encoding="utf-8").write(
+            "[Containments][2][Applets][9]\n"
+            "plugin=org.kantanos.dock\n\n"
+            "[Containments][2][Applets][9][Configuration][General]\n"
+            "launchers=applications:org.mozilla.firefox.desktop,file:///usr/share/applications/steam.desktop\n"
+        )
+        assert activate_slot(1, appletsrc=rc, dry_run=True) == "org.mozilla.firefox"
+        assert activate_slot(2, appletsrc=rc, dry_run=True) == "steam"
+        assert activate_slot(3, appletsrc=rc, dry_run=True) is None
+    print("ok")
+
+
+def main():
+    if "--self-test" in sys.argv[1:]:
+        self_test()
+        return 0
+    if len(sys.argv) >= 2 and sys.argv[1].isdigit():
+        activate_slot(int(sys.argv[1]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

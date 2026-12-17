@@ -1,5 +1,10 @@
 [
   {
+    "id": "2026-12-17-shortcuts-and-memory-controls",
+    "title": "More Windows shortcuts, Files muscle memory, and one-click memory reclaim",
+    "text": "Win+R now opens Run/Search (screen recording stays on Win+Shift+R), Win+Tab opens all windows (Task View), Win+Ctrl+Left/Right switches virtual desktops, Win+X opens KantanOS Tools, Win+1 through Win+9 opens your Dock apps, and Win+/ opens a new Keyboard shortcuts guide. In Files, Ctrl+Shift+N creates a new folder, Alt+D jumps to the address bar, Backspace goes back, and right-clicking any file offers \"Copy as path\". For memory, Game Mode and Windows games now automatically unload idle local AI models and frozen Android background services before launching, KantanOS Stats has a one-click \"Free up memory\" button, and KantanOS Tools has a new \"Memory & performance\" toggle."
+  },
+  {
     "id": "2026-12-17-windows-friendliness-pack",
     "title": "Easier when coming from Windows: familiar shortcuts, cloud folders, printers and file import",
     "text": "Ctrl+Shift+Esc now opens System Monitor (like Task Manager), the terminal copies and pastes with Ctrl+C and Ctrl+V (Ctrl+Break or Ctrl+Shift+C stops a running command), double-clicking an .iso disc image mounts and opens it in Files, and right-clicking a .zip or archive has a top-level \"Extract all…\" choice. Three new helpers are in the app menu and KantanOS Tools: \"Bring my stuff from Windows\" (copies your folders and Chrome/Edge bookmarks safely from a Windows drive), \"Connect cloud folders\" (OneDrive, Google Drive and Dropbox right in Files' sidebar), and \"Add a printer or scanner\" (finds Wi-Fi/USB printers and scanners and prints a test page)."

@@ -192,7 +192,17 @@ def chat(cfg, messages, json_mode=False, images=(), context=CONTEXT, temperature
         if e.code != 500:
             raise
         threading.Event().wait(3)          # the runner restarted (often short of video memory): once more
-        return _json(OLLAMA + "/api/chat", body, timeout=timeout)["message"]["content"]
+        try:
+            return _json(OLLAMA + "/api/chat", body, timeout=timeout)["message"]["content"]
+        except urllib.error.HTTPError as e2:
+            detail = ""
+            try:
+                detail = e2.read().decode("utf-8", "ignore").lower()
+            except Exception:
+                pass
+            if e2.code == 500 and any(w in detail for w in ("memory", "oom", "alloc", "vram", "cuda", "vulkan")):
+                raise RuntimeError("This PC ran out of memory for the AI. Close a web browser or game and try again.") from e2
+            raise
 
 
 def parse_json(text):
