@@ -148,7 +148,8 @@ is the owner's call; wait for the sketches before changing anything).
       channels from any of 180 countries (iptv-org, plus Pluto TV and Plex with full guides),
       each country numbered like a cable box and sorted into shelves (local, news, sport, movie
       and show genres, "one show all day", networks, languages). Guide for 3 days, wildcard
-      search for channels and shows, favourites, the family's own M3U/XMLTV provider, and
+      search for channels and shows, favourites, channel logos (fetched once, then kept on the
+      PC), any number of the family's own M3U/XMLTV providers (links or files), and
       recordings (one show or every episode) by a background service that keeps the PC awake.
 - [x] **Japanese TV (Wakaru TV):** the family's own app for Japanese shows (TVer) and Japanese
       videos with English subtitles, written from speech when a show has none. Start-screen tile

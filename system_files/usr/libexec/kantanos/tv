@@ -19,7 +19,8 @@
   The hints on screen follow whatever was used last: remote, keyboard, mouse or controller.
 
 Channels and sorting: /usr/share/kantanos/tv/lineup.py. Guide: guide.py. Recordings: recorder.py
-and the kantanos-tv-recorder user service.
+and the kantanos-tv-recorder user service. Channel logos: logos.py (fetched once, then kept).
+Settings holds the countries, the free services and any number of the family's own providers.
 """
 import json
 import os
@@ -33,8 +34,9 @@ import guide  # noqa: E402
 import lineup  # noqa: E402
 import recorder  # noqa: E402
 
-from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer, Signal  # noqa: E402
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPen  # noqa: E402
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Signal  # noqa: E402
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPen, QPixmap  # noqa: E402
+import logos  # noqa: E402
 from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,  # noqa: E402
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QPushButton,
                                QScrollArea, QVBoxLayout, QWidget)
@@ -185,7 +187,9 @@ class InfoBar(QFrame):
         self.badges = big(QLabel(), 1.2, True)
         self.hint = QLabel()
         self.hint.setStyleSheet("color: #8090a8;")
+        self.logo = QLabel()
         g.addWidget(self.num, 0, 0, 2, 1, Qt.AlignmentFlag.AlignTop)
+        g.addWidget(self.logo, 2, 0, 4, 1, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         g.addWidget(self.name, 0, 1)
         g.addWidget(self.badges, 0, 2, Qt.AlignmentFlag.AlignRight)
         g.addWidget(self.clock, 0, 3, Qt.AlignmentFlag.AlignRight)
@@ -198,7 +202,12 @@ class InfoBar(QFrame):
         g.setColumnStretch(1, 1)
         g.setColumnMinimumWidth(0, 150)
 
+    def show_logo(self, ch):
+        hit = self.parent().logo_for(ch)
+        self.logo.setPixmap(logos.chip(hit, 128, 72) if hit else QPixmap())
+
     def show_for(self, ch, progs, shelf, recording, fav):
+        self.show_logo(ch)
         self.num.setText(str(ch.get("number") or ""))
         self.name.setText(ch["name"])
         svc = ", ".join(dict.fromkeys(s["service"] for s in ch["streams"]))
@@ -367,7 +376,7 @@ class Guide(QWidget):
         fm = QFontMetrics(self.font())
         rh = int(fm.height() * 2.6)
         left = int(self.width() * 0.22)
-        name_w = int(self.width() * 0.17)
+        name_w = int(self.width() * (0.21 if self.tv.show_logos else 0.17))   # room for the logo
         head = int(fm.height() * 2.2)
         foot = int(fm.height() * 5.2)
         grid_x = left + name_w
@@ -442,9 +451,17 @@ class Guide(QWidget):
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(40, 55, 80) if sel_row else QColor(28, 34, 46))
             p.drawRoundedRect(nr, 8, 8)
+            pad = 12
+            if self.tv.show_logos:              # the logo first, then the number and name
+                lh_ = nr.height() - 10
+                lw = int(lh_ * 1.7)
+                hit = self.tv.logo_for(c)
+                if hit:
+                    logos.draw(p, QRect(nr.x() + 6, nr.y() + 5, lw, lh_), hit)
+                pad = lw + 16
             p.setPen(QColor(120, 130, 145) if broken else QColor("white"))
-            p.drawText(nr.adjusted(12, 0, -6, 0), Qt.AlignmentFlag.AlignVCenter,
-                       fm.elidedText(f"{c['number']}  {c['name']}", Qt.TextElideMode.ElideRight, name_w - 30))
+            p.drawText(nr.adjusted(pad, 0, -6, 0), Qt.AlignmentFlag.AlignVCenter,
+                       fm.elidedText(f"{c['number']}  {c['name']}", Qt.TextElideMode.ElideRight, name_w - 18 - pad))
             progs = self.progs(c)
             if not progs:
                 r = QRect(gx, y, gw, rh - 6)
@@ -838,6 +855,9 @@ class Search(Panel):
         self.where.toggled.connect(lambda _b: self.run())
         self.list = big(QListWidget(), 1.3)
         self.list.itemActivated.connect(self.chosen)
+        self.list.setIconSize(QSize(96, 54))
+        self.blank = QPixmap(96, 54)            # keeps the names in line while a logo is on its way
+        self.blank.fill(Qt.GlobalColor.transparent)
         self.count = QLabel()
         self.count.setStyleSheet("color: #aab8cc;")
         row = QHBoxLayout()
@@ -883,6 +903,17 @@ class Search(Panel):
         li.setForeground(QColor(170, 190, 220))
         self.list.addItem(li)
 
+    def set_logo(self, li, c):
+        if self.tv.show_logos:
+            hit = self.tv.logo_for(c)
+            li.setIcon(QIcon(logos.chip(hit, 96, 54) if hit else self.blank))
+
+    def logo_ready(self, url):
+        for i in range(self.list.count()):
+            data = self.list.item(i).data(Qt.ItemDataRole.UserRole)
+            if data and data[1].get("logo") == url:
+                self.set_logo(self.list.item(i), data[1])
+
     def run(self):
         self.list.clear()
         text = self.box.text()
@@ -900,6 +931,7 @@ class Search(Panel):
                 topic = lineup.TOPIC_NAMES.get(c["topic"], "") + (f" › {c['sub']}" if c["sub"] else "")
                 li = QListWidgetItem(f"{c['number']}   {c['name']}\n{topic}{where}")
                 li.setData(Qt.ItemDataRole.UserRole, ("channel", c, None))
+                self.set_logo(li, c)
                 self.list.addItem(li)
         keys = {c["key"] for c in tv.lu.channels if not countries or c["country"] in countries}
         progs = [p for p in guide.search(tv.db, text, keys) if p["ch"] in tv.lu.by_key]
@@ -914,6 +946,7 @@ class Search(Panel):
                 title = p["title"] + (f": {p['sub']}" if p["sub"] and p["sub"] != p["title"] else "")
                 li = QListWidgetItem(f"{when}   {title}\n{c['number']}  {c['name']}")
                 li.setData(Qt.ItemDataRole.UserRole, ("prog", c, p))
+                self.set_logo(li, c)
                 self.list.addItem(li)
         self.count.setText(f"{len(chans)} channels, {len(progs)} showings" if chans or progs else
                            "Nothing found. Try fewer letters, or * around a word: *word*")
@@ -971,23 +1004,54 @@ class Settings(Panel):
             b = QCheckBox(label)
             self.svc[sid] = b
             v.addWidget(b)
+        self.logos_box = QCheckBox("Show each channel's logo (fetched from the internet once, then kept on this PC)")
+        v.addWidget(self.logos_box)
         v.addSpacing(10)
-        v.addWidget(big(QLabel("Your own TV provider (optional)"), 1.2, True))
-        ph = QLabel("If you pay for an IPTV service, paste its playlist link (M3U) and guide link (XMLTV). They stay "
-                    "on this PC.")
+        v.addWidget(big(QLabel("Your own TV providers (optional)"), 1.2, True))
+        ph = QLabel("If you pay for IPTV services, add each one here: its playlist (an M3U link, or a file on this "
+                    "PC) and its guide link (XMLTV) if it has one. Each provider gets its own channel list in the "
+                    "guide, next to the countries. They stay on this PC.")
         ph.setWordWrap(True)
         ph.setStyleSheet("color: #aab8cc;")
         v.addWidget(ph)
+        self.providers = []                     # the list being edited; kept by "Save and update channels"
+        self.p_edit = None                      # which one is in the boxes below (None: a new one)
+        self.p_list = QListWidget()
+        self.p_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.p_list.itemClicked.connect(lambda li: self.show_provider(self.p_list.row(li)))
+        self.p_list.itemActivated.connect(lambda li: self.show_provider(self.p_list.row(li)))
+        v.addWidget(self.p_list)
+        self.p_head = QLabel()
+        self.p_head.setStyleSheet("color: #aab8cc;")
+        v.addWidget(self.p_head)
         self.p_name = QLineEdit()
         self.p_name.setPlaceholderText("Name, e.g. My provider")
         self.p_m3u = QLineEdit()
-        self.p_m3u.setPlaceholderText("Playlist link (http… .m3u)")
+        self.p_m3u.setPlaceholderText("Playlist: a link (http… .m3u) or a file on this PC")
         self.p_m3u.setEchoMode(QLineEdit.EchoMode.PasswordEchoOnEdit)
         self.p_xml = QLineEdit()
         self.p_xml.setPlaceholderText("Guide link (http… xmltv), if they have one")
         self.p_xml.setEchoMode(QLineEdit.EchoMode.PasswordEchoOnEdit)
-        for w in (self.p_name, self.p_m3u, self.p_xml):
-            v.addWidget(w)
+        v.addWidget(self.p_name)
+        pm = QHBoxLayout()
+        p_file = QPushButton(QIcon.fromTheme("document-open"), "Choose a playlist file…")
+        p_file.clicked.connect(self.pick_playlist)
+        pm.addWidget(self.p_m3u, 1)
+        pm.addWidget(p_file)
+        v.addLayout(pm)
+        v.addWidget(self.p_xml)
+        pb = QHBoxLayout()
+        self.p_apply = QPushButton(QIcon.fromTheme("list-add"), "Add this provider")
+        self.p_apply.clicked.connect(self.apply_provider)
+        self.p_remove = QPushButton(QIcon.fromTheme("list-remove"), "Remove this provider")
+        self.p_remove.clicked.connect(self.remove_provider)
+        self.p_new = QPushButton(QIcon.fromTheme("document-new"), "Add another provider")
+        self.p_new.clicked.connect(lambda: (self.show_provider(None), self.p_name.setFocus()))
+        for b in (self.p_apply, self.p_remove, self.p_new):
+            pb.addWidget(b)
+        pb.addStretch()
+        v.addLayout(pb)
+        self.show_provider(None)
         v.addSpacing(10)
         v.addWidget(big(QLabel("Recordings"), 1.2, True))
         rr = QHBoxLayout()
@@ -1073,10 +1137,9 @@ class Settings(Panel):
         self.load_countries()
         for sid, b in self.svc.items():
             b.setChecked(cfg.get("services", {}).get(sid, True))
-        p = (cfg.get("providers") or [{}])[0]
-        self.p_name.setText(p.get("name", ""))
-        self.p_m3u.setText(p.get("m3u", ""))
-        self.p_xml.setText(p.get("xmltv", ""))
+        self.logos_box.setChecked(cfg.get("logos", True))
+        self.providers = lineup.providers(cfg)
+        self.show_provider(None)
         self.folder.setText(cfg.get("record_dir") or lineup.DEFAULTS["record_dir"])
         self.head.setText("Welcome to KantanIPTV: which countries?" if first else "KantanIPTV settings")
         self.status.setText("Pick the countries whose channels you'd like, then press Save." if first else "")
@@ -1090,6 +1153,79 @@ class Settings(Panel):
         if d:
             self.folder.setText(d)
 
+    # the family's own providers: a list, with the chosen one (or a new one) in the boxes -------
+    @staticmethod
+    def source_name(where):
+        """What to show for a playlist: the site's name only (the link can hold a login), or the file's name."""
+        if lineup.is_link(where):
+            from urllib.parse import urlsplit
+            try:
+                return urlsplit(where).hostname or "a link"
+            except ValueError:
+                return "a link"
+        return os.path.basename(where) or where
+
+    def fill_providers(self):
+        self.p_list.clear()
+        for p in self.providers:
+            self.p_list.addItem(f"{p['name']}\n{self.source_name(p['m3u'])}"
+                                + ("  ·  with a guide" if p.get("xmltv") else "  ·  no guide"))
+        self.p_list.setVisible(bool(self.providers))
+        if self.providers:
+            rows = min(len(self.providers), 5)
+            self.p_list.setFixedHeight(rows * self.p_list.sizeHintForRow(0) + 2 * self.p_list.frameWidth() + 4)
+
+    def show_provider(self, i):
+        """Puts provider i in the boxes to change or remove; None empties them for a new one."""
+        self.p_edit = i if i is not None and 0 <= i < len(self.providers) else None
+        p = self.providers[self.p_edit] if self.p_edit is not None else {}
+        self.p_name.setText(p.get("name", ""))
+        self.p_m3u.setText(p.get("m3u", ""))
+        self.p_xml.setText(p.get("xmltv", ""))
+        self.fill_providers()
+        if self.p_edit is not None:
+            self.p_list.setCurrentRow(self.p_edit)
+        self.p_head.setText(f"Changing “{p['name']}”:" if p else
+                            ("Another provider:" if self.providers else "Your provider:"))
+        self.p_apply.setText("Keep these changes" if p else "Add this provider")
+        self.p_remove.setVisible(bool(p))
+        self.p_new.setVisible(bool(p))
+
+    def pick_playlist(self):
+        f, _ = QFileDialog.getOpenFileName(self, "Choose the playlist file", lineup.HOME,
+                                           "Playlists (*.m3u *.m3u8);;All files (*)")
+        if f:
+            self.p_m3u.setText(f)
+
+    def apply_provider(self):
+        """Adds what's in the boxes to the list (or changes the chosen one). False when it can't be used."""
+        name, m3u, xml = (w.text().strip() for w in (self.p_name, self.p_m3u, self.p_xml))
+        if not m3u:
+            if name or xml:
+                self.status.setText("The provider needs its playlist: a link, or a file on this PC.")
+                return False
+            return True                          # empty boxes: nothing to add
+        for what, where in (("playlist", m3u), ("guide", xml)):
+            if where and not lineup.is_link(where) and \
+                    not os.path.isfile(os.path.expanduser(where[7:] if where.startswith("file://") else where)):
+                self.status.setText(f"The {what} should be a link starting with http:// or https://, or a file on this PC.")
+                return False
+        entry = {"name": name, "m3u": m3u, "xmltv": xml}
+        if self.p_edit is None:
+            self.providers.append(entry)
+        else:
+            self.providers[self.p_edit] = entry
+        self.providers = lineup.providers({"countries": sorted(self.chosen), "providers": self.providers})
+        self.show_provider(None)
+        self.status.setText("Press “Save and update channels” when you're done, or add another provider.")
+        return True
+
+    def remove_provider(self):
+        if self.p_edit is not None:
+            gone = self.providers.pop(self.p_edit)
+            self.show_provider(None)
+            self.status.setText(f"“{gone['name']}” will be removed when you press “Save and update channels”.")
+
     def save(self):
         cfg = lineup.load_config()
         cfg["countries"] = sorted(self.chosen)
@@ -1097,14 +1233,13 @@ class Settings(Panel):
             self.status.setText("Choose at least one country.")
             return
         cfg["services"] = {sid: b.isChecked() for sid, b in self.svc.items()}
-        m3u = self.p_m3u.text().strip()
-        if m3u and not m3u.startswith(("http://", "https://")):
-            self.status.setText("The playlist link should start with http:// or https://.")
+        if not self.apply_provider():            # whatever is still in the boxes counts too
             return
-        cfg["providers"] = [{"name": self.p_name.text().strip() or "My provider", "m3u": m3u,
-                             "xmltv": self.p_xml.text().strip()}] if m3u else []
+        cfg["providers"] = lineup.providers({"countries": cfg["countries"], "providers": self.providers})
+        cfg["logos"] = self.logos_box.isChecked()
         cfg["record_dir"] = self.folder.text()
         lineup.save_config(cfg)
+        self.tv.show_logos = cfg["logos"]
         self.close_panel()
         self.tv.rebuild()
 
@@ -1126,6 +1261,9 @@ class TV(QWidget):
         self.video.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.video.playing.connect(self.tuned)
         self.video.ended.connect(self.stream_ended)
+        self.logos = logos.Logos(self)
+        self.logos.ready.connect(self.logo_ready)
+        self.show_logos = bool(lineup.load_config().get("logos", True))
         self.info = InfoBar(self)
         self.info.hide()
         self.msg = big(QLabel(self), 1.6, True)
@@ -1222,6 +1360,19 @@ class TV(QWidget):
             self.msg_timer.start(ms)
         else:
             self.msg_timer.stop()
+
+    # logos ----------------------------------------------------------------------------------
+    def logo_for(self, c):
+        """(picture, is it pale) when the channel's logo is on this PC; else None, and it's on its way."""
+        return self.logos.get(c.get("logo")) if self.show_logos else None
+
+    def logo_ready(self, url):
+        if self.guide.isVisible():
+            self.guide.update()
+        if self.info.isVisible() and self.channel and self.channel.get("logo") == url:
+            self.info.show_logo(self.channel)
+        if self.search.isVisible():
+            self.search.logo_ready(url)
 
     # channels -------------------------------------------------------------------------------
     def first_run(self):
@@ -1651,7 +1802,7 @@ def self_test():
     import sqlite3
     import tempfile
     tmp = tempfile.mkdtemp()
-    lineup.DATA = tmp
+    lineup.DATA = lineup.CACHE = tmp
     recorder.SCHEDULE, recorder.STATUS = os.path.join(tmp, "schedule.json"), os.path.join(tmp, "status.json")
     guide.DB = os.path.join(tmp, "guide.sqlite")
     lu = lineup.Lineup({"countries": [], "services": {}, "providers": []}, log=lambda *a: None)
@@ -1677,6 +1828,16 @@ def self_test():
     host.digit = host.open_menu = lambda *a: None
     host.kind = "controller"
     host.hint = lambda where: HINTS[where][host.kind]
+    # a logo already on this PC is drawn; one that isn't leaves its place empty (nothing is downloaded here)
+    lu.channels[1]["logo"] = "http://logo.invalid/one.png"
+    lu.channels[0]["logo"] = "http://logo.invalid/missing.png"
+    os.makedirs(logos.folder(), exist_ok=True)
+    art = QPixmap(200, 80)
+    art.fill(QColor(20, 60, 160))
+    assert art.save(logos.path_for("http://logo.invalid/one.png"), "PNG")
+    host.logos = logos.Logos(host, download=False)
+    host.show_logos = True
+    host.logo_for = lambda c: host.logos.get(c.get("logo")) if host.show_logos else None
     g = Guide(host)
     g.resize(1280, 720)
     picked = []
@@ -1685,6 +1846,12 @@ def self_test():
     g.open("US", {"country": "US"}, lu.channels[1])
     assert g.rows[g.row]["name"] == "News One"
     g.grab()
+    assert host.logos.mem.get("http://logo.invalid/one.png") and "http://logo.invalid/missing.png" not in host.logos.mem
+    wide = g.metrics()[3]
+    host.show_logos = False
+    assert g.metrics()[3] < wide
+    g.grab()
+    host.show_logos = True
 
     def key(k):
         g.keyPressEvent(__import__("PySide6.QtGui", fromlist=["QKeyEvent"]).QKeyEvent(QEvent.Type.KeyPress, k,
@@ -1741,6 +1908,33 @@ def self_test():
             p.fill()
             assert "Controller  (you)" in p.table.text() and p.table.text().count("<tr>") == len(CONTROLS) + 1
         p.grab()
+    # several providers of their own: add two, change one, remove one
+    st = Settings(host)
+    st.chosen = {"US"}
+    lists = []
+    for n in (1, 2):
+        lists.append(os.path.join(tmp, f"list{n}.m3u"))
+        with open(lists[-1], "w", encoding="utf-8") as f:
+            f.write("#EXTM3U\n")
+    for n, text in ((1, "Home"), (2, "Home")):
+        st.p_name.setText(text)
+        st.p_m3u.setText(lists[n - 1])
+        assert st.apply_provider() and st.p_m3u.text() == ""
+    assert [p["name"] for p in st.providers] == ["Home", "Home 2"] and st.p_list.count() == 2
+    assert not st.p_list.isHidden() and "list2.m3u" in st.p_list.item(1).text()
+    st.show_provider(1)
+    assert st.p_name.text() == "Home 2" and not st.p_remove.isHidden()
+    st.p_name.setText("Cottage")
+    st.p_xml.setText("https://user:secret@guide.invalid/x.xml")
+    assert st.apply_provider() and [p["name"] for p in st.providers] == ["Home", "Cottage"]
+    assert "secret" not in st.p_list.item(1).text() and "with a guide" in st.p_list.item(1).text()
+    assert Settings.source_name("http://user:pw@tv.invalid:8080/get.php?password=pw") == "tv.invalid"
+    st.p_m3u.setText("not a link or a file")
+    assert not st.apply_provider() and len(st.providers) == 2
+    st.show_provider(0)
+    st.remove_provider()
+    assert [p["name"] for p in st.providers] == ["Cottage"] and st.p_edit is None and st.p_remove.isHidden()
+    st.grab()
     assert all(len(row) == 1 + len(KINDS) for row in CONTROLS)
     assert all(set(h) == {k for k, _n in KINDS} for h in HINTS.values())
     assert set(PAD_KEYS) == {"up", "down", "left", "right", "a", "b", "x", "y", "lb", "rb", "view", "menu"}
@@ -1758,6 +1952,7 @@ def self_test():
     s.box.setText("weather*")
     s.run()
     assert s.list.count() == 2 and "Weather Hour" in s.list.item(1).text()
+    assert not s.list.item(1).icon().isNull()      # the channel's logo sits beside what was found
     s.grab()
     db.close()
     sqlite3.connect(":memory:").close()

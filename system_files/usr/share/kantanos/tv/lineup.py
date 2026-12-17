@@ -6,7 +6,10 @@ Sources (all free or the family's own):
     are left out.
   - Pluto TV and Plex free channels, per country: the channel list and guide come from the
     XMLTV files at i.mjh.nz, the stream from jmp2.uk/<service>-<id>.m3u8.
-  - The family's own provider: an M3U link (and XMLTV guide link) they paste in.
+  - The family's own providers, as many as they like: for each an M3U playlist (a link or a
+    file on this PC) and, if it has one, an XMLTV guide.
+  - Logos: the provider's own (tvg-logo), the service's guide, or iptv-org's logos.json. Only
+    the address is kept here; logos.py downloads and keeps the pictures.
 
 Sorting: every channel gets one country, one topic (News, Sports, Movies, ...) and sometimes a
 sub-topic (TV shows -> Comedy, Drama, ...; Local stations -> the state). The same channel from
@@ -153,7 +156,7 @@ CA_PROVINCES = {"AB": "Alberta", "BC": "British Columbia", "MB": "Manitoba", "NB
 # ---- settings ------------------------------------------------------------------------------
 DEFAULTS = {"countries": ["US"], "services": {"freetv": True, "pluto": True, "plex": True},
             "providers": [], "record_dir": os.path.join(HOME, "Videos", "TV recordings"),
-            "show_broken": False}
+            "show_broken": False, "logos": True}
 
 
 def load_config():
@@ -164,6 +167,31 @@ def load_config():
     except (OSError, ValueError):
         pass
     return cfg
+
+
+def providers(cfg):
+    """The family's own providers, tidied: only those with a playlist, each with its own name
+    ("My provider", "My provider 2", ...), because the name is also its heading in the guide.
+    A name that is one of the chosen countries' codes gets " TV" added, so the two never mix."""
+    out, taken = [], {c.upper() for c in cfg.get("countries", [])}
+    for p in cfg.get("providers") or []:
+        m3u = (p.get("m3u") or "").strip()
+        if not m3u:
+            continue
+        base = " ".join((p.get("name") or "").split()) or "My provider"
+        if base.upper() in taken and len(base) == 2:
+            base += " TV"
+        name, n = base, 1
+        while name.upper() in taken:
+            n += 1
+            name = f"{base} {n}"
+        taken.add(name.upper())
+        out.append({"name": name, "m3u": m3u, "xmltv": (p.get("xmltv") or "").strip()})
+    return out
+
+
+def is_link(where):
+    return where.lower().startswith(("http://", "https://"))
 
 
 def save_config(cfg):
@@ -184,6 +212,10 @@ def cache_path(url):
 def fetch(url, max_age=24 * 3600, timeout=60):
     """The file at url (bytes), from the cache when it's fresh enough. Falls back to an old copy
     when the internet is down; raises OSError when there's neither."""
+    if not is_link(url):                        # a playlist or guide file on this PC
+        with open(os.path.expanduser(url[7:] if url.startswith("file://") else url), "rb") as f:
+            data = f.read()
+        return gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data
     path = cache_path(url)
     try:
         if time.time() - os.path.getmtime(path) < max_age:
@@ -312,6 +344,7 @@ class Lineup:
         self.guides = []            # XMLTV links the guide reader should load
         self.errors = []
         self.groups, self.info = {}, {}
+        self.logo_names = {}        # norm(name) -> logo, for the chosen countries (see build)
 
     def add(self, country, name, url, *, service, logo="", topic=None, sub=None, lang=None, epg=None,
             ua=None, ref=None, not247=False, quality=None, area=None):
@@ -361,7 +394,11 @@ class Lineup:
                         self.errors.append(f"{SERVICES[sid]['name']} {cc}: {e}")
             if svc.get("freetv", True) and meta:
                 self.add_free_tv(cc, meta)
-        for p in self.cfg.get("providers", []):
+        if meta:                    # a provider's channel without a logo borrows the broadcaster's
+            for c in meta["channels"].values():
+                if c.get("country") in countries and c["id"] in meta["logos"]:
+                    self.logo_names.setdefault(norm(c["name"]), meta["logos"][c["id"]])
+        for p in providers(self.cfg):
             try:
                 self.add_provider(p)
             except (OSError, ValueError) as e:
@@ -387,7 +424,12 @@ class Lineup:
             m = re.search(r"jmp2\.uk/(plu|plex)-([^.?/]+)", s["url"])
             if m and s.get("channel"):
                 by_service_id[m.group(2)] = s["channel"]
-        return {"channels": ch, "blocked": blocked, "feeds": feeds, "streams": streams, "service_ids": by_service_id}
+        try:
+            logos = pick_logos(fetch_json("logos"))
+        except (OSError, ValueError):           # no logos is never a reason for no channels
+            logos = {}
+        return {"channels": ch, "blocked": blocked, "feeds": feeds, "streams": streams,
+                "service_ids": by_service_id, "logos": logos}
 
     def feed_info(self, meta, cid, feed_id=None):
         fl = meta["feeds"].get(cid, [])
@@ -439,7 +481,8 @@ class Lineup:
                     topic, sub = "local", place or "More local stations"
                 elif COMMUNITY.search(c["name"]):
                     topic, sub = "local", "Community TV"
-            self.add(cc, c["name"], s["url"], service="Free TV", topic=topic, sub=sub, lang=lang,
+            self.add(cc, c["name"], s["url"], service="Free TV", logo=meta.get("logos", {}).get(cid, ""),
+                     topic=topic, sub=sub, lang=lang,
                      epg=("iptv-org", cid), ua=s.get("user_agent"), ref=s.get("referrer"),
                      not247="Not 24/7" in labels, quality=s.get("quality"), area=area)
             n += 1
@@ -479,14 +522,15 @@ class Lineup:
                 sub = "One show all day" if one_show(titles) else (f"From {net.group(1).strip()}" if net else sub)
             if not lang and cc == "US" and (SPANISH_HINTS.search(name) or re.search("[áéíóúñ¿¡]", name)):
                 lang = "spa"
-            self.add(cc, clean, s["stream"].format(id=gid), service=s["name"], logo=icon, topic=topic, sub=sub,
+            self.add(cc, clean, s["stream"].format(id=gid), service=s["name"],
+                     logo=icon or (meta or {}).get("logos", {}).get(cid, ""), topic=topic, sub=sub,
                      lang=lang, epg=(guide, gid))
         self.log(f"{s['name']} {cc}: {len(chans)} channels")
 
-    # the family's own provider ---------------------------------------------------------------
+    # the family's own providers --------------------------------------------------------------
     def add_provider(self, p):
         name = p.get("name") or "My provider"
-        text = fetch(p["m3u"], max_age=3 * 3600).decode("utf-8", "replace")
+        text = fetch(p["m3u"], max_age=3 * 3600).decode("utf-8-sig", "replace")
         if p.get("xmltv"):
             self.guides.append(p["xmltv"])
         n = 0
@@ -497,13 +541,19 @@ class Lineup:
                 info = line
             elif line and not line.startswith("#") and info:
                 attrs = dict(re.findall(r'([\w-]+)="([^"]*)"', info))
-                title = info.rsplit(",", 1)[-1].strip()
+                title = info.rsplit(",", 1)[-1].strip() or attrs.get("tvg-name", "").strip()
+                if not title:
+                    info = None
+                    continue
                 group = attrs.get("group-title", "")
                 info = None
                 if re.search(r"\bvod\b|movies? vod|series vod|24/7 vod", group, re.I) or re.search(r"\.(mp4|mkv|avi)$", line):
                     continue                                # films on demand aren't live channels
                 topic, sub = classify(title, (), None, group)
-                c = self.add(name, title, line, service=name, logo=attrs.get("tvg-logo", ""), topic=topic,
+                logo = attrs.get("tvg-logo", "").strip()
+                if not is_link(logo):
+                    logo = self.logo_names.get(norm(title), "")
+                c = self.add(name, title, line, service=name, logo=logo, topic=topic,
                              sub=sub or group or None, epg=(p.get("xmltv"), attrs.get("tvg-id")) if attrs.get("tvg-id") else None)
                 c["group"] = group
                 n += 1
@@ -608,6 +658,24 @@ class Lineup:
                 and (not q or q in norm(c["name"]))]
 
 
+def pick_logos(rows):
+    """{channel id: logo address} from iptv-org's logos.json: for each channel the logo of the
+    channel itself rather than of one regional feed, in a format every PC can draw (PNG, JPEG,
+    WebP before SVG), in colour rather than the all-white version, and the bigger one."""
+    fmt = {"PNG": 0, "JPEG": 0, "WEBP": 1, "GIF": 1, "SVG": 2}
+    best = {}
+    for r in rows:
+        url, cid = r.get("url") or "", r.get("channel")
+        if not cid or not is_link(url):
+            continue
+        tags = r.get("tags") or []
+        rank = (bool(r.get("feed")), fmt.get((r.get("format") or "").upper(), 3),
+                "white" in tags or "black" in tags, -(r.get("width") or 0))
+        if cid not in best or rank < best[cid][0]:
+            best[cid] = (rank, url)
+    return {cid: url for cid, (_rank, url) in best.items()}
+
+
 def country_list(max_age=7 * 86400):
     """Every country that has free channels: [{code, name, flag, streams, guide}], by name.
     "guide" means Pluto TV or Plex (with a full programme guide) cover it."""
@@ -702,6 +770,33 @@ def self_test():
     assert names("*trek*") == names("TREK") == ["Classic Star Trek Café", "Star Trek"]
     assert names("*cafe") == ["Classic Star Trek Café"] and names("st?r trek") == ["Star Trek"]
     assert wildcard("  ") is None
+    # several providers: each its own name, the empty one dropped; a playlist file on this PC
+    ps = providers({"countries": ["US"], "providers": [{"name": "Home", "m3u": "http://a/1"}, {"name": " home ", "m3u": "b"},
+                                                         {"m3u": "c"}, {"name": "Gone", "m3u": " "}, {"name": "us", "m3u": "d"}]})
+    assert [p["name"] for p in ps] == ["Home", "home 2", "My provider", "us TV"], ps
+    assert pick_logos([{"channel": "a", "feed": "x", "format": "PNG", "url": "http://l/feed.png"},
+                       {"channel": "a", "feed": None, "format": "SVG", "url": "http://l/a.svg"},
+                       {"channel": "a", "feed": None, "format": "PNG", "tags": ["white"], "url": "http://l/w.png"},
+                       {"channel": "a", "feed": None, "format": "PNG", "width": 90, "url": "http://l/a.png"},
+                       {"channel": "b", "url": "ftp://l/b.png"}]) == {"a": "http://l/a.png"}
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        lists = []
+        for i, body in enumerate(('#EXTM3U\n#EXTINF:-1 tvg-id="n1" tvg-logo="http://l/n.png" group-title="News",News One\n'
+                                  'http://s/1.ts\n#EXTINF:-1 group-title="Sports",Sports Two\nhttp://s/2.ts\n'
+                                  '#EXTINF:-1 group-title="Movies VOD",A Film\nhttp://s/f.mp4\n',
+                                  '\ufeff#EXTM3U\n#EXTINF:-1 tvg-name="Kids Three" tvg-logo="n.png",\nhttp://t/3.ts\n')):
+            lists.append(os.path.join(d, f"{i}.m3u"))
+            with open(lists[-1], "w", encoding="utf-8") as f:
+                f.write(body)
+        lu = Lineup({"countries": [], "services": {}, "providers": []}, log=lambda *a: None)
+        lu.logo_names = {norm("Sports Two"): "http://l/s.png"}
+        for p in providers({"providers": [{"name": "One", "m3u": lists[0], "xmltv": "http://g/x.xml"},
+                                          {"name": "Two", "m3u": "file://" + lists[1]}]}):
+            lu.add_provider(p)
+        assert [(c["country"], c["name"], c["logo"]) for c in lu.channels] == [
+            ("One", "News One", "http://l/n.png"), ("One", "Sports Two", "http://l/s.png"), ("Two", "Kids Three", "")], lu.channels
+        assert lu.guides == ["http://g/x.xml"] and lu.channels[0]["epg"] == [("http://g/x.xml", "n1")]
     print("lineup self-test ok")
 
 
