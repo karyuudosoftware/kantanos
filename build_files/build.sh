@@ -13,12 +13,14 @@ cp -rT --no-preserve=mode,ownership /ctx/system /
 chmod 0755 /usr/libexec/kantanos/* /usr/libexec/kantanos/shims/* /usr/bin/kantan-*
 
 ### 2. Packages ---------------------------------------------------------------
-# Japanese input (fcitx5 + Mozc), Japanese locale, the Inter UI font, a media player.
+# Japanese input (fcitx5 + Mozc), Japanese locale, the Inter UI font, a media player,
+# and a graphical disk/partition manager (like Windows Disk Management).
 dnf5 -y install \
     fcitx5 fcitx5-mozc fcitx5-qt fcitx5-gtk fcitx5-configtool \
     glibc-langpack-ja langpacks-core-ja \
     rsms-inter-fonts rsms-inter-vf-fonts \
-    mpv
+    mpv \
+    kde-partitionmanager
 # Fonts the same size and shape as Microsoft Office's Calibri and Cambria (Liberation already
 # stands in for Arial, Times New Roman and Courier New), so Word files keep their layout in any
 # word processor instead of lines and pages moving.
