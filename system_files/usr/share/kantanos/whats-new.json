@@ -1,5 +1,10 @@
 [
   {
+    "id": "2026-12-21-hdmi-pcm-default",
+    "title": "Clean HDMI audio out of the box (no VLC static)",
+    "text": "HDMI and DisplayPort audio now default to plain PCM (like Windows) so videos with Dolby or DTS sound no longer play as static or ticking in VLC on regular monitors and TVs. You can still pick 5.1/7.1 surround in System Settings → Sound, and if you have an AV receiver that decodes Dolby Atmos or DTS itself, run \"ujust kantan-hdmi-passthrough on\" to turn raw pass-through back on."
+  },
+  {
     "id": "2026-12-17-shortcuts-and-memory-controls",
     "title": "More Windows shortcuts, Files muscle memory, and one-click memory reclaim",
     "text": "Win+R now opens Run/Search (screen recording stays on Win+Shift+R), Win+Tab opens all windows (Task View), Win+Ctrl+Left/Right switches virtual desktops, Win+X opens KantanOS Tools, Win+1 through Win+9 opens your Dock apps, and Win+/ opens a new Keyboard shortcuts guide. In Files, Ctrl+Shift+N creates a new folder, Alt+D jumps to the address bar, Backspace goes back, and right-clicking any file offers \"Copy as path\". For memory, Game Mode and Windows games now automatically unload idle local AI models and frozen Android background services before launching, KantanOS Stats has a one-click \"Free up memory\" button, and KantanOS Tools has a new \"Memory & performance\" toggle."

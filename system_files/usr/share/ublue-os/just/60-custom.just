@@ -57,6 +57,22 @@ kantan-hdmi-keepalive STATE="status":
             wpctl status 2>/dev/null | sed -n '/Sinks:/,/Sources:/p' | head -8 ;;
     esac
 
+# Allow raw Dolby/DTS pass-through over HDMI/DisplayPort for an AV receiver (off by default; PCM only)
+kantan-hdmi-passthrough STATE="status":
+    #!/usr/bin/bash
+    f="${XDG_CONFIG_HOME:-$HOME/.config}/wireplumber/wireplumber.conf.d/62-kantanos-hdmi-passthrough-on.conf"
+    case "{{STATE}}" in
+        on)
+            mkdir -p "$(dirname "$f")"
+            printf 'monitor.alsa.rules = [\n  {\n    matches = [\n      { node.name = "~alsa_output.*hdmi.*" }\n      { node.name = "~alsa_output.*HDMI.*" }\n      { node.name = "~alsa_output.*displayport.*" }\n    ]\n    actions = { update-props = { iec958.codecs = [ PCM AC3 DTS EAC3 TrueHD DTS-HD ] } }\n  }\n]\n' > "$f"
+            systemctl --user restart wireplumber && echo "HDMI Dolby/DTS pass-through is on (for AV receivers)." ;;
+        off)
+            rm -f "$f"; systemctl --user restart wireplumber && echo "HDMI Dolby/DTS pass-through is off (PCM only)." ;;
+        *)
+            [ -f "$f" ] && echo "HDMI Dolby/DTS pass-through: on" || echo "HDMI Dolby/DTS pass-through: off (PCM only)"
+            echo "Usage: ujust kantan-hdmi-passthrough on | off" ;;
+    esac
+
 # Connect shares from a NAS so they work like normal folders in every app
 kantan-nas-connect:
     #!/usr/bin/bash
