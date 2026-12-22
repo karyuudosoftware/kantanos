@@ -8,7 +8,9 @@ BrowseThroughArchives=true
 RememberOpenedTabs=false
 ShowStatusBar=FullWidth
 ShowZoomSlider=false
-ShowToolTips=true
+# Show file thumbnails and details in the docked right-hand Information panel instead of a
+# floating hover popup over the file list.
+ShowToolTips=false
 ConfirmClosingMultipleTabs=false
 
 [DetailsMode]

@@ -1,5 +1,10 @@
 [
   {
+    "id": "2026-12-21-files-info-panel",
+    "title": "Files: preview panel on the right instead of pop-up overlays",
+    "text": "Hovering over a file in Files no longer pops up an overlay on top of the file list. Instead, the docked Information panel on the right side of the window shows each file's thumbnail and details as you hover (press F11 anytime to hide or show it)."
+  },
+  {
     "id": "2026-12-21-hdmi-pcm-default",
     "title": "Clean HDMI audio out of the box (no VLC static)",
     "text": "HDMI and DisplayPort audio now default to plain PCM (like Windows) so videos with Dolby or DTS sound no longer play as static or ticking in VLC on regular monitors and TVs. You can still pick 5.1/7.1 surround in System Settings → Sound, and if you have an AV receiver that decodes Dolby Atmos or DTS itself, run \"ujust kantan-hdmi-passthrough on\" to turn raw pass-through back on."

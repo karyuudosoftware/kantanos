@@ -40,10 +40,10 @@ check "Welcome tasks open windows, not terminals" "python3 /usr/libexec/kantanos
 check "welcome app is KantanOS"             "grep -q KantanOS /usr/share/yafti/yafti.yml && grep -q KantanOS /usr/bin/yafti_gtk.py && ! grep -q -i bazzite /usr/share/yafti/yafti.yml"
 check "welcome definition is valid YAML"    "python3 /usr/libexec/kantanos/check-welcome"
 check "kantan-app helper works"             "kantan-app status org.example.Nothing | grep -q uninstall"
-check "file manager defaults present"       "grep -q ShowFullPath=false /etc/xdg/dolphinrc"
+check "file manager defaults present"       "grep -q ShowFullPath=false /etc/xdg/dolphinrc && grep -q ShowToolTips=false /etc/xdg/dolphinrc"
 check "file permissions sane"               "test \$(stat -c %a /etc/xdg/kwinrc) = 644"
 check "file manager toolbar layout present" "grep -q commandToolBar /etc/skel/.local/share/kxmlgui5/dolphin/dolphinui.rc"
-check "file manager saved layout present"  "grep -q ^State= /etc/skel/.local/state/dolphinstaterc"
+check "file manager saved layout present"  "grep -q ^State= /etc/skel/.local/state/dolphinstaterc && grep -q aQBuAGYAbwBEAG8AYwBrAQ /etc/skel/.local/state/dolphinstaterc"
 check "file manager sidebar setup runs"    "test -x /usr/libexec/kantanos/files-setup && grep -q files-setup /etc/xdg/plasma-workspace/env/kantanos-files.sh"
 mkdir -p /tmp/fmtest/Documents
 check "sidebar setup writes the sidebar"   "HOME=/tmp/fmtest XDG_DATA_HOME=/tmp/fmtest/d /usr/libexec/kantanos/files-setup; grep -q applications:/ /tmp/fmtest/d/user-places.xbel && xmllint --noout /tmp/fmtest/d/user-places.xbel"

@@ -29,8 +29,39 @@ PY
     done
 }
 
+# Enable the docked right-hand Information panel once for existing accounts that still have
+# KantanOS's previous default layout (where infoDock was hidden). If the user customised their
+# layout or later closes the panel with F11, this never overwrites it.
+enable_info_panel_once() {
+    local stdir="${XDG_STATE_HOME:-$HOME/.local/state}"
+    local marker="$stdir/kantanos-info-panel-migrated"
+    local rc="$stdir/dolphinstaterc"
+    local skel="/etc/skel/.local/state/dolphinstaterc"
+    [ -e "$marker" ] && return 0
+    [ -f "$skel" ] || return 0
+    mkdir -p "$stdir"
+    if [ ! -e "$rc" ]; then
+        cp "$skel" "$rc" 2>/dev/null || true
+    elif grep -q 'aQBuAGYAbwBEAG8AYwBrAAAAAA' "$rc" 2>/dev/null; then
+        local new_state
+        new_state=$(grep -m1 '^State=' "$skel" 2>/dev/null || true)
+        if [ -n "$new_state" ]; then
+            python3 - "$rc" "$new_state" <<'PY' || true
+import os, sys
+rc, new_state = sys.argv[1], sys.argv[2]
+lines = open(rc, encoding="utf-8", errors="ignore").read().splitlines()
+out = [new_state if l.startswith("State=") else l for l in lines]
+open(rc + ".tmp", "w", encoding="utf-8").write("\n".join(out) + "\n")
+os.replace(rc + ".tmp", rc)
+PY
+        fi
+    fi
+    : > "$marker" 2>/dev/null || true
+}
+
 if [ -e "$PLACES" ]; then
     hide_system_devices
+    enable_info_panel_once
     exit 0
 fi
 
@@ -103,3 +134,4 @@ entry "recentlyused:/files" "Recent" "document-open-recent"
 echo "</xbel>"
 } > "$PLACES.tmp" && mv "$PLACES.tmp" "$PLACES"
 hide_system_devices
+enable_info_panel_once
