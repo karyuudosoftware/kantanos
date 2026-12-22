@@ -1,0 +1,580 @@
+#!/usr/bin/python3
+"""KantanOS: Windows-style "Format Drive" window and helper.
+
+Replaces KDE Partition Manager's unmounting / partition-table / /dev/sdX maze
+with one plain-English window that mirrors Windows' Format Drive dialog:
+  - shows friendly drive name + size, hides/blocks OS boot drives
+  - auto-unmounts partitions and wipes hidden old Windows partitions (EFI/MSR/Recovery)
+  - formats the whole drive as one clean partition (btrfs for KantanOS, exFAT for Windows/Mac/USB)
+  - sets ownership so the user can write without sudo, and optionally connects it on every startup
+
+  format-drive                    open the window
+  format-drive <path-or-device>   open the window with that drive pre-selected
+  format-drive --apply ...        as root (via pkexec): perform the format safely
+  format-drive --self-test        verify safety checks and helpers; prints "ok"
+"""
+import argparse
+import json
+import os
+import pwd
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+SELF = "/usr/libexec/kantanos/format-drive"
+FSTAB = "/etc/fstab"
+FSTAB_BACKUP = "/etc/fstab.kantanos-bak"
+MOUNT_BASE = "/var/mnt"
+
+SYSTEM_MOUNTS = ("/", "/sysroot", "/var", "/var/home", "/home", "/boot", "/boot/efi", "/etc")
+VALID_DISK_RE = re.compile(r"^/dev/(sd[a-z]+|nvme[0-9]+n[0-9]+|mmcblk[0-9]+|vd[a-z]+)$")
+
+
+def is_valid_disk_path(path):
+    return bool(path and VALID_DISK_RE.match(path))
+
+
+def sanitize_label(label, fs_type):
+    cleaned = re.sub(r"[^A-Za-z0-9 _.-]+", "", (label or "").strip())
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    limit = 15 if fs_type == "exfat" else 64
+    return cleaned[:limit] or "Storage"
+
+
+def mount_slug(label, disk_path):
+    base = re.sub(r"[^a-z0-9]+", "-", (label or "").lower()).strip("-")
+    if not base:
+        base = os.path.basename(disk_path or "drive")
+    return base[:32]
+
+
+def format_size(num_bytes):
+    if not num_bytes or num_bytes < 0:
+        return "Unknown size"
+    gb = num_bytes / (1000 ** 3)
+    if gb >= 1000:
+        return f"{gb / 1000:.1f} TB"
+    if gb >= 1:
+        return f"{gb:.0f} GB"
+    return f"{num_bytes / (1000 ** 2):.0f} MB"
+
+
+def friendly_name(disk):
+    model = (disk.get("model") or "").strip()
+    size_str = format_size(disk.get("size", 0))
+    if model:
+        return f"{model} — {size_str}"
+    return f"Drive ({os.path.basename(disk.get('path', 'unknown'))}) — {size_str}"
+
+
+def partition_path(disk_path, num=1):
+    if re.search(r"[0-9]$", disk_path):
+        return f"{disk_path}p{num}"
+    return f"{disk_path}{num}"
+
+
+def collect_mountpoints(node):
+    mounts = []
+    mp = node.get("mountpoint")
+    if mp:
+        mounts.append(mp)
+    for m in node.get("mountpoints") or []:
+        if m and m not in mounts:
+            mounts.append(m)
+    for child in node.get("children") or []:
+        mounts.extend(collect_mountpoints(child))
+    return mounts
+
+
+def is_system_disk(disk):
+    """Return True if this disk hosts KantanOS, /var/home, boot, or active swap."""
+    for mp in collect_mountpoints(disk):
+        if mp in SYSTEM_MOUNTS or mp == "[SWAP]":
+            return True
+    return False
+
+
+def detect_windows_partitions(disk):
+    children = disk.get("children") or []
+    fstypes = {(c.get("fstype") or "").lower() for c in children}
+    return len(children) >= 3 and "ntfs" in fstypes and "vfat" in fstypes
+
+
+def run_cmd(cmd, check=False):
+    return subprocess.run(cmd, capture_output=True, text=True, check=check)
+
+
+def list_disks():
+    res = run_cmd([
+        "lsblk", "-J", "-b",
+        "-o", "NAME,PATH,SIZE,TYPE,MODEL,SERIAL,FSTYPE,LABEL,MOUNTPOINT,MOUNTPOINTS,RM,TRAN",
+    ])
+    if res.returncode != 0:
+        raise RuntimeError(f"Could not read disk list: {res.stderr.strip()}")
+    data = json.loads(res.stdout or "{}")
+    disks = []
+    for dev in data.get("blockdevices") or []:
+        if dev.get("type") != "disk":
+            continue
+        path = dev.get("path") or f"/dev/{dev.get('name', '')}"
+        if not is_valid_disk_path(path):
+            continue
+        if is_system_disk(dev):
+            continue
+        dev["path"] = path
+        dev["friendly"] = friendly_name(dev)
+        dev["is_old_windows"] = detect_windows_partitions(dev)
+        labels = []
+        for c in dev.get("children") or []:
+            lbl = (c.get("label") or "").strip()
+            if lbl and lbl not in labels:
+                labels.append(lbl)
+        dev["current_labels"] = labels
+        disks.append(dev)
+    return disks
+
+
+def resolve_disk_from_target(target, disks):
+    """Match a mounted folder path or /dev/sdX[N] to one of the candidate whole disks."""
+    if not target:
+        return None
+    t = target
+    if t.startswith("file://"):
+        from urllib.parse import unquote, urlparse
+        t = unquote(urlparse(t).path)
+    src = None
+    if t.startswith("/dev/"):
+        src = t
+    else:
+        res = run_cmd(["findmnt", "-no", "SOURCE", "--target", t])
+        if res.returncode == 0:
+            src = (res.stdout or "").strip().split("[")[0]
+    if not src:
+        return None
+    pk = run_cmd(["lsblk", "-no", "PKNAME", src])
+    parent = (pk.stdout or "").strip()
+    parent_path = f"/dev/{parent}" if parent else src
+    for d in disks:
+        if d["path"] in (src, parent_path):
+            return d["path"]
+    return None
+
+
+def update_fstab_text(existing_text, uuid, mountpoint, fs_type, uid, gid):
+    """Pure helper: drop old lines for this UUID or mountpoint and append a clean entry."""
+    lines = []
+    for line in (existing_text or "").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            lines.append(line)
+            continue
+        parts = stripped.split()
+        if len(parts) >= 2 and (parts[0] == f"UUID={uuid}" or parts[1] == mountpoint):
+            continue
+        lines.append(line)
+    if fs_type == "exfat":
+        opts = f"defaults,noatime,nofail,uid={uid},gid={gid}"
+    else:
+        opts = "defaults,noatime,nofail"
+    lines.append(f"UUID={uuid} {mountpoint} {fs_type} {opts} 0 0")
+    return "\n".join(lines) + "\n"
+
+
+def busy_apps_message(mountpoint):
+    if shutil.which("fuser"):
+        res = run_cmd(["fuser", "-m", mountpoint])
+        pids = (res.stdout or "").split()
+        names = []
+        for pid in pids[:8]:
+            try:
+                comm = open(f"/proc/{pid}/comm", encoding="utf-8").read().strip()
+                if comm and comm not in names:
+                    names.append(comm)
+            except OSError:
+                continue
+        if names:
+            return ", ".join(names)
+    return "another program (like Files or Steam)"
+
+
+def apply_format(device, fs_type, label, uid, gid, automount):
+    """Run as root (via pkexec). Strictly validates device before touching anything."""
+    if os.geteuid() != 0:
+        print("Error: format-drive --apply must run as root.", file=sys.stderr)
+        return 1
+    if not is_valid_disk_path(device):
+        print(f"Error: refusing unexpected device path: {device}", file=sys.stderr)
+        return 1
+    if fs_type not in ("btrfs", "exfat"):
+        print(f"Error: unsupported format type: {fs_type}", file=sys.stderr)
+        return 1
+
+    # Re-read live disk tree right before formatting and hard-refuse OS disks
+    res = run_cmd(["lsblk", "-J", "-b", "-o", "NAME,PATH,TYPE,MOUNTPOINT,MOUNTPOINTS", device])
+    if res.returncode != 0:
+        print(f"Error: could not inspect {device}: {res.stderr.strip()}", file=sys.stderr)
+        return 1
+    devs = (json.loads(res.stdout or "{}").get("blockdevices") or [])
+    if not devs or devs[0].get("type") != "disk":
+        print(f"Error: {device} is not a whole disk.", file=sys.stderr)
+        return 1
+    if is_system_disk(devs[0]):
+        print("Error: this drive holds KantanOS and cannot be formatted.", file=sys.stderr)
+        return 1
+
+    safe_label = sanitize_label(label, fs_type)
+
+    # 1. Unmount any mounted partitions on this disk
+    children_res = run_cmd(["lsblk", "-ln", "-o", "PATH,MOUNTPOINT", device])
+    for line in (children_res.stdout or "").splitlines():
+        parts = line.split(None, 1)
+        if len(parts) == 2 and parts[1].strip():
+            part, mp = parts[0], parts[1].strip()
+            um = run_cmd(["umount", part])
+            if um.returncode != 0:
+                who = busy_apps_message(mp)
+                print(
+                    f"Could not safely close {mp}. Please close {who} and try again.",
+                    file=sys.stderr,
+                )
+                return 2
+
+    # 2. Wipe old signatures (incl. hidden Windows EFI/MSR/Recovery partitions) & create 1 GPT partition
+    run_cmd(["wipefs", "-a", device])
+    pt = run_cmd(["parted", "-s", device, "mklabel", "gpt"])
+    if pt.returncode != 0:
+        print(f"Could not reset partition table: {pt.stderr.strip()}", file=sys.stderr)
+        return 3
+    mkp = run_cmd(["parted", "-s", device, "mkpart", "primary", fs_type, "0%", "100%"])
+    if mkp.returncode != 0:
+        print(f"Could not create partition: {mkp.stderr.strip()}", file=sys.stderr)
+        return 4
+
+    run_cmd(["udevadm", "settle"])
+    part = partition_path(device, 1)
+    for _ in range(15):
+        if os.path.exists(part):
+            break
+        time.sleep(0.2)
+    if not os.path.exists(part):
+        print(f"Timed out waiting for new partition {part}.", file=sys.stderr)
+        return 5
+
+    # 3. Format partition
+    if fs_type == "btrfs":
+        mk = run_cmd(["mkfs.btrfs", "-f", "-L", safe_label, part])
+    else:
+        mk = run_cmd(["mkfs.exfat", "-L", safe_label, part])
+    if mk.returncode != 0:
+        print(f"Format failed: {mk.stderr.strip() or mk.stdout.strip()}", file=sys.stderr)
+        return 6
+
+    run_cmd(["udevadm", "settle"])
+    uuid_res = run_cmd(["blkid", "-s", "UUID", "-o", "value", part])
+    uuid = (uuid_res.stdout or "").strip()
+
+    # 4. Set ownership for btrfs so the user can save files without sudo
+    target_mount = None
+    if automount and uuid:
+        slug = mount_slug(safe_label, device)
+        target_mount = os.path.join(MOUNT_BASE, slug)
+        os.makedirs(target_mount, exist_ok=True)
+        try:
+            old_fstab = open(FSTAB, encoding="utf-8").read()
+        except OSError:
+            old_fstab = ""
+        if not os.path.exists(FSTAB_BACKUP):
+            try:
+                shutil.copy2(FSTAB, FSTAB_BACKUP)
+            except OSError:
+                pass
+        new_fstab = update_fstab_text(old_fstab, uuid, target_mount, fs_type, uid, gid)
+        tmp_path = FSTAB + ".kantanos-tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.write(new_fstab)
+        os.replace(tmp_path, FSTAB)
+        run_cmd(["systemctl", "daemon-reload"])
+        mnt = run_cmd(["mount", target_mount])
+        if mnt.returncode == 0 and fs_type == "btrfs":
+            os.chown(target_mount, uid, gid)
+    elif fs_type == "btrfs":
+        with tempfile.TemporaryDirectory(prefix="kantanos-fmt-") as td:
+            mnt = run_cmd(["mount", part, td])
+            if mnt.returncode == 0:
+                try:
+                    os.chown(td, uid, gid)
+                finally:
+                    run_cmd(["umount", td])
+
+    run_cmd(["udevadm", "trigger", "--action=change", part])
+    if target_mount:
+        print(f"OK|{part}|{safe_label}|{target_mount}")
+    else:
+        print(f"OK|{part}|{safe_label}|")
+    return 0
+
+
+def run_ui(target=None):
+    from PySide6.QtCore import Qt, QThread, Signal
+    from PySide6.QtGui import QFont, QIcon
+    from PySide6.QtWidgets import (
+        QApplication, QButtonGroup, QCheckBox, QComboBox, QHBoxLayout,
+        QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton,
+        QRadioButton, QVBoxLayout, QWidget,
+    )
+
+    class FormatWorker(QThread):
+        done = Signal(int, str, str)
+
+        def __init__(self, cmd):
+            super().__init__()
+            self.cmd = cmd
+
+        def run(self):
+            res = subprocess.run(self.cmd, capture_output=True, text=True)
+            self.done.emit(res.returncode, res.stdout.strip(), res.stderr.strip())
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setDesktopFileName("kantanos-format-drive")
+
+    w = QWidget()
+    w.setWindowTitle("Format Drive")
+    w.setWindowIcon(QIcon.fromTheme("drive-harddisk"))
+    f = w.font()
+    f.setPointSizeF(f.pointSizeF() * 1.15)
+    w.setFont(f)
+    w.setMinimumWidth(520)
+
+    lay = QVBoxLayout(w)
+    lay.setContentsMargins(32, 24, 32, 24)
+    lay.setSpacing(12)
+
+    head = QLabel("Format Drive")
+    hf = QFont(w.font())
+    hf.setPointSizeF(hf.pointSizeF() * 1.45)
+    hf.setBold(True)
+    head.setFont(hf)
+    lay.addWidget(head)
+
+    sub = QLabel(
+        "Erases a drive and sets it up as one clean drive. "
+        "Your KantanOS system drive is hidden so it can't be erased by mistake."
+    )
+    sub.setWordWrap(True)
+    lay.addWidget(sub)
+
+    disks = []
+    try:
+        disks = list_disks()
+    except Exception as exc:
+        QMessageBox.critical(w, "Format Drive", str(exc))
+        return 1
+
+    lay.addWidget(QLabel("<b>Drive to format</b>"))
+    drive_box = QComboBox()
+    lay.addWidget(drive_box)
+
+    note_lbl = QLabel("")
+    note_lbl.setWordWrap(True)
+    lay.addWidget(note_lbl)
+
+    lay.addWidget(QLabel("<b>Drive name</b>"))
+    label_edit = QLineEdit()
+    label_edit.setPlaceholderText("e.g. Games, Storage, Backups")
+    lay.addWidget(label_edit)
+
+    lay.addWidget(QLabel("<b>Where will you use this drive?</b>"))
+    fs_group = QButtonGroup(w)
+    rb_btrfs = QRadioButton("KantanOS only — best & fastest (Recommended)")
+    rb_exfat = QRadioButton("Windows, Mac & Linux — best for USB sticks & sharing")
+    rb_btrfs.setChecked(True)
+    fs_group.addButton(rb_btrfs)
+    fs_group.addButton(rb_exfat)
+    lay.addWidget(rb_btrfs)
+    lay.addWidget(rb_exfat)
+
+    auto_cb = QCheckBox("Connect automatically every time the PC starts")
+    auto_cb.setChecked(True)
+    lay.addWidget(auto_cb)
+
+    progress = QProgressBar()
+    progress.setRange(0, 0)
+    progress.setVisible(False)
+    lay.addWidget(progress)
+
+    status_lbl = QLabel("")
+    status_lbl.setWordWrap(True)
+    lay.addWidget(status_lbl)
+
+    btns = QHBoxLayout()
+    btns.addStretch()
+    cancel_btn = QPushButton("Close")
+    cancel_btn.clicked.connect(w.close)
+    fmt_btn = QPushButton("Format Drive…")
+    fmt_btn.setDefault(True)
+    btns.addWidget(cancel_btn)
+    btns.addWidget(fmt_btn)
+    lay.addLayout(btns)
+
+    def refresh_drive_details():
+        idx = drive_box.currentIndex()
+        if idx < 0 or idx >= len(disks):
+            note_lbl.setText("No extra drives found. Plug in a drive and open this window again.")
+            fmt_btn.setEnabled(False)
+            return
+        d = disks[idx]
+        fmt_btn.setEnabled(True)
+        notes = []
+        if d["current_labels"]:
+            notes.append("Currently named: " + ", ".join(d["current_labels"]))
+        if d.get("is_old_windows"):
+            notes.append(
+                "Looks like an old Windows drive (multiple hidden partitions). "
+                "Formatting will clean them all up into one full-size drive."
+            )
+        if not label_edit.text().strip():
+            default_lbl = d["current_labels"][0] if d["current_labels"] else "Storage"
+            label_edit.setText(sanitize_label(default_lbl, "btrfs"))
+        note_lbl.setText("\n".join(notes))
+
+    for d in disks:
+        drive_box.addItem(d["friendly"], d["path"])
+
+    preselect = resolve_disk_from_target(target, disks)
+    if preselect:
+        for i, d in enumerate(disks):
+            if d["path"] == preselect:
+                drive_box.setCurrentIndex(i)
+                break
+
+    drive_box.currentIndexChanged.connect(lambda _: (label_edit.clear(), refresh_drive_details()))
+    refresh_drive_details()
+
+    worker_holder = {}
+
+    def on_format():
+        idx = drive_box.currentIndex()
+        if idx < 0 or idx >= len(disks):
+            return
+        d = disks[idx]
+        fs_type = "btrfs" if rb_btrfs.isChecked() else "exfat"
+        label = sanitize_label(label_edit.text(), fs_type)
+        reply = QMessageBox.warning(
+            w,
+            "Erase everything on this drive?",
+            f"This will permanently erase ALL files on:\n\n"
+            f"  • {d['friendly']}\n\n"
+            f"It will be set up as “{label}” "
+            f"({'KantanOS (btrfs)' if fs_type == 'btrfs' else 'Windows/Mac/Linux (exFAT)'}).\n\n"
+            f"Are you sure you want to continue?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        uid = os.getuid()
+        gid = os.getgid()
+        user = pwd.getpwuid(uid).pw_name
+        cmd = [
+            "pkexec", SELF, "--apply",
+            "--device", d["path"],
+            "--fs", fs_type,
+            "--label", label,
+            "--user", user,
+            "--uid", str(uid),
+            "--gid", str(gid),
+        ]
+        if auto_cb.isChecked():
+            cmd.append("--automount")
+
+        fmt_btn.setEnabled(False)
+        cancel_btn.setEnabled(False)
+        drive_box.setEnabled(False)
+        progress.setVisible(True)
+        status_lbl.setText("Formatting drive… please wait.")
+
+        worker = FormatWorker(cmd)
+        worker_holder["w"] = worker
+
+        def finished(rc, out, err):
+            progress.setVisible(False)
+            cancel_btn.setEnabled(True)
+            drive_box.setEnabled(True)
+            fmt_btn.setEnabled(True)
+            if rc == 0 and out.startswith("OK|"):
+                _, _, final_label, mnt = out.split("|", 3)
+                msg = f"“{final_label}” is formatted and ready to use."
+                if mnt:
+                    msg += f"\n\nMounted at: {mnt}\nIt will connect automatically every time you start KantanOS."
+                status_lbl.setText("Done!")
+                QMessageBox.information(w, "Format complete", msg)
+                if mnt and shutil.which("xdg-open"):
+                    subprocess.Popen(["xdg-open", mnt], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            elif rc in (126, 127):
+                status_lbl.setText("Cancelled (password was not entered).")
+            else:
+                reason = err or out or "Formatting did not complete."
+                status_lbl.setText(reason)
+                QMessageBox.warning(w, "Could not format drive", reason)
+
+        worker.done.connect(finished)
+        worker.start()
+
+    fmt_btn.clicked.connect(on_format)
+    w.show()
+    return app.exec()
+
+
+def self_test():
+    assert is_valid_disk_path("/dev/sda")
+    assert is_valid_disk_path("/dev/nvme0n1")
+    assert not is_valid_disk_path("/dev/sda1")
+    assert not is_valid_disk_path("/dev/nvme0n1p3")
+    assert not is_valid_disk_path("/tmp/fake")
+    assert is_system_disk({"path": "/dev/nvme0n1", "children": [{"mountpoint": "/var/home"}]})
+    assert is_system_disk({"path": "/dev/sda", "children": [{"mountpoint": "/sysroot"}]})
+    assert not is_system_disk({"path": "/dev/sde", "children": [{"mountpoint": "/run/media/u/data"}]})
+    assert detect_windows_partitions({"children": [
+        {"fstype": "vfat"}, {"fstype": ""}, {"fstype": "ntfs"}, {"fstype": "ntfs"}
+    ]})
+    assert sanitize_label("My Drive!@#", "btrfs") == "My Drive"
+    assert len(sanitize_label("A" * 30, "exfat")) == 15
+    assert mount_slug("1TB WD SSD", "/dev/sde") == "1tb-wd-ssd"
+    assert partition_path("/dev/sde") == "/dev/sde1"
+    assert partition_path("/dev/nvme0n1") == "/dev/nvme0n1p1"
+    out = update_fstab_text(
+        "UUID=old /var/mnt/data btrfs defaults 0 0\nUUID=keep /var/mnt/games btrfs defaults 0 0\n",
+        "new-uuid", "/var/mnt/data", "btrfs", 1000, 1000,
+    )
+    assert "UUID=old" not in out
+    assert "UUID=keep" in out
+    assert "UUID=new-uuid /var/mnt/data btrfs defaults,noatime,nofail 0 0" in out
+    print("ok")
+    return 0
+
+
+def main():
+    if "--self-test" in sys.argv:
+        return self_test()
+    if "--apply" in sys.argv:
+        p = argparse.ArgumentParser()
+        p.add_argument("--apply", action="store_true")
+        p.add_argument("--device", required=True)
+        p.add_argument("--fs", choices=["btrfs", "exfat"], required=True)
+        p.add_argument("--label", default="Storage")
+        p.add_argument("--user", default="")
+        p.add_argument("--uid", type=int, default=1000)
+        p.add_argument("--gid", type=int, default=1000)
+        p.add_argument("--automount", action="store_true")
+        args = p.parse_args()
+        return apply_format(args.device, args.fs, args.label, args.uid, args.gid, args.automount)
+    target = sys.argv[1] if len(sys.argv) > 1 else None
+    return run_ui(target)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

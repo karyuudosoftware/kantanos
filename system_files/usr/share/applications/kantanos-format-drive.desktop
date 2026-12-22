@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Format a drive
+Name[ja]=ドライブをフォーマット
+Comment=Erase and set up a hard drive, SSD or USB stick for KantanOS or Windows
+Exec=/usr/libexec/kantanos/format-drive
+Icon=drive-harddisk
+Categories=System;Settings;
+Keywords=format;drive;disk;ssd;usb;btrfs;exfat;erase;

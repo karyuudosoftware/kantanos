@@ -1,5 +1,10 @@
 [
   {
+    "id": "2026-12-22-format-drive",
+    "title": "Simple Windows-style Format Drive window",
+    "text": "Right-click any drive in Files and choose \"Format Drive…\" (or open \"Format a drive\" from the app menu) to erase and set up a hard drive, SSD or USB stick in one screen. It hides your KantanOS system drive, cleans up old hidden Windows partitions automatically, lets you pick KantanOS (btrfs) or Windows/Mac/Linux (exFAT), and can connect the drive automatically on every startup."
+  },
+  {
     "id": "2026-12-21-files-info-panel",
     "title": "Files: preview panel on the right instead of pop-up overlays",
     "text": "Hovering over a file in Files no longer pops up an overlay on top of the file list. Instead, the docked Information panel on the right side of the window shows each file's thumbnail and details as you hover (press F11 anytime to hide or show it)."

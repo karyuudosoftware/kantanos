@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Service
+MimeType=inode/directory;
+Actions=formatDrive
+Icon=drive-harddisk
+
+[Desktop Action formatDrive]
+Name=Format Drive…
+Name[ja]=ドライブをフォーマット…
+Icon=drive-harddisk
+Exec=/usr/libexec/kantanos/format-drive %u
