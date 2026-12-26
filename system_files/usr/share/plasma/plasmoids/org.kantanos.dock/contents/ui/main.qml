@@ -8,7 +8,8 @@
  * this widget draws the bar itself along the bottom, leaving room above it for magnified
  * icons.
  *
- *   click          open the app, bring its window forward, or minimize it if it is in front
+ *   click          open the app, bring its window forward, minimize it, or pick a window if grouped
+ *   hover (group)  show the list of open windows so you can pick just one (like Windows 11)
  *   middle click   open another window of the app
  *   right click    menu: new window, keep in dock / remove, close
  */
@@ -83,43 +84,182 @@ PlasmoidItem {
 
     function idx(row) { return tasksModel.makeModelIndex(row) }
 
-    function activate(row, m) {
+    function activate(row, m, visual) {
         if (m.IsStartup)
             return
         if (m.IsLauncher)
             tasksModel.requestActivate(idx(row))             // starts the app
         else if (m.IsGroupParent)
-            activateGroup(row, m)
+            openWindowPicker(visual, row, m)                 // pick just one window (like Windows 11)
         else if (m.IsActive)
             tasksModel.requestToggleMinimized(idx(row))
         else
             tasksModel.requestActivate(idx(row))
     }
 
-    // An app with two or more windows (Firefox often has) is one icon with its windows inside.
-    // Plasma ignores "activate" on such a group, so do it window by window: in front -> minimise
-    // them all; otherwise bring them all back (the one that was in front stays on top).
-    function activateGroup(row, m) {
+    // ---- grouped window picker (hover or click on a grouped app icon) -------------------
+    property var pickerWindows: []
+    property string pickerAppName: ""
+    property int pickerRow: -1
+    property Item pickerVisual: null
+
+    function collectGroupWindows(row) {
         const count = tasksModel.rowCount(idx(row))
-        const children = []
-        for (let i = 0; i < count; i++)
-            children.push(tasksModel.makeModelIndex(row, i))
-        if (m.IsActive && !m.IsMinimized) {
-            children.forEach(c => {
-                if (!tasksModel.data(c, TaskManager.AbstractTasksModel.IsMinimized))
-                    tasksModel.requestToggleMinimized(c)
-            })
-            return
+        const out = []
+        for (let i = 0; i < count; i++) {
+            const c = tasksModel.makeModelIndex(row, i)
+            const title = tasksModel.data(c, Qt.DisplayRole) || tasksModel.data(c, TaskManager.AbstractTasksModel.AppName) || i18n("Window %1", i + 1)
+            const active = !!tasksModel.data(c, TaskManager.AbstractTasksModel.IsActive)
+            const minimized = !!tasksModel.data(c, TaskManager.AbstractTasksModel.IsMinimized)
+            out.push({ childIdx: c, title: title, active: active, minimized: minimized })
         }
-        let last = null
-        children.forEach(c => {
-            if (tasksModel.data(c, TaskManager.AbstractTasksModel.IsActive))
-                last = c
-            else
-                tasksModel.requestActivate(c)
-        })
-        if (last)
-            tasksModel.requestActivate(last)
+        return out
+    }
+
+    function openWindowPicker(visual, row, m) {
+        pickerHideTimer.stop()
+        pickerShowTimer.stop()
+        const wins = collectGroupWindows(row)
+        if (wins.length === 0)
+            return
+        pickerRow = row
+        pickerVisual = visual
+        pickerAppName = m.AppName || m.display || ""
+        pickerWindows = wins
+        windowPicker.visualParent = visual
+        windowPicker.visible = true
+    }
+
+    function scheduleWindowPicker(visual, row, m) {
+        if (!m.IsGroupParent || m.ChildCount <= 1)
+            return
+        pickerHideTimer.stop()
+        pickerRow = row
+        pickerVisual = visual
+        pickerAppName = m.AppName || m.display || ""
+        pickerShowTimer.restart()
+    }
+
+    Timer {
+        id: pickerShowTimer
+        interval: 250
+        onTriggered: {
+            if (!root.pickerVisual || root.pickerRow < 0)
+                return
+            const wins = root.collectGroupWindows(root.pickerRow)
+            if (wins.length <= 1)
+                return
+            root.pickerWindows = wins
+            windowPicker.visualParent = root.pickerVisual
+            windowPicker.visible = true
+        }
+    }
+
+    Timer {
+        id: pickerHideTimer
+        interval: 300
+        onTriggered: {
+            if (!pickerHover.hovered)
+                windowPicker.visible = false
+        }
+    }
+
+    PlasmaCore.Dialog {
+        id: windowPicker
+        location: Plasmoid.location
+        hideOnWindowDeactivate: true
+        type: PlasmaCore.Dialog.Normal
+        visible: false
+
+        mainItem: Item {
+            id: pickerContent
+            implicitWidth: 300
+            implicitHeight: pickerCol.implicitHeight
+
+            HoverHandler {
+                id: pickerHover
+                onHoveredChanged: {
+                    if (hovered) pickerHideTimer.stop()
+                    else pickerHideTimer.restart()
+                }
+            }
+
+            Column {
+                id: pickerCol
+                width: parent.width
+                spacing: 2
+
+                Text {
+                    width: parent.width
+                    leftPadding: 10
+                    rightPadding: 10
+                    topPadding: 6
+                    bottomPadding: 4
+                    text: root.pickerAppName
+                    color: Kirigami.Theme.textColor
+                    opacity: 0.65
+                    font.bold: true
+                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                    elide: Text.ElideRight
+                }
+
+                Rectangle {
+                    width: parent.width
+                    height: 1
+                    color: Kirigami.Theme.textColor
+                    opacity: 0.12
+                }
+
+                Repeater {
+                    model: root.pickerWindows
+                    delegate: Rectangle {
+                        required property var modelData
+                        width: pickerCol.width
+                        height: 32
+                        radius: 6
+                        color: itemArea.containsMouse
+                            ? Qt.alpha(Kirigami.Theme.highlightColor, 0.25)
+                            : (modelData.active ? Qt.alpha(Kirigami.Theme.textColor, 0.08) : "transparent")
+
+                        RowLayout {
+                            id: rowLayout
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
+                            spacing: 8
+
+                            Rectangle {
+                                width: 6
+                                height: 6
+                                radius: 3
+                                color: modelData.active ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
+                                opacity: modelData.active ? 1.0 : (modelData.minimized ? 0.25 : 0.55)
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: modelData.title
+                                color: Kirigami.Theme.textColor
+                                opacity: modelData.minimized ? 0.7 : 1.0
+                                elide: Text.ElideMiddle
+                            }
+                        }
+
+                        MouseArea {
+                            id: itemArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                pickerHideTimer.stop()
+                                tasksModel.requestActivate(modelData.childIdx)
+                                windowPicker.visible = false
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Runs a command (used to open the app launcher menu).
@@ -143,11 +283,14 @@ PlasmoidItem {
         property bool front: false
         property bool dim: false
         property bool hop: false
+        property bool isGroup: false
         property string tip: ""
         property string tipSub: ""
         signal leftClicked()
         signal middleClicked()
         signal rightClicked()
+        signal hoverEntered()
+        signal hoverExited()
 
         readonly property real zoom: root.scaleAt(restCenter)
         width: root.base * zoom + root.gap
@@ -191,6 +334,7 @@ PlasmoidItem {
 
         PlasmaCore.ToolTipArea {
             anchors.fill: parent
+            enabled: !tile.isGroup
             mainText: tile.tip
             subText: tile.tipSub
             location: Plasmoid.location
@@ -200,6 +344,8 @@ PlasmoidItem {
             anchors.fill: parent
             hoverEnabled: true
             acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
+            onEntered: tile.hoverEntered()
+            onExited: tile.hoverExited()
             onClicked: (ev) => {
                 if (ev.button === Qt.MiddleButton) tile.middleClicked()
                 else if (ev.button === Qt.RightButton) tile.rightClicked()
@@ -287,12 +433,21 @@ PlasmoidItem {
                     front: model.IsActive
                     dim: model.IsMinimized
                     hop: model.IsStartup || model.IsDemandingAttention
+                    isGroup: !!model.IsGroupParent && model.ChildCount > 1
                     tip: model.AppName || model.display || ""
                     tipSub: model.ChildCount > 1 ? i18n("%1 windows", model.ChildCount)
                           : (!model.IsLauncher && model.display !== model.AppName ? (model.display || "") : "")
-                    onLeftClicked: root.activate(index, model)
+                    onHoverEntered: root.scheduleWindowPicker(task, index, model)
+                    onHoverExited: {
+                        pickerShowTimer.stop()
+                        if (windowPicker.visible) pickerHideTimer.restart()
+                    }
+                    onLeftClicked: root.activate(index, model, task)
                     onMiddleClicked: tasksModel.requestNewInstance(root.idx(index))
-                    onRightClicked: root.openMenu(task, index, model)
+                    onRightClicked: {
+                        windowPicker.visible = false
+                        root.openMenu(task, index, model)
+                    }
 
                     // Tell the window manager where this icon is, so minimizing animates into it
                     function publish() {

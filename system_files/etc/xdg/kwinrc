@@ -12,3 +12,8 @@ squashEnabled=false
 maximizeEnabled=true
 scaleEnabled=true
 glideEnabled=false
+
+[Windows]
+# Like Windows: clicking a link in another app (e.g. Messenger, Antigravity) brings
+# the browser or Files window right to the front instead of leaving it behind.
+FocusStealingPreventionLevel=0
