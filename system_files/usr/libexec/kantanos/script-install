@@ -153,6 +153,7 @@ SYSTEMCTL_SHIM = """#!/bin/sh
 echo "$*" >> "{job}/systemctl.calls"
 case "$1" in
   is-active|is-enabled|status) exit 3 ;;
+  list-units) echo "UNIT LOAD ACTIVE SUB DESCRIPTION"; exit 0 ;;
 esac
 exit 0
 """
@@ -256,7 +257,14 @@ def root_run(script, args):
         os.chmod(runner, 0o755)
         launch = q(runner)
     else:
-        launch = "/bin/bash " + q(script)
+        # Browser duplicates like "dwagent(3).sh" or "setup (1).sh" break scripts that leave $0
+        # unquoted (e.g. DWService's dwagent.sh). Run a copy from a safe path inside the job folder.
+        if re.search(r"[^A-Za-z0-9_./-]", script):
+            runner = os.path.join(job, "setup-script.sh")
+            shutil.copy2(script, runner)
+            launch = "/bin/bash " + q(runner)
+        else:
+            launch = "/bin/bash " + q(script)
     binds = []
     for n in os.listdir(shims):
         for d in ("/usr/bin", "/usr/sbin"):
@@ -758,8 +766,16 @@ def scan():
 
 def load_app_install():
     from importlib.machinery import SourceFileLoader
+    from importlib.util import module_from_spec, spec_from_loader
     try:
-        return SourceFileLoader("app_install", "/usr/libexec/kantanos/app-install").load_module()
+        path = "/usr/libexec/kantanos/app-install"
+        loader = SourceFileLoader("app_install", path)
+        spec = spec_from_loader("app_install", loader)
+        if spec is None:
+            return None
+        mod = module_from_spec(spec)
+        loader.exec_module(mod)
+        return mod
     except (OSError, ImportError, SyntaxError):
         return None
 
@@ -799,6 +815,7 @@ def window(argv):
     status = QLabel()
     status.setWordWrap(True)
     status.hide()
+    choice_row = QHBoxLayout()
     ask_row = QHBoxLayout()
     ask_label = QLabel("If it asks a question, type the answer here:")
     answer = QLineEdit()
@@ -832,10 +849,11 @@ def window(argv):
         row.addWidget(b)
     for w in (head, sub, bar, status):
         lay.addWidget(w)
+    lay.addLayout(choice_row)
     lay.addLayout(ask_row)
     lay.addLayout(row)
     lay.addWidget(log)
-    state = {"buf": "", "result": "", "proc": None}
+    state = {"buf": "", "result": "", "proc": None, "choices": []}
 
     why = ai.not_needed(script) if ai else ""
     if why:
@@ -863,10 +881,80 @@ def window(argv):
             return ""
         return line[:160]
 
+    def looks_like_prompt(text):
+        t = text.strip()
+        return bool(
+            re.match(r"^\d+[\.)]\s+\S", t)
+            or re.search(r"(\[y/n\]|\(y/n\)|:\s*$|\?\s*$)", t, re.I)
+        )
+
+    def looks_like_install_path(text):
+        return bool(re.search(
+            r"(install(?:ation)?\s+(?:path|folder|directory|location)|destination\s+(?:path|folder|directory))",
+            text, re.I,
+        ))
+
+    def clear_choices():
+        while choice_row.count():
+            item = choice_row.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+    def send_text(val, reset_choices=True):
+        p = state["proc"]
+        if p and p.state() == QProcess.Running:
+            p.write((val + "\n").encode())
+            log.appendPlainText("> " + val)
+            answer.clear()
+            ask_label.setText("If it asks a question, type the answer here:")
+            if reset_choices:
+                clear_choices()
+                state["choices"] = []
+
+    def render_choices(items):
+        clear_choices()
+        for val, label in items:
+            btn = QPushButton(label)
+            btn.clicked.connect(lambda _checked=False, v=val: send_text(v))
+            choice_row.addWidget(btn)
+        choice_row.addStretch(1)
+        win.adjustSize()
+
+    def map_yes_no_to_choice(raw):
+        low = raw.strip().lower()
+        if low in ("y", "yes", "n", "no") and state["choices"]:
+            want = "yes" if low.startswith("y") else "no"
+            for val, label in state["choices"]:
+                if label.strip().lower() == want:
+                    return val
+        return raw
+
+    def show_prompt_hint(text):
+        if not more.isChecked():
+            more.setChecked(True)
+        low = text.lower()
+        if looks_like_install_path(text):
+            default_dir = f"/opt/{slug(script)}"
+            ask_label.setText("Where to install it (click Send to accept):")
+            if not answer.text():
+                answer.setText(default_dir)
+                answer.selectAll()
+            status.setText(f"{text.strip()}  →  {default_dir}")
+            answer.setFocus()
+        elif "press enter to continue" in low:
+            render_choices([("", "Continue")])
+        elif state["choices"]:
+            render_choices(state["choices"])
+        elif re.search(r"(\[y/n\]|\(y/n\))", text, re.I):
+            render_choices([("y", "Yes"), ("n", "No")])
+
     def finished(code, _st):
         read()
         r = state["result"]
         bar.setRange(0, 100)
+        clear_choices()
+        state["choices"] = []
         for w in (ask_label, answer, send):
             w.hide()
         status.hide()
@@ -935,14 +1023,24 @@ def window(argv):
         *lines, state["buf"] = state["buf"].split("\n")
         if state["buf"] and not lines:          # a question without a new line: show it
             status.setText(state["buf"][-160:])
+            show_prompt_hint(state["buf"])
         for ln in lines:
             if ln.startswith(RESULT):
                 state["result"] = ln[len(RESULT):].strip()
                 continue
             log.appendPlainText(ln)
+            m_opt = re.match(r"^\s*(\d+)[\.)]\s+(.+?)\s*$", ln)
+            if m_opt and len(state["choices"]) < 8:
+                num, label = m_opt.group(1), m_opt.group(2)
+                if num == "1":
+                    state["choices"] = []
+                state["choices"].append((num, label))
+                render_choices(state["choices"])
             words = plain(ln)
             if words:
                 status.setText(words)
+                if looks_like_prompt(words) or "press enter to continue" in words.lower():
+                    show_prompt_hint(words)
 
     def start(cmd):
         head.setText(f"Installing {name}…")
@@ -964,11 +1062,7 @@ def window(argv):
         p.start("pkexec", cmd)
 
     def answer_it():
-        p = state["proc"]
-        if p and p.state() == QProcess.Running:
-            p.write((answer.text() + "\n").encode())
-            log.appendPlainText("> " + answer.text())
-            answer.clear()
+        send_text(map_yes_no_to_choice(answer.text()))
     send.clicked.connect(answer_it)
     answer.returnPressed.connect(answer_it)
 
