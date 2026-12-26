@@ -1,0 +1,91 @@
+# Builds a bootable "Try KantanOS" Live ISO from the published image using Titanoboa
+# (ublue-os/titanoboa), alongside the existing installer-only ISO (iso.yml).
+#
+# Uses /usr/lib/bootc-image-builder/iso.yaml inside the image so the live root streams
+# from USB (no copytoram), keeping it friendly for 8 GB / AMD APU PCs (~6 GB usable RAM).
+#
+# Uploads to Cloudflare R2 as KantanOS-Live-latest-x86_64.iso when the same R2 secrets
+# used by iso.yml are set; otherwise keeps it as a workflow artifact for 7 days.
+name: Build the live ISO (Try KantanOS)
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: build-kantanos-live-iso
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  live-iso:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      R2_BUCKET: ${{ secrets.R2_BUCKET }}     # empty when R2 isn't set up
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Make room for image and live ISO build
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache \
+                      /usr/local/share/boost /usr/local/share/powershell /usr/share/swift
+          sudo docker image prune -af || true
+          sudo mkdir -p /mnt/out
+          df -h / /mnt
+
+      - name: Resolve image reference
+        id: ref
+        run: |
+          . tools/image-ref.sh
+          test -n "$KANTAN_IMAGE" || { echo "tools/registry.conf has no KANTAN_IMAGE"; exit 1; }
+          echo "image=${KANTAN_IMAGE}:latest" >> "$GITHUB_OUTPUT"
+
+      - name: Build live ISO with Titanoboa
+        id: build
+        uses: ublue-os/titanoboa@main
+        with:
+          image-ref: ${{ steps.ref.outputs.image }}
+
+      - name: Prepare ISO and checksum
+        run: |
+          NAME="KantanOS-Live-x86_64-$(date -u +%F).iso"
+          sudo mv "${{ steps.build.outputs.iso-dest }}" "/mnt/out/$NAME"
+          ( cd /mnt/out && sha256sum "$NAME" > "$NAME.sha256" && cat "$NAME.sha256" )
+          echo "$NAME" > /mnt/out/latest-name
+
+      - name: Upload to Cloudflare R2
+        id: r2
+        if: ${{ env.R2_BUCKET != '' }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          R2_ENDPOINT: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          R2_PUBLIC_URL: ${{ vars.R2_PUBLIC_URL }}
+        run: |
+          NAME=$(cat /mnt/out/latest-name)
+          for f in "$NAME" "$NAME.sha256"; do
+            sudo -E aws s3 cp --only-show-errors --endpoint-url "$R2_ENDPOINT" "/mnt/out/$f" "s3://$R2_BUCKET/$f"
+          done
+          # fixed names that always point at the newest live ISO
+          sudo -E aws s3 cp --only-show-errors --endpoint-url "$R2_ENDPOINT" "s3://$R2_BUCKET/$NAME" "s3://$R2_BUCKET/KantanOS-Live-latest-x86_64.iso"
+          sed "s/$NAME/KantanOS-Live-latest-x86_64.iso/" "/mnt/out/$NAME.sha256" > /tmp/latest.sha256
+          sudo -E aws s3 cp --only-show-errors --endpoint-url "$R2_ENDPOINT" /tmp/latest.sha256 "s3://$R2_BUCKET/KantanOS-Live-latest-x86_64.iso.sha256"
+          {
+            echo "### KantanOS Live ISO (Try KantanOS)"
+            echo "\`$(cat "/mnt/out/$NAME.sha256")\`"
+            [ -n "$R2_PUBLIC_URL" ] && echo "Download: $R2_PUBLIC_URL/KantanOS-Live-latest-x86_64.iso"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep it on this run's page (when R2 isn't set up)
+        if: ${{ steps.r2.outcome != 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: KantanOS-live-iso
+          path: |
+            /mnt/out/*.iso
+            /mnt/out/*.sha256
+          retention-days: 7
+          compression-level: 0

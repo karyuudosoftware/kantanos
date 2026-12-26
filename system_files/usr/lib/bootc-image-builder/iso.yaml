@@ -1,0 +1,17 @@
+# Container-native ISO configuration for Titanoboa (live "Try KantanOS" USB ISO).
+# Streams the live desktop from USB (no rd.live.ram / copytoram) so PCs with
+# 8 GB RAM (or ~6 GB usable after AMD APU VRAM) can boot it cleanly.
+label: KantanOS-Live
+grub2:
+  default: 0
+  timeout: 10
+  entries:
+    - name: "Try KantanOS (Live)"
+      linux: "/images/pxeboot/vmlinuz root=live:CDLABEL=KantanOS-Live rd.live.image enforcing=0 quiet rhgb"
+      initrd: "/images/pxeboot/initrd.img"
+    - name: "Test this media & Try KantanOS"
+      linux: "/images/pxeboot/vmlinuz root=live:CDLABEL=KantanOS-Live rd.live.image rd.live.check enforcing=0 quiet rhgb"
+      initrd: "/images/pxeboot/initrd.img"
+    - name: "Try KantanOS (Basic Graphics)"
+      linux: "/images/pxeboot/vmlinuz root=live:CDLABEL=KantanOS-Live rd.live.image enforcing=0 nomodeset"
+      initrd: "/images/pxeboot/initrd.img"
