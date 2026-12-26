@@ -1,0 +1,8 @@
+[Unit]
+Description=KantanOS Mac apps: update Darling nightly build (opt-in)
+ConditionPathExists=%h/.local/share/kantanos/darling/state.json
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/kantan-macos update

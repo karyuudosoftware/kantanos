@@ -1,0 +1,327 @@
+#!/usr/bin/python3
+"""KantanOS Mac apps (Experimental — Darling macOS translation layer).
+
+Opt-in helper that downloads and updates Darling's prebuilt nightly builds from
+GitHub Releases (darlinghq/darling) into ~/.local/share/kantanos/darling/
+without modifying the immutable base OS image.
+
+  kantan-macos               show status (or run setup if not installed yet)
+  kantan-macos status        show install status, nightly version, and kernel module state
+  kantan-macos check         check GitHub Releases for a newer Darling nightly
+  kantan-macos setup         download and install the latest Darling nightly
+  kantan-macos update        update to a newer Darling nightly if one is available
+  kantan-macos shell         open a Darling macOS shell (when installed)
+  kantan-macos run PATH      run a macOS binary or .app bundle (when installed)
+  kantan-macos --self-test   run offline unit tests
+"""
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.error
+import urllib.request
+
+RELEASES_API = "https://api.github.com/repos/darlinghq/darling/releases?per_page=15"
+DATA_DIR = os.path.expanduser("~/.local/share/kantanos/darling")
+STATE_PATH = os.path.join(DATA_DIR, "state.json")
+CURRENT_DIR = os.path.join(DATA_DIR, "current")
+
+
+def host_arch(machine=None):
+    """Normalize platform.machine() to Darling asset architecture aliases."""
+    m = (machine or platform.machine()).lower()
+    if m in ("x86_64", "amd64"):
+        return "x86_64", ("x86_64", "x86-64", "amd64")
+    if m in ("aarch64", "arm64"):
+        return "arm64", ("arm64", "aarch64")
+    return m, (m,)
+
+
+def select_release_asset(releases, machine=None):
+    """Pick the newest GitHub release containing a prebuilt Linux archive for this CPU."""
+    arch_name, aliases = host_arch(machine)
+    preferred_exts = (".tar.xz", ".tar.gz", ".tgz", ".rpm", ".deb", ".appimage")
+
+    for rel in releases or []:
+        if rel.get("draft"):
+            continue
+        assets = rel.get("assets") or []
+        best = None
+        for asset in assets:
+            name = (asset.get("name") or "").lower()
+            url = asset.get("browser_download_url") or ""
+            if not name or not url:
+                continue
+            if "darwin" in name or "macos" in name or "source" in name:
+                continue
+            if not any(alias in name for alias in aliases):
+                continue
+            if not any(name.endswith(ext) for ext in preferred_exts):
+                continue
+            rank = next(i for i, ext in enumerate(preferred_exts) if name.endswith(ext))
+            if best is None or rank < best[0]:
+                best = (rank, asset)
+        if best is not None:
+            return {
+                "tag": rel.get("tag_name") or rel.get("name") or "unknown",
+                "release_id": rel.get("id"),
+                "published_at": rel.get("published_at") or "",
+                "prerelease": bool(rel.get("prerelease")),
+                "asset_name": best[1]["name"],
+                "download_url": best[1]["browser_download_url"],
+                "size": best[1].get("size") or 0,
+                "arch": arch_name,
+            }
+    return None
+
+
+def is_newer(installed_state, candidate):
+    """Return True if candidate release differs from the installed nightly state."""
+    if not candidate:
+        return False
+    if not installed_state:
+        return True
+    if candidate.get("release_id") and installed_state.get("release_id"):
+        return candidate["release_id"] != installed_state["release_id"]
+    return (
+        candidate.get("tag") != installed_state.get("tag")
+        or candidate.get("asset_name") != installed_state.get("asset_name")
+    )
+
+
+def load_state(path=STATE_PATH):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def save_state(state, path=STATE_PATH):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f, indent=2, sort_keys=True)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+def lkm_loaded():
+    return os.path.isdir("/sys/module/darling_mach")
+
+
+def fetch_releases(api_url=RELEASES_API, timeout=20):
+    req = urllib.request.Request(
+        api_url,
+        headers={"User-Agent": "KantanOS-kantan-macos/1.0", "Accept": "application/vnd.github+json"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def find_darling_bin(root=CURRENT_DIR):
+    for rel in ("usr/bin/darling", "bin/darling", "darling"):
+        p = os.path.join(root, rel)
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return shutil.which("darling")
+
+
+def extract_archive(archive_path, dest_dir):
+    os.makedirs(dest_dir, exist_ok=True)
+    lower = archive_path.lower()
+    if lower.endswith((".tar.xz", ".tar.gz", ".tgz")):
+        with tarfile.open(archive_path, "r:*") as tf:
+            tf.extractall(dest_dir)
+        return True
+    shutil.copy2(archive_path, os.path.join(dest_dir, os.path.basename(archive_path)))
+    return False
+
+
+def download_and_install(candidate):
+    os.makedirs(DATA_DIR, exist_ok=True)
+    size_mb = candidate["size"] / (1 << 20) if candidate.get("size") else 0
+    print(f"Downloading Darling {candidate['tag']} ({candidate['asset_name']}, {size_mb:.1f} MB)...")
+    with tempfile.TemporaryDirectory(prefix="kantanos-darling-") as tmpdir:
+        archive = os.path.join(tmpdir, candidate["asset_name"])
+        req = urllib.request.Request(
+            candidate["download_url"],
+            headers={"User-Agent": "KantanOS-kantan-macos/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=300) as resp, open(archive, "wb") as out:
+            shutil.copyfileobj(resp, out)
+
+        staging = CURRENT_DIR + ".new"
+        if os.path.exists(staging):
+            shutil.rmtree(staging)
+        extracted = extract_archive(archive, staging)
+
+        backup = CURRENT_DIR + ".old"
+        if os.path.exists(backup):
+            shutil.rmtree(backup)
+        if os.path.exists(CURRENT_DIR):
+            os.rename(CURRENT_DIR, backup)
+        os.rename(staging, CURRENT_DIR)
+        if os.path.exists(backup):
+            shutil.rmtree(backup)
+
+    state = dict(candidate)
+    state["extracted"] = extracted
+    save_state(state)
+    print(f"Installed Darling {state['tag']} into {CURRENT_DIR}")
+    if not extracted:
+        print(
+            "Note: upstream provided a package file (.deb/.rpm/etc.) rather than a tarball.\n"
+            "It has been saved in ~/.local/share/kantanos/darling/current/."
+        )
+    if not lkm_loaded():
+        print(
+            "Heads-up: the darling_mach kernel module is not loaded on this kernel.\n"
+            "Some macOS apps require Darling's kernel module or a container runtime."
+        )
+    return 0
+
+
+def cmd_status():
+    state = load_state()
+    arch_name, _ = host_arch()
+    print("KantanOS Mac apps (Experimental — Darling)")
+    print(f"  Host arch:      {arch_name}")
+    print(f"  Data directory: {DATA_DIR}")
+    print(f"  darling_mach:   {'loaded' if lkm_loaded() else 'not loaded'}")
+    if state:
+        print(f"  Installed:      {state.get('tag')} ({state.get('asset_name')})")
+        print(f"  Published:      {state.get('published_at') or 'unknown'}")
+    else:
+        print("  Installed:      not set up yet (run: kantan-macos setup)")
+    bin_path = find_darling_bin()
+    print(f"  Binary:         {bin_path or 'not found'}")
+    return 0
+
+
+def cmd_check():
+    state = load_state()
+    try:
+        releases = fetch_releases()
+    except (urllib.error.URLError, TimeoutError, ValueError) as e:
+        print(f"Could not check Darling releases: {e}", file=sys.stderr)
+        return 1
+    candidate = select_release_asset(releases)
+    if not candidate:
+        print("No prebuilt Darling nightly archive found for this CPU architecture in recent releases.")
+        print("You can check upstream manually: https://github.com/darlinghq/darling/releases")
+        return 0
+    if is_newer(state, candidate):
+        print(f"Update available: {candidate['tag']} ({candidate['asset_name']})")
+    else:
+        print(f"Up to date: {state.get('tag')} ({state.get('asset_name')})")
+    return 0
+
+
+def cmd_setup(only_if_newer=False):
+    state = load_state()
+    try:
+        releases = fetch_releases()
+    except (urllib.error.URLError, TimeoutError, ValueError) as e:
+        print(f"Could not fetch Darling releases from GitHub: {e}", file=sys.stderr)
+        return 1
+    candidate = select_release_asset(releases)
+    if not candidate:
+        print(
+            "No prebuilt Darling nightly archive for this CPU was found in recent GitHub releases.\n"
+            "Upstream nightlies are listed at: https://docs.darlinghq.org/install/nightly.html"
+        )
+        return 1
+    if only_if_newer and not is_newer(state, candidate):
+        print(f"Darling is already up to date ({state.get('tag')}).")
+        return 0
+    return download_and_install(candidate)
+
+
+def cmd_exec(args):
+    bin_path = find_darling_bin()
+    if not bin_path:
+        print("Darling is not installed yet. Run: kantan-macos setup", file=sys.stderr)
+        return 1
+    if not lkm_loaded():
+        print(
+            "Warning: darling_mach kernel module is not loaded on this kernel; "
+            "launch may fail until Darling supports this kernel or runs without LKM.",
+            file=sys.stderr,
+        )
+    return subprocess.call([bin_path] + args)
+
+
+def self_test():
+    sample = [
+        {"id": 100, "tag_name": "draft-rel", "draft": True, "assets": []},
+        {
+            "id": 101,
+            "tag_name": "nightly-2026-12-25",
+            "prerelease": True,
+            "published_at": "2026-12-25T02:00:00Z",
+            "assets": [
+                {
+                    "name": "darling-nightly-source.tar.gz",
+                    "browser_download_url": "https://example.invalid/src.tar.gz",
+                    "size": 10,
+                },
+                {
+                    "name": "darling-nightly-x86_64.tar.xz",
+                    "browser_download_url": "https://example.invalid/x86_64.tar.xz",
+                    "size": 1024,
+                },
+                {
+                    "name": "darling-nightly-arm64.deb",
+                    "browser_download_url": "https://example.invalid/arm64.deb",
+                    "size": 2048,
+                },
+            ],
+        },
+    ]
+    c_x64 = select_release_asset(sample, machine="x86_64")
+    assert c_x64 and c_x64["asset_name"] == "darling-nightly-x86_64.tar.xz", c_x64
+    c_arm = select_release_asset(sample, machine="aarch64")
+    assert c_arm and c_arm["asset_name"] == "darling-nightly-arm64.deb", c_arm
+    assert is_newer(None, c_x64) is True
+    assert is_newer({"release_id": 101}, c_x64) is False
+    assert is_newer({"release_id": 99}, c_x64) is True
+
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "state.json")
+        save_state(c_x64, path=p)
+        assert load_state(path=p)["tag"] == "nightly-2026-12-25"
+
+    print("kantan-macos self-test: PASS")
+    return 0
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else ""
+    if cmd == "--self-test":
+        return self_test()
+    if cmd in ("", "status"):
+        return cmd_status()
+    if cmd == "check":
+        return cmd_check()
+    if cmd == "setup":
+        return cmd_setup(only_if_newer=False)
+    if cmd == "update":
+        return cmd_setup(only_if_newer=True)
+    if cmd == "shell":
+        return cmd_exec(["shell"])
+    if cmd == "run":
+        if len(argv) < 3:
+            print("Usage: kantan-macos run <path>", file=sys.stderr)
+            return 2
+        return cmd_exec(argv[2:])
+    print(__doc__.strip())
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

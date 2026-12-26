@@ -1,0 +1,23 @@
+[Desktop Entry]
+Type=Application
+Name=Mac apps (Experimental)
+Name[ja]=Mac アプリ (実験的)
+Comment=Run macOS apps with Darling nightly builds (opt-in)
+Exec=kantan-macos
+Terminal=true
+Icon=computer-apple-symbolic
+Categories=Utility;
+Keywords=mac;macos;darwin;darling;dmg;app;compatibility;
+Actions=setup;update;shell;
+
+[Desktop Action setup]
+Name=Install / update Darling nightly
+Exec=kantan-macos setup
+
+[Desktop Action update]
+Name=Check for Darling nightly update
+Exec=kantan-macos update
+
+[Desktop Action shell]
+Name=Open Darling shell
+Exec=kantan-macos shell

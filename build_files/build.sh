@@ -230,6 +230,9 @@ dnf5 -y install mpv-libs
 systemctl --global enable kantanos-tv-recorder.service kantanos-tv-recorder.path
 # Stop Waydroid automatically after 20 minutes frozen/idle to return its memory to the PC.
 systemctl --global enable kantanos-android-idle.timer
+# Opt-in Darling macOS translation layer nightly updater (ConditionPathExists keeps it idle
+# until the user installs Darling via `kantan-macos setup`).
+systemctl --global enable kantanos-darling-update.timer
 
 # Game Mode library sync (/usr/libexec/kantanos/games-sync): games installed in Heroic or Lutris
 # appear in Steam's Game Mode by themselves (watched for every account; idle otherwise).
