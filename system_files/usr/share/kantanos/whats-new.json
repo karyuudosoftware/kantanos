@@ -1,5 +1,30 @@
 [
   {
+    "id": "2026-12-26-darling-macos-nightlies",
+    "title": "Mac apps (Experimental): official Darling nightly builds",
+    "text": "KantanOS now includes an opt-in Mac apps helper (kantan-macos) that installs and verifies official Darling nightly builds from downloads.darlinghq.org into /opt/darling and checks daily for newer nightlies once you set it up."
+  },
+  {
+    "id": "2026-12-26-voice-typing-layouts-accents",
+    "title": "Offline Voice Typing (Win+H), Windows 11 Taskbar layout, and wallpaper accent colours",
+    "text": "Press Win+H from any app to dictate offline using KantanOS's built-in speech recognition (press Win+H again to type it). In KantanOS Tools → Look, you can now switch with one click between the macOS Glass Dock and a classic Windows 11-style bottom taskbar (keeping your pinned apps), or match accent colours to your wallpaper. Low-Memory Mode also trims extra background KDE daemons on PCs with 12 GB of RAM or less."
+  },
+  {
+    "id": "2026-12-26-kantaniptv-0-4",
+    "title": "KantanIPTV 0.4.0: new TV guide, on-demand shows, Streaming Hub and PVR",
+    "text": "KantanIPTV has a redesigned Sky Stream–style interface with a faster guide, on-demand movies and series (VOD), a Streaming Hub, and local PVR recording."
+  },
+  {
+    "id": "2026-12-26-dock-picker-and-focus",
+    "title": "Windows 11–style dock window list, and clicked links open in front",
+    "text": "Hovering over or clicking an app with multiple windows in the Dock (such as Files) now shows a list of its open windows so you can pick just the one you want instead of restoring them all at once. Clicking a link in another app now brings your browser or Files straight to the front."
+  },
+  {
+    "id": "2026-12-26-installers-and-windows-retry",
+    "title": "Smoother setup programs and Windows app switching",
+    "text": "Setup scripts (.sh/.run) now open cleanly on Python 3.15, handle duplicate filenames like app(3).sh, pre-fill /opt/<app> for install folders, turn terminal choices into clickable buttons, and let service installers like DWService succeed. If a Windows program crashes in Wine or fails to start in Proton, KantanOS now forgets that choice so the next double-click lets you pick Real Windows instead."
+  },
+  {
     "id": "2026-12-22-format-drive",
     "title": "Simple Windows-style Format Drive window",
     "text": "Right-click any drive in Files and choose \"Format Drive…\" (or open \"Format a drive\" from the app menu) to erase and set up a hard drive, SSD or USB stick in one screen. It hides your KantanOS system drive, cleans up old hidden Windows partitions automatically, lets you pick KantanOS (btrfs) or Windows/Mac/Linux (exFAT), and can connect the drive automatically on every startup."
