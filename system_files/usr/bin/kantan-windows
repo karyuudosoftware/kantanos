@@ -76,10 +76,16 @@ case "${1:-}" in
         shift
         setup
         case "${file,,}" in
-            *.msi) exec wine msiexec /i "$file" "$@" ;;
-            *.lnk) exec wine start /unix "$file" "$@" ;;
-            *)     exec wine "$file" "$@" ;;
+            *.msi) wine msiexec /i "$file" "$@" ;;
+            *.lnk) wine start /unix "$file" "$@" ;;
+            *)     wine "$file" "$@" ;;
         esac
+        rc=$?
+        if [ "$rc" -ne 0 ]; then
+            /usr/libexec/kantanos/windows-open --forget "$file" 2>/dev/null || true
+            say "$(basename "$file") stopped with an error in Wine. Double-click it again (or right-click → Open this Windows program) to try Real Windows instead."
+        fi
+        exit "$rc"
         ;;
     game)
         # Games need more than plain Wine: Proton (through umu-run, part of Bazzite) draws
@@ -110,6 +116,7 @@ case "${1:-}" in
         WINEPREFIX="$games" GAMEID="${GAMEID:-umu-default}" PROTONPATH="${PROTONPATH:-GE-Proton}" "$runner" "$file" "$@"
         rc=$?
         if [ "$rc" -ne 0 ] && [ $((SECONDS - began)) -lt 20 ]; then
+            /usr/libexec/kantanos/windows-open --forget "$file" 2>/dev/null || true
             say "$(basename "$file") didn't start as a game. Double-click it again and pick another way."
         fi
         # A setup program just installed a game? Proton puts nothing in the app menu, so

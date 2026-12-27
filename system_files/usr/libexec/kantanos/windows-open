@@ -15,6 +15,7 @@ then the remembered one, or asks again.
 
   windows-open FILE             open FILE the remembered way; the first time, ask
   windows-open --ask FILE       ask again, whatever was remembered
+  windows-open --forget FILE    forget the remembered way for FILE
   windows-open --how WAY FILE   open FILE with WAY (game, quick or windows) and remember it
   windows-open --self-test
 """
@@ -189,12 +190,16 @@ def main():
     if args[:1] == ["--self-test"]:
         return self_test()
     ask = args[:1] == ["--ask"]
+    forget = args[:1] == ["--forget"]
     how = args[1] if args[:1] == ["--how"] and len(args) == 3 and args[1] in WAYS else None
-    args = args[1:] if ask else args[2:] if how else args
+    args = args[1:] if (ask or forget) else args[2:] if how else args
     if len(args) != 1 or args[0].startswith("--"):
         print(__doc__)
         return 2
     path = os.path.abspath(args[0])
+    if forget:
+        remember(path, None)
+        return 0
     shot = os.environ.get("KANTAN_WINDOW_SHOT", "")      # tests: "path:seconds"
     if not os.path.isfile(path) and not shot:
         print(f"no such file: {path}")
