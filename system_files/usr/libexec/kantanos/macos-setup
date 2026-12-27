@@ -1,0 +1,481 @@
+#!/usr/bin/python3
+"""KantanOS Mac apps (Darling): privileged installer and nightly updater.
+
+Fetches official Darling nightly builds from https://downloads.darlinghq.org/
+(Oracle Cloud Object Storage bucket), verifies both tarballs against SHA256SUMS,
+and installs them into /opt/darling (/var/opt/darling on OSTree/bootc) preserving
+root ownership and setuid permissions on /opt/darling/bin/darling.
+
+  macos-setup check          check downloads.darlinghq.org for latest nightly (no root needed)
+  macos-setup install        download, verify, and install/reinstall latest nightly (root)
+  macos-setup update         update /opt/darling only if a newer nightly is available (root)
+  macos-setup uninstall      remove /opt/darling, keeping user ~/.darling prefixes (root)
+  macos-setup --self-test    run offline unit tests
+"""
+import datetime
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+
+DOWNLOADS_PAGE = "https://downloads.darlinghq.org/"
+FALLBACK_BUCKET_URL = "https://objectstorage.eu-frankfurt-1.oraclecloud.com/n/frkl6trjljgg/b/darlinghq/o"
+INSTALL_ROOT = "/opt/darling"
+REAL_INSTALL_ROOT = "/var/opt/darling"
+STATE_PATH = os.path.join(REAL_INSTALL_ROOT, ".kantanos-state.json")
+USER_AGENT = "KantanOS-kantan-macos/2.0"
+
+BUCKET_RE = re.compile(r"""BUCKET_URL\s*=\s*['"](https://[^'"]+)['"]""")
+PREFIX_RE = re.compile(r"^nightly/(\d{8})/$")
+MACHO_RE = re.compile(r"^darling-(\d{8})-([0-9a-fA-F]+)-macho\.tar\.xz$")
+HOST_RE = re.compile(r"^darling-(\d{8})-([0-9a-fA-F]+)-host-([A-Za-z0-9_]+)\.tar\.xz$")
+SUMS_RE = re.compile(r"^darling-(\d{8})-([0-9a-fA-F]+)-SHA256SUMS$")
+
+
+def host_arch(machine=None):
+    """Map platform.machine() to Darling's host archive architecture name."""
+    m = (machine or platform.machine()).lower()
+    if m in ("x86_64", "amd64"):
+        return "x86_64"
+    if m in ("aarch64", "arm64"):
+        return "arm64"
+    return m
+
+
+def parse_bucket_url(html, fallback=FALLBACK_BUCKET_URL):
+    """Extract BUCKET_URL from downloads.darlinghq.org HTML/JS, with fallback."""
+    if html:
+        m = BUCKET_RE.search(html)
+        if m:
+            return m.group(1).rstrip("/")
+    return fallback.rstrip("/")
+
+
+def sorted_nightly_prefixes(listing_json):
+    """Return [(YYYYMMDD, 'nightly/YYYYMMDD/'), ...] newest first."""
+    found = []
+    for pref in (listing_json or {}).get("prefixes") or []:
+        m = PREFIX_RE.match(pref)
+        if m:
+            found.append((m.group(1), pref))
+    found.sort(key=lambda item: item[0], reverse=True)
+    return found
+
+
+def build_object_url(bucket_url, object_name):
+    quoted = urllib.parse.quote(object_name, safe="/-_.~")
+    return bucket_url.rstrip("/") + "/" + quoted.lstrip("/")
+
+
+def select_nightly_files(objects_json, arch, bucket_url, prefix=""):
+    """Select matching macho, host-<arch>, and SHA256SUMS from one nightly folder."""
+    macho_by_key = {}
+    host_by_key = {}
+    sums_by_key = {}
+
+    for obj in (objects_json or {}).get("objects") or []:
+        name = obj.get("name") or ""
+        base = os.path.basename(name)
+        entry = {
+            "object_name": name,
+            "filename": base,
+            "size": int(obj.get("size") or 0),
+            "time_modified": obj.get("timeModified") or "",
+            "url": build_object_url(bucket_url, name),
+        }
+        m = MACHO_RE.match(base)
+        if m:
+            macho_by_key[(m.group(1), m.group(2))] = entry
+            continue
+        m = HOST_RE.match(base)
+        if m and m.group(3) == arch:
+            host_by_key[(m.group(1), m.group(2))] = entry
+            continue
+        m = SUMS_RE.match(base)
+        if m:
+            sums_by_key[(m.group(1), m.group(2))] = entry
+
+    common = sorted(
+        set(macho_by_key) & set(host_by_key) & set(sums_by_key),
+        key=lambda k: (k[0], k[1]),
+        reverse=True,
+    )
+    if not common:
+        return None
+    date_str, commit = common[0]
+    return {
+        "date": date_str,
+        "commit": commit,
+        "arch": arch,
+        "prefix": prefix or f"nightly/{date_str}/",
+        "bucket_url": bucket_url.rstrip("/"),
+        "macho": macho_by_key[(date_str, commit)],
+        "host": host_by_key[(date_str, commit)],
+        "sums": sums_by_key[(date_str, commit)],
+    }
+
+
+def parse_sha256sums(text):
+    """Parse standard sha256sum output into {basename: lowercase_hex}."""
+    sums = {}
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = re.match(r"^([0-9a-fA-F]{64})\s+\*?(.+)$", line)
+        if m:
+            digest = m.group(1).lower()
+            fname = os.path.basename(m.group(2).strip())
+            sums[fname] = digest
+    return sums
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(1 << 20)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
+def verify_sha256(path, expected_hex):
+    if not expected_hex:
+        return False
+    return sha256_file(path) == expected_hex.strip().lower()
+
+
+def load_state(path=STATE_PATH):
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def save_state(state, path=STATE_PATH):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f, indent=2, sort_keys=True)
+        f.write("\n")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+
+
+def is_newer(installed_state, candidate):
+    """True when candidate should be installed over installed_state."""
+    if not candidate:
+        return False
+    if not installed_state:
+        return True
+    return (
+        installed_state.get("date") != candidate.get("date")
+        or installed_state.get("commit") != candidate.get("commit")
+        or installed_state.get("arch") != candidate.get("arch")
+    )
+
+
+def http_get_bytes(url, timeout=30):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def http_download(url, dest_path, expected_size=0, timeout=600):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    done = 0
+    last_pct = -1
+    with urllib.request.urlopen(req, timeout=timeout) as resp, open(dest_path, "wb") as out:
+        total = expected_size or int(resp.headers.get("Content-Length") or 0)
+        while True:
+            chunk = resp.read(1 << 20)
+            if not chunk:
+                break
+            out.write(chunk)
+            done += len(chunk)
+            if total > 0:
+                pct = int(done * 100 / total)
+                if pct >= last_pct + 10 or pct == 100:
+                    last_pct = pct
+                    print(f"  {os.path.basename(dest_path)}: {pct}% ({done / (1 << 20):.1f} / {total / (1 << 20):.1f} MB)", flush=True)
+
+
+def discover_bucket_url():
+    try:
+        html = http_get_bytes(DOWNLOADS_PAGE, timeout=15).decode("utf-8", errors="replace")
+        return parse_bucket_url(html)
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return FALLBACK_BUCKET_URL
+
+
+def discover_latest_build(arch=None, max_days_back=5):
+    """Query Darling's Object Storage bucket for the newest complete nightly build."""
+    arch = arch or host_arch()
+    bucket_url = discover_bucket_url()
+    list_url = f"{bucket_url}?fields=name,size,timeModified&delimiter=/&limit=1000&prefix=nightly/"
+    listing = json.loads(http_get_bytes(list_url, timeout=25).decode("utf-8"))
+    prefixes = sorted_nightly_prefixes(listing)
+    for _date_str, prefix in prefixes[:max_days_back]:
+        qpref = urllib.parse.quote(prefix, safe="/")
+        folder_url = f"{bucket_url}?fields=name,size,timeModified&limit=1000&prefix={qpref}"
+        folder_json = json.loads(http_get_bytes(folder_url, timeout=25).decode("utf-8"))
+        candidate = select_nightly_files(folder_json, arch, bucket_url, prefix=prefix)
+        if candidate:
+            return candidate
+    return None
+
+
+def stop_running_darling():
+    """Best-effort shutdown of any active Darling instance before swapping /opt/darling."""
+    darling_bin = os.path.join(INSTALL_ROOT, "bin", "darling")
+    if os.path.isfile(darling_bin):
+        subprocess.run([darling_bin, "shutdown"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+    if shutil.which("pkill"):
+        subprocess.run(["pkill", "-TERM", "-x", "darlingserver"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def apply_selinux_settings(target_dir):
+    """If SELinux is enabled, restore labels on /var/opt/darling and allow mmap_low_allowed."""
+    if not shutil.which("selinuxenabled"):
+        return
+    if subprocess.run(["selinuxenabled"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
+        return
+    if shutil.which("restorecon"):
+        subprocess.run(["restorecon", "-RF", target_dir], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if shutil.which("setsebool"):
+        r = subprocess.run(["setsebool", "-P", "mmap_low_allowed", "1"], capture_output=True, text=True)
+        if r.returncode != 0:
+            print(f"Warning: could not set SELinux boolean mmap_low_allowed=1: {r.stderr.strip()}", file=sys.stderr)
+
+
+def install_candidate(candidate, real_parent="/var/opt"):
+    """Download, verify SHA256SUMS, stage-extract with setuid preserved, and swap into /var/opt/darling."""
+    os.makedirs(real_parent, exist_ok=True)
+    target_dir = os.path.join(real_parent, "darling")
+    state_file = os.path.join(target_dir, ".kantanos-state.json")
+
+    macho_mb = candidate["macho"]["size"] / (1 << 20)
+    host_mb = candidate["host"]["size"] / (1 << 20)
+    print(
+        f"Installing Darling nightly {candidate['date']} ({candidate['commit']}, {candidate['arch']}) — "
+        f"{macho_mb:.1f} MB + {host_mb:.1f} MB",
+        flush=True,
+    )
+
+    with tempfile.TemporaryDirectory(prefix=".kantanos-darling-stage-", dir=real_parent) as work:
+        dl_dir = os.path.join(work, "dl")
+        stage_root = os.path.join(work, "root")
+        os.makedirs(dl_dir)
+        os.makedirs(stage_root)
+
+        sums_path = os.path.join(dl_dir, candidate["sums"]["filename"])
+        macho_path = os.path.join(dl_dir, candidate["macho"]["filename"])
+        host_path = os.path.join(dl_dir, candidate["host"]["filename"])
+
+        print("Downloading SHA256SUMS...", flush=True)
+        http_download(candidate["sums"]["url"], sums_path, expected_size=candidate["sums"]["size"], timeout=60)
+        sums_map = parse_sha256sums(open(sums_path, encoding="utf-8", errors="replace").read())
+
+        for key, path in (("macho", macho_path), ("host", host_path)):
+            fname = candidate[key]["filename"]
+            expected = sums_map.get(fname)
+            if not expected:
+                raise RuntimeError(f"{fname} not listed in {candidate['sums']['filename']}")
+            print(f"Downloading {fname}...", flush=True)
+            http_download(candidate[key]["url"], path, expected_size=candidate[key]["size"])
+            print(f"Verifying SHA-256 for {fname}...", flush=True)
+            if not verify_sha256(path, expected):
+                raise RuntimeError(f"SHA-256 checksum mismatch for {fname}")
+
+        print("Extracting archives (preserving root ownership and setuid bits)...", flush=True)
+        for path in (macho_path, host_path):
+            r = subprocess.run(
+                ["tar", "--same-owner", "--preserve-permissions", "-xJf", path, "-C", stage_root],
+                capture_output=True, text=True,
+            )
+            if r.returncode != 0:
+                raise RuntimeError(f"tar extraction failed for {os.path.basename(path)}: {r.stderr.strip()}")
+
+        staged_darling = os.path.join(stage_root, "opt", "darling")
+        staged_bin = os.path.join(staged_darling, "bin", "darling")
+        if not os.path.isfile(staged_bin):
+            raise RuntimeError("Extracted archives did not contain opt/darling/bin/darling")
+        # Ensure setuid root bit on bin/darling (upstream sets 4755, enforce if stripped)
+        st = os.stat(staged_bin)
+        if not (st.st_mode & stat.S_ISUID):
+            os.chown(staged_bin, 0, 0)
+            os.chmod(staged_bin, st.st_mode | stat.S_ISUID)
+
+        stop_running_darling()
+
+        backup_dir = None
+        if os.path.exists(target_dir):
+            backup_dir = os.path.join(real_parent, f".darling-old-{os.getpid()}")
+            if os.path.exists(backup_dir):
+                shutil.rmtree(backup_dir)
+            os.rename(target_dir, backup_dir)
+        try:
+            os.rename(staged_darling, target_dir)
+        except Exception:
+            if backup_dir and os.path.exists(backup_dir) and not os.path.exists(target_dir):
+                os.rename(backup_dir, target_dir)
+            raise
+        if backup_dir and os.path.exists(backup_dir):
+            shutil.rmtree(backup_dir, ignore_errors=True)
+
+    apply_selinux_settings(target_dir)
+
+    state = {
+        "date": candidate["date"],
+        "commit": candidate["commit"],
+        "arch": candidate["arch"],
+        "prefix": candidate["prefix"],
+        "bucket_url": candidate["bucket_url"],
+        "macho_file": candidate["macho"]["filename"],
+        "host_file": candidate["host"]["filename"],
+        "sums_file": candidate["sums"]["filename"],
+        "installed_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    save_state(state, path=state_file)
+    print(f"Installed Darling nightly {state['date']} ({state['commit']}) into {INSTALL_ROOT}.")
+    return 0
+
+
+def cmd_check():
+    arch = host_arch()
+    state = load_state()
+    try:
+        candidate = discover_latest_build(arch=arch)
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError) as e:
+        print(f"Could not reach downloads.darlinghq.org: {e}", file=sys.stderr)
+        return 1
+    if not candidate:
+        print(f"No complete Darling nightly build found for {arch}.")
+        return 1
+    if is_newer(state, candidate):
+        if state:
+            print(f"Update available: {candidate['date']} ({candidate['commit']}) [installed: {state.get('date')} ({state.get('commit')})]")
+        else:
+            print(f"Latest nightly available: {candidate['date']} ({candidate['commit']}, {arch})")
+    else:
+        print(f"Up to date: {state.get('date')} ({state.get('commit')}, {arch})")
+    return 0
+
+
+def cmd_install(only_if_newer=False):
+    if os.geteuid() != 0:
+        print("macos-setup install/update must run as root.", file=sys.stderr)
+        return 1
+    arch = host_arch()
+    state = load_state()
+    try:
+        candidate = discover_latest_build(arch=arch)
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError) as e:
+        print(f"Could not fetch Darling nightly listing: {e}", file=sys.stderr)
+        return 1
+    if not candidate:
+        print(f"No complete Darling nightly build found for {arch} at downloads.darlinghq.org.", file=sys.stderr)
+        return 1
+    if only_if_newer and not is_newer(state, candidate):
+        print(f"Darling is already up to date ({state.get('date')} / {state.get('commit')}).")
+        return 0
+    try:
+        return install_candidate(candidate)
+    except Exception as e:
+        print(f"Darling installation failed: {e}", file=sys.stderr)
+        return 1
+
+
+def cmd_uninstall():
+    if os.geteuid() != 0:
+        print("macos-setup uninstall must run as root.", file=sys.stderr)
+        return 1
+    stop_running_darling()
+    if os.path.exists(REAL_INSTALL_ROOT):
+        shutil.rmtree(REAL_INSTALL_ROOT)
+        print(f"Removed {INSTALL_ROOT} (your ~/.darling user prefix was kept).")
+    else:
+        print(f"Darling is not installed at {INSTALL_ROOT}.")
+    return 0
+
+
+def self_test():
+    html = """<script>const BUCKET_URL = 'https://objectstorage.eu-frankfurt-1.oraclecloud.com/n/frkl6trjljgg/b/darlinghq/o/';</script>"""
+    burl = parse_bucket_url(html)
+    assert burl == FALLBACK_BUCKET_URL, burl
+    assert parse_bucket_url("<html>no bucket</html>") == FALLBACK_BUCKET_URL
+
+    listing = {"prefixes": ["nightly/20261223/", "nightly/20261225/", "nightly/README.md", "nightly/20261224/"]}
+    prefs = sorted_nightly_prefixes(listing)
+    assert prefs == [("20261225", "nightly/20261225/"), ("20261224", "nightly/20261224/"), ("20261223", "nightly/20261223/")], prefs
+
+    folder = {
+        "objects": [
+            {"name": "nightly/20261225/darling-20261225-deadbeef-macho.tar.xz", "size": 340000000},
+            {"name": "nightly/20261225/darling-20261225-deadbeef-host-x86_64.tar.xz", "size": 7000000},
+            {"name": "nightly/20261225/darling-20261225-deadbeef-host-arm64.tar.xz", "size": 6500000},
+            {"name": "nightly/20261225/darling-20261225-deadbeef-SHA256SUMS", "size": 256},
+        ]
+    }
+    c_x64 = select_nightly_files(folder, "x86_64", burl, "nightly/20261225/")
+    assert c_x64 and c_x64["date"] == "20261225" and c_x64["commit"] == "deadbeef", c_x64
+    assert c_x64["host"]["filename"] == "darling-20261225-deadbeef-host-x86_64.tar.xz"
+    assert c_x64["macho"]["url"].endswith("/nightly/20261225/darling-20261225-deadbeef-macho.tar.xz")
+
+    c_arm = select_nightly_files(folder, "arm64", burl, "nightly/20261225/")
+    assert c_arm and c_arm["host"]["filename"] == "darling-20261225-deadbeef-host-arm64.tar.xz"
+    assert select_nightly_files({"objects": folder["objects"][:1]}, "x86_64", burl) is None
+
+    assert is_newer(None, c_x64) is True
+    assert is_newer({"date": "20261225", "commit": "deadbeef", "arch": "x86_64"}, c_x64) is False
+    assert is_newer({"date": "20261224", "commit": "cafebabe", "arch": "x86_64"}, c_x64) is True
+
+    with tempfile.TemporaryDirectory() as td:
+        sample_file = os.path.join(td, "darling-20261225-deadbeef-host-x86_64.tar.xz")
+        with open(sample_file, "wb") as f:
+            f.write(b"darling-test-payload")
+        digest = sha256_file(sample_file)
+        sums_text = f"{digest}  darling-20261225-deadbeef-host-x86_64.tar.xz\n"
+        parsed = parse_sha256sums(sums_text)
+        assert verify_sha256(sample_file, parsed["darling-20261225-deadbeef-host-x86_64.tar.xz"])
+        assert not verify_sha256(sample_file, "0" * 64)
+
+        sp = os.path.join(td, ".kantanos-state.json")
+        save_state({"date": "20261225", "commit": "deadbeef", "arch": "x86_64"}, path=sp)
+        assert load_state(path=sp)["commit"] == "deadbeef"
+
+    print("ok")
+    return 0
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else ""
+    if cmd == "--self-test":
+        return self_test()
+    if cmd == "check":
+        return cmd_check()
+    if cmd == "install":
+        return cmd_install(only_if_newer=False)
+    if cmd == "update":
+        return cmd_install(only_if_newer=True)
+    if cmd == "uninstall":
+        return cmd_uninstall()
+    print(__doc__.strip())
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -5,7 +5,7 @@ Description=KantanOS Mac apps: check daily for Darling nightly updates
 OnBootSec=15min
 OnUnitActiveSec=1d
 Persistent=true
-AccuracySec=10min
+RandomizedDelaySec=15min
 
 [Install]
 WantedBy=timers.target
