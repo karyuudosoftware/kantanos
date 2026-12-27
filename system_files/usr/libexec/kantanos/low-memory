@@ -12,6 +12,8 @@
 #   3. The background Files search index (Baloo) is turned off (saves ~60 MB; live search stays).
 #   4. Heavy desktop glass blur/contrast is turned off for smoother performance on weaker GPUs.
 #   5. systemd-journald's in-memory log cache is capped to 32 MB.
+#   6. Non-essential background desktop daemons (DiscoverNotifier, KDE Connect, KUnifiedPush,
+#      GeoClue demo, and extra kded6 modules) are paused until needed (~80-150 MB saved).
 #
 #   low-memory                  apply current mode (as root)
 #   low-memory --set auto|on|off  save override and apply (as root)
@@ -27,8 +29,15 @@ CHROMIUM_DIRS=(
     /etc/opt/edge/policies/managed
 )
 BALOO=/etc/xdg/baloofilerc
+KDED6=/etc/xdg/kded6rc
 KWINRC=/etc/xdg/kwinrc
 JOURNALD=/etc/systemd/journald.conf.d/20-kantanos-low-memory.conf
+TRIM_AUTOSTART=(
+    /etc/xdg/autostart/org.kde.discover.notifier.desktop
+    /etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop
+    /etc/xdg/autostart/org.kde.kunifiedpush-distributor.desktop
+    /etc/xdg/autostart/geoclue-demo-agent.desktop
+)
 LIMIT_MIB=12800                     # 12 GB PCs show about 11,700 MiB, 16 GB ones about 15,500
 
 if [ "${1:-}" = "--set" ]; then
@@ -71,6 +80,7 @@ if [ "${1:-}" = "--status" ]; then
     echo "  Files index: $(grep -q KantanOS "$BALOO" 2>/dev/null && echo "off (live search only)" || echo "Plasma's default")"
     echo "  Desktop blur: $(grep -q "^blurEnabled=false" "$KWINRC" 2>/dev/null && echo "off (lighter effects)" || echo "on")"
     echo "  Log cache: $([ -f "$JOURNALD" ] && echo "capped at 32 MB" || echo "system default")"
+    echo "  Extra daemons: $(grep -q "KantanOS (low-memory)" "$KDED6" 2>/dev/null && echo "trimmed (DiscoverNotifier, KDE Connect, extra kded6 off)" || echo "all default")"
     exit 0
 fi
 
@@ -81,6 +91,24 @@ set_kwin_blur() {
         sed -i -e "s/^blurEnabled=.*/blurEnabled=$val/" -e "s/^contrastEnabled=.*/contrastEnabled=$val/" "$KWINRC"
         chmod 0644 "$KWINRC"
     fi
+}
+
+trim_autostart() {
+    local on="$1" f
+    for f in "${TRIM_AUTOSTART[@]}"; do
+        [ -f "$f" ] || continue
+        if [ "$on" = "1" ]; then
+            if ! grep -q "^Hidden=" "$f" 2>/dev/null; then
+                printf '\n# KantanOS (low-memory)\nHidden=true\n' >> "$f"
+                chmod 0644 "$f"
+            fi
+        else
+            if grep -q "^# KantanOS (low-memory)$" "$f" 2>/dev/null; then
+                sed -i '/^# KantanOS (low-memory)$/{N;d;}' "$f"
+                chmod 0644 "$f"
+            fi
+        fi
+    done
 }
 
 if [ $small = 1 ]; then
@@ -98,6 +126,10 @@ if [ $small = 1 ]; then
     if [ ! -e "$BALOO" ] || grep -q "KantanOS (low-memory)" "$BALOO"; then
         cmp -s "$SHARE/baloofilerc" "$BALOO" || install -m 0644 "$SHARE/baloofilerc" "$BALOO"
     fi
+    if [ ! -e "$KDED6" ] || grep -q "KantanOS (low-memory)" "$KDED6"; then
+        cmp -s "$SHARE/kded6rc" "$KDED6" || install -m 0644 "$SHARE/kded6rc" "$KDED6"
+    fi
+    trim_autostart 1
     set_kwin_blur false
     mkdir -p "$(dirname "$JOURNALD")"
     cmp -s "$SHARE/journald.conf" "$JOURNALD" || install -m 0644 "$SHARE/journald.conf" "$JOURNALD"
@@ -108,6 +140,8 @@ else
         rm -f "$d/kantanos-low-memory.json"
     done
     grep -q "KantanOS (low-memory)" "$BALOO" 2>/dev/null && rm -f "$BALOO"
+    grep -q "KantanOS (low-memory)" "$KDED6" 2>/dev/null && rm -f "$KDED6"
+    trim_autostart 0
     set_kwin_blur true
     echo "${mib} MiB of memory: low-memory settings not needed"
 fi

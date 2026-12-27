@@ -26,17 +26,19 @@ shell_script() {
         | sed -e 's/^s "//' -e 's/"$//' -e 's/\\n/\n/g'
 }
 
-# "menu" when a panel has the KantanOS menu (kickoff), "dock" when one has the KantanOS Dock
+# "menu" when a panel has the KantanOS menu (kickoff), "dock" when one has the KantanOS Dock,
+# "tasks" when one has Plasma's standard Windows-style taskbar (icontasks).
 STATE_JS='
-var ps = panels(), menu = false, dock = false;
+var ps = panels(), menu = false, dock = false, tasks = false;
 for (var i = 0; i < ps.length; i++) {
     var ws = ps[i].widgets();
     for (var j = 0; j < ws.length; j++) {
         if (ws[j].type === "org.kde.plasma.kickoff") menu = true;
         if (ws[j].type === "org.kantanos.dock") dock = true;
+        if (ws[j].type === "org.kde.plasma.icontasks") tasks = true;
     }
 }
-print((menu ? "menu " : "") + (dock ? "dock" : ""));'
+print((menu ? "menu " : "") + (dock ? "dock " : "") + (tasks ? "tasks" : ""));'
 
 # The KantanOS top bar, as in the KantanOS layout. A top panel without the menu (left empty, or
 # holding only an app-menu slot or spacers) is taken away first so there aren't two.
@@ -118,13 +120,22 @@ if [ ! -e "$MARK" ]; then
     touch "$MARK"
 fi
 
+layout="macos"
+[ -r "$HOME/.config/kantanos/layout" ] && layout=$(tr -d '[:space:]' < "$HOME/.config/kantanos/layout")
 state=$(shell_script "$STATE_JS")
-case "$state" in *menu*) ;; *)
-    log "top bar with the menu missing: putting it back"
-    shell_script "$TOPBAR_JS" ;;
-esac
-case "$state" in *dock*) ;; *)
-    log "KantanOS Dock missing: putting it back"
-    /usr/libexec/kantanos/dock-repair reset >/dev/null ;;
-esac
+if [ "$layout" = "windows" ]; then
+    case "$state" in *menu*tasks*|*tasks*menu*) ;; *)
+        log "Windows taskbar missing: putting it back"
+        kantan-look layout windows >/dev/null ;;
+    esac
+else
+    case "$state" in *menu*) ;; *)
+        log "top bar with the menu missing: putting it back"
+        shell_script "$TOPBAR_JS" ;;
+    esac
+    case "$state" in *dock*) ;; *)
+        log "KantanOS Dock missing: putting it back"
+        /usr/libexec/kantanos/dock-repair reset >/dev/null ;;
+    esac
+fi
 exit 0

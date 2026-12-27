@@ -20,6 +20,7 @@ SECTIONS = (
         ("Win + E", "Open Files"),
         ("Win + I", "Open System Settings"),
         ("Win + V", "Clipboard history (paste something you copied earlier)"),
+        ("Win + H", "Voice typing — dictate offline into any app (press again when done)"),
         ("Win + .", "Emoji picker"),
         ("Win + Shift + S", "Take a screenshot (or Print Screen)"),
         ("Win + Shift + R", "Record a region of the screen"),

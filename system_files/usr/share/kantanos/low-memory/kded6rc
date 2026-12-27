@@ -1,0 +1,13 @@
+# KantanOS (low-memory): disable non-essential KDE background modules to save RAM
+# on PCs with 12 GB of memory or less. Automatically removed when Low-Memory Mode is off.
+[Module-browserintegrationreminder]
+autoload=false
+
+[Module-remotenotifier]
+autoload=false
+
+[Module-smart]
+autoload=false
+
+[Module-smb]
+autoload=false

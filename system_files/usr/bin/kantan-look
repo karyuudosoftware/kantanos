@@ -1,16 +1,211 @@
 #!/usr/bin/bash
-# kantan-look: switch the KantanOS look (wallpaper, colours, icons) for the current user.
-#   kantan-look list           ids of the available looks
-#   kantan-look current        id of the look in use
-#   kantan-look set <id>       apply a look now
+# kantan-look: switch the KantanOS look (wallpaper, colours, icons), wallpaper accent
+# colours, or desktop layout (macOS-style Glass Dock vs. Windows 11-style Taskbar).
+#
+#   kantan-look list                      ids of the available looks
+#   kantan-look current                   id of the look in use
+#   kantan-look set <id>                  apply a look now
+#   kantan-look accent [on|off|status]    match accent colours to the current wallpaper
+#   kantan-look layout [macos|windows|current]  switch between Glass Dock and Windows Taskbar
 LOOKS=/usr/share/kantanos/looks
-STATE="${XDG_CONFIG_HOME:-$HOME/.config}/kantanos/look"
+CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/kantanos"
+STATE="$CONF_DIR/look"
+LAYOUT_STATE="$CONF_DIR/layout"
 
 current() {
     local id=""
     [ -r "$STATE" ] && id="$(head -n1 "$STATE")"
     [ -n "$id" ] && [ -r "$LOOKS/$id/look.conf" ] || id="$(cat "$LOOKS/default")"
     echo "$id"
+}
+
+current_layout() {
+    local l=""
+    [ -r "$LAYOUT_STATE" ] && l="$(tr -d '[:space:]' < "$LAYOUT_STATE")"
+    case "$l" in
+        windows|macos) echo "$l" ;;
+        *) echo "macos" ;;
+    esac
+}
+
+accent_status() {
+    local val
+    val=$(kreadconfig6 --file kdeglobals --group General --key accentColorFromWallpaper 2>/dev/null || true)
+    case "${val,,}" in
+        true|1|yes) echo "on" ;;
+        *) echo "off" ;;
+    esac
+}
+
+ensure_display() {
+    if [ -z "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
+        eval "$(systemctl --user show-environment 2>/dev/null | grep -E '^(WAYLAND_DISPLAY|DISPLAY)=' | sed 's/^/export /')" || true
+    fi
+    [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] || export QT_QPA_PLATFORM=offscreen
+}
+
+shell_script() {
+    busctl --user call org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell evaluateScript s "$1" \
+        | sed -e 's/^s "//' -e 's/"$//' -e 's/\\n/\n/g'
+}
+
+apply_accent() {
+    local on="$1"
+    ensure_display
+    if [ "$on" = "on" ]; then
+        kwriteconfig6 --file kdeglobals --group General --key accentColorFromWallpaper true
+        kwriteconfig6 --file kdeglobals --group General --key AccentColor --delete
+    else
+        kwriteconfig6 --file kdeglobals --group General --key accentColorFromWallpaper false
+        local id
+        id=$(current)
+        if [ -r "$LOOKS/$id/look.conf" ]; then
+            . "$LOOKS/$id/look.conf"
+            plasma-apply-colorscheme "$SCHEME" >/dev/null 2>&1 || true
+        fi
+    fi
+    # Ask Plasma / KWin to pick up the updated colour setting immediately
+    busctl --user call org.kde.KWin /KWin org.kde.KWin reconfigure >/dev/null 2>&1 || true
+    busctl --user emit /KGlobalSettings org.kde.KGlobalSettings notifyChange ii 0 0 >/dev/null 2>&1 || true
+    echo "Wallpaper accent colours: $on."
+}
+
+apply_layout() {
+    local target="$1"
+    ensure_display
+    mkdir -p "$CONF_DIR"
+    echo "$target" > "$LAYOUT_STATE"
+
+    if [ "$target" = "windows" ]; then
+        # KantanGlass leaves bottom panels transparent for the custom glass dock;
+        # switch Plasma panel theme to "default" (Breeze adaptive glass) for a crisp taskbar.
+        plasma-apply-desktoptheme default >/dev/null 2>&1 || \
+            kwriteconfig6 --file plasmarc --group Theme --key name default
+
+        local WIN_JS='
+var ps = panels();
+var launchers = [];
+for (var i = 0; i < ps.length; i++) {
+    var ws = ps[i].widgets();
+    for (var j = 0; j < ws.length; j++) {
+        if (ws[j].type === "org.kantanos.dock" || ws[j].type === "org.kde.plasma.icontasks") {
+            ws[j].currentConfigGroup = ["General"];
+            var l = ws[j].readConfig("launchers", []);
+            if (l.length > launchers.length) launchers = l;
+        }
+    }
+    ps[i].remove();
+}
+if (launchers.length === 0)
+    launchers = ["applications:kantanos-modes.desktop", "applications:org.kde.dolphin.desktop",
+                 "applications:org.mozilla.firefox.desktop", "applications:kantanos-app-store.desktop",
+                 "applications:steam.desktop", "applications:kantanos-helper.desktop",
+                 "applications:systemsettings.desktop"];
+
+var bar = new Panel;
+bar.location = "bottom";
+bar.height = Math.round(gridUnit * 2.5);
+bar.lengthMode = "fill";
+bar.floating = false;
+bar.hiding = "none";
+bar.opacity = "translucent";
+
+bar.addWidget("org.kde.plasma.panelspacer");
+
+var menu = bar.addWidget("org.kde.plasma.kickoff");
+menu.currentConfigGroup = ["General"];
+menu.writeConfig("icon", "kantanos");
+
+var tasks = bar.addWidget("org.kde.plasma.icontasks");
+tasks.currentConfigGroup = ["General"];
+tasks.writeConfig("launchers", launchers);
+tasks.writeConfig("showToolTips", true);
+tasks.writeConfig("groupedTaskVisualization", 0);
+tasks.writeConfig("groupingStrategy", 1);
+
+bar.addWidget("org.kde.plasma.panelspacer");
+bar.addWidget("org.kantanos.stats");
+bar.addWidget("org.kantanos.weather");
+
+var tray = bar.addWidget("org.kde.plasma.systemtray");
+tray.currentConfigGroup = [];
+tray.writeConfig("popupWidth", 520);
+tray.writeConfig("popupHeight", 680);
+
+var clock = bar.addWidget("org.kde.plasma.digitalclock");
+clock.currentConfigGroup = ["Appearance"];
+clock.writeConfig("showDate", true);
+
+bar.addWidget("org.kde.plasma.showdesktop");
+print("Layout set to Windows 11 Taskbar (" + launchers.length + " pinned apps).");'
+
+        shell_script "$WIN_JS"
+    else
+        plasma-apply-desktoptheme KantanGlass >/dev/null 2>&1 || \
+            kwriteconfig6 --file plasmarc --group Theme --key name KantanGlass
+
+        local MAC_JS='
+var ps = panels();
+var launchers = [];
+for (var i = 0; i < ps.length; i++) {
+    var ws = ps[i].widgets();
+    for (var j = 0; j < ws.length; j++) {
+        if (ws[j].type === "org.kantanos.dock" || ws[j].type === "org.kde.plasma.icontasks") {
+            ws[j].currentConfigGroup = ["General"];
+            var l = ws[j].readConfig("launchers", []);
+            if (l.length > launchers.length) launchers = l;
+        }
+    }
+    ps[i].remove();
+}
+if (launchers.length === 0)
+    launchers = ["applications:kantanos-modes.desktop", "applications:org.kde.dolphin.desktop",
+                 "applications:org.mozilla.firefox.desktop", "applications:kantanos-app-store.desktop",
+                 "applications:steam.desktop", "applications:kantanos-helper.desktop",
+                 "applications:systemsettings.desktop"];
+
+var topBar = new Panel;
+topBar.location = "top";
+topBar.height = Math.round(gridUnit * 1.5);
+topBar.floating = false;
+topBar.opacity = "translucent";
+
+var menu = topBar.addWidget("org.kde.plasma.kickoff");
+menu.currentConfigGroup = ["General"];
+menu.writeConfig("icon", "kantanos");
+topBar.addWidget("org.kde.plasma.appmenu");
+topBar.addWidget("org.kde.plasma.panelspacer");
+
+var clock = topBar.addWidget("org.kde.plasma.digitalclock");
+clock.currentConfigGroup = ["Appearance"];
+clock.writeConfig("showDate", true);
+clock.writeConfig("dateDisplayFormat", "BesideTime");
+clock.writeConfig("dateFormat", "longDate");
+
+topBar.addWidget("org.kde.plasma.panelspacer");
+topBar.addWidget("org.kantanos.stats");
+topBar.addWidget("org.kantanos.weather");
+
+var tray = topBar.addWidget("org.kde.plasma.systemtray");
+tray.currentConfigGroup = [];
+tray.writeConfig("popupWidth", 520);
+tray.writeConfig("popupHeight", 680);
+
+var dock = new Panel;
+dock.location = "bottom";
+dock.height = Math.round(gridUnit * 5.6);
+dock.lengthMode = "fit";
+dock.alignment = "center";
+dock.floating = false;
+dock.hiding = "dodgewindows";
+
+var w = dock.addWidget("org.kantanos.dock");
+w.currentConfigGroup = ["General"];
+w.writeConfig("launchers", launchers);
+print("Layout set to macOS Glass Dock (" + launchers.length + " pinned apps).");'
+
+        shell_script "$MAC_JS"
+    fi
 }
 
 case "${1:-}" in
@@ -26,22 +221,39 @@ case "${1:-}" in
             echo "Unknown look. Choose one of: $(tr '\n' ' ' < "$LOOKS/order")"; exit 2
         fi
         . "$LOOKS/$id/look.conf"
-        mkdir -p "$(dirname "$STATE")"
+        mkdir -p "$CONF_DIR"
         echo "$id" > "$STATE"
         wallpaper="$LOOKS/$id/wallpaper.png"
         lockimage="$LOOKS/$id/lock.png"; [ -f "$lockimage" ] || lockimage="$wallpaper"
-        # Outside a graphical session (a text console, a script) the Plasma tools still work
-        # through the session bus, but must not try to open a window.
-        [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] || export QT_QPA_PLATFORM=offscreen
+        keep_accent=$(accent_status)
+        ensure_display
         plasma-apply-colorscheme "$SCHEME" >/dev/null 2>&1 || echo "could not apply colours"
         plasma-apply-wallpaperimage "$wallpaper" >/dev/null 2>&1 || echo "could not apply wallpaper"
+        if [ "$keep_accent" = "on" ]; then
+            kwriteconfig6 --file kdeglobals --group General --key accentColorFromWallpaper true
+            kwriteconfig6 --file kdeglobals --group General --key AccentColor --delete
+        fi
         /usr/libexec/plasma-changeicons "$ICON_THEME" >/dev/null 2>&1 || true
         # Lock screen for this user
         kwriteconfig6 --file kscreenlockerrc --group Greeter --group Wallpaper --group org.kde.image --group General --key Image "$lockimage"
         kwriteconfig6 --file kscreenlockerrc --group Greeter --group Wallpaper --group org.kde.image --group General --key PreviewImage "$lockimage"
         echo "Look set to $LABEL."
         ;;
+    accent)
+        case "${2:-status}" in
+            on|off) apply_accent "$2" ;;
+            status) accent_status ;;
+            *) echo "usage: kantan-look accent on | off | status"; exit 2 ;;
+        esac
+        ;;
+    layout)
+        case "${2:-current}" in
+            macos|windows) apply_layout "$2" ;;
+            current) current_layout ;;
+            *) echo "usage: kantan-look layout macos | windows | current"; exit 2 ;;
+        esac
+        ;;
     *)
-        echo "usage: kantan-look list | current | set <id>"; exit 2
+        echo "usage: kantan-look list | current | set <id> | accent [on|off|status] | layout [macos|windows|current]"; exit 2
         ;;
 esac

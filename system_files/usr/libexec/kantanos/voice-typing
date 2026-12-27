@@ -1,0 +1,320 @@
+#!/usr/bin/python3
+"""KantanOS Voice Typing (Win+H): offline system-wide dictation using whisper.cpp.
+
+Uses KantanOS's bundled whisper.cpp speech model (ggml-small-q5_1.bin) and pw-record,
+running 100% locally with zero background memory when idle.
+
+  voice-typing --toggle       start listening (first press) or stop, transcribe & paste (second press)
+  voice-typing --status       show whether Voice Typing is currently listening
+  voice-typing --self-test    run offline unit tests
+"""
+import ctypes
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import wave
+
+STT_MODEL = "ggml-small-q5_1.bin"
+SYSTEM_SPEECH = "/usr/share/kantanos/helper/speech"
+USER_SPEECH = os.path.join(
+    os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share")),
+    "kantanos", "helper", "speech",
+)
+GGML_CPU_DIR = "/usr/lib64/kantanos/ggml-cpu"
+UID = os.getuid()
+TMP_BASE = tempfile.gettempdir()
+PID_FILE = os.path.join(TMP_BASE, f"kantanos-voice-typing-{UID}.pid")
+WAV_FILE = os.path.join(TMP_BASE, f"kantanos-voice-typing-{UID}.wav")
+MAX_SECONDS = 45
+
+
+def notify(summary, body="", icon="audio-input-microphone", timeout_ms=3000):
+    if not shutil.which("notify-send"):
+        return
+    cmd = [
+        "notify-send",
+        "-a", "Voice typing",
+        "-i", icon,
+        "-t", str(timeout_ms),
+        "-h", "string:x-canonical-private-synchronous:kantanos-voice-typing",
+        summary,
+    ]
+    if body:
+        cmd.append(body)
+    try:
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def cpu_flags():
+    try:
+        for line in open("/proc/cpuinfo", encoding="utf-8", errors="replace"):
+            if line.startswith("flags"):
+                return set(line.split(":", 1)[1].split())
+    except OSError:
+        pass
+    return set()
+
+
+def ggml_cpu_build(flags=None):
+    """Match helper's CPU selection so older CPUs never hit an illegal instruction."""
+    fl = cpu_flags() if flags is None else flags
+    if not fl:
+        return ""
+    if {"avx2", "fma", "f16c"} <= fl:
+        return ""
+    if "avx" in fl:
+        return "avx"
+    if "sse4_2" in fl:
+        return "sse42"
+    return None
+
+
+def load_ggml_cpu():
+    build = ggml_cpu_build()
+    if build:
+        so = os.path.join(GGML_CPU_DIR, build, "libggml-cpu.so.0")
+        if os.path.isfile(so):
+            ctypes.CDLL(so, mode=ctypes.RTLD_GLOBAL)
+
+
+def find_model(system_dir=SYSTEM_SPEECH, user_dir=USER_SPEECH):
+    for d in (system_dir, user_dir):
+        p = os.path.join(d, STT_MODEL)
+        if os.path.isfile(p):
+            return p
+    return ""
+
+
+def clean_transcript(text):
+    text = re.sub(r"\[[^\]]*\]|\([^)]*\)|（[^）]*）", " ", text or "")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def read_running_pid(pid_path=PID_FILE):
+    try:
+        pid = int(open(pid_path, encoding="utf-8").read().strip())
+        os.kill(pid, 0)
+        return pid
+    except (OSError, ValueError):
+        return None
+
+
+def copy_to_clipboard(text):
+    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy"):
+        try:
+            subprocess.Popen(
+                ["wl-copy"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            ).communicate(text.encode("utf-8"), timeout=2)
+            return True
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    for cmd in (["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]):
+        if shutil.which(cmd[0]):
+            try:
+                subprocess.run(cmd, input=text.encode("utf-8"), timeout=3,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+                return True
+            except (OSError, subprocess.SubprocessError):
+                pass
+    return False
+
+
+def auto_paste():
+    """Paste clipboard into the active window via ydotool (Wayland) or xdotool (X11)."""
+    time.sleep(0.08)
+    if shutil.which("ydotool"):
+        # Linux evdev keycodes: 29 = KEY_LEFTCTRL, 47 = KEY_V (works with UTF-8 / Japanese via clipboard)
+        try:
+            r = subprocess.run(
+                ["ydotool", "key", "29:1", "47:1", "47:0", "29:0"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+            )
+            if r.returncode == 0:
+                return True
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    if os.environ.get("DISPLAY") and shutil.which("xdotool"):
+        try:
+            r = subprocess.run(
+                ["xdotool", "key", "--clearmodifiers", "ctrl+v"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+            )
+            if r.returncode == 0:
+                return True
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return False
+
+
+def transcribe_wav(wav_path, model_path):
+    import numpy as np
+    load_ggml_cpu()
+    from pywhispercpp.model import Model
+
+    with wave.open(wav_path, "rb") as w:
+        rate, ch, width = w.getframerate(), w.getnchannels(), w.getsampwidth()
+        raw = w.readframes(w.getnframes())
+    if width != 2:
+        raise ValueError("unexpected recording format")
+    audio = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+    if ch > 1:
+        audio = audio.reshape(-1, ch).mean(axis=1)
+    if rate != 16000:
+        n = int(len(audio) * 16000 / rate)
+        audio = np.interp(np.linspace(0, len(audio) - 1, n), np.arange(len(audio)), audio).astype(np.float32)
+    if len(audio) < 6000 or float(np.abs(audio).max()) < 0.01:
+        return ""
+    model = Model(
+        model_path,
+        n_threads=max(2, min(8, (os.cpu_count() or 4) // 2)),
+        print_progress=False,
+        print_realtime=False,
+        redirect_whispercpp_logs_to=None,
+    )
+    segments = model.transcribe(audio, language="auto")
+    return clean_transcript(" ".join(s.text.strip() for s in segments))
+
+
+def start_recording():
+    if not shutil.which("pw-record"):
+        notify("Voice typing unavailable", "pw-record is not installed.", icon="dialog-error")
+        return 1
+    if not find_model():
+        notify("Voice typing unavailable", "Speech model (ggml-small-q5_1.bin) was not found.", icon="dialog-error")
+        return 1
+    if ggml_cpu_build() is None:
+        notify("Voice typing unavailable", "This CPU does not support whisper.cpp (needs SSE4.2+).", icon="dialog-error")
+        return 1
+    try:
+        os.remove(WAV_FILE)
+    except OSError:
+        pass
+    # Wrap with `timeout` so the mic never stays open forever if forgotten.
+    cmd = ["pw-record", "--rate", "16000", "--channels", "1", "--format", "s16",
+           "--media-role", "Communication", WAV_FILE]
+    if shutil.which("timeout"):
+        cmd = ["timeout", "-s", "INT", str(MAX_SECONDS)] + cmd
+    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    with open(PID_FILE, "w", encoding="utf-8") as f:
+        f.write(str(proc.pid))
+    notify("Listening…", "Speak now, then press Win+H again to type it.", timeout_ms=MAX_SECONDS * 1000)
+    return 0
+
+
+def stop_and_transcribe(pid):
+    try:
+        os.remove(PID_FILE)
+    except OSError:
+        pass
+    # Send SIGINT to the process group so pw-record flushes the WAV header cleanly
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            os.killpg(pid, sig)
+        except OSError:
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                break
+        deadline = time.time() + 2.5
+        while time.time() < deadline:
+            try:
+                os.kill(pid, 0)
+                time.sleep(0.05)
+            except OSError:
+                break
+        else:
+            continue
+        break
+
+    if not os.path.isfile(WAV_FILE) or os.path.getsize(WAV_FILE) < 12000:
+        try:
+            os.remove(WAV_FILE)
+        except OSError:
+            pass
+        notify("Voice typing", "Didn't catch anything — try speaking a little longer.")
+        return 0
+
+    model_path = find_model()
+    if not model_path:
+        notify("Voice typing unavailable", "Speech model not found.", icon="dialog-error")
+        return 1
+
+    notify("Transcribing…", "Converting speech locally with whisper.cpp", timeout_ms=10000)
+    try:
+        text = transcribe_wav(WAV_FILE, model_path)
+    except Exception as e:
+        notify("Voice typing failed", str(e), icon="dialog-error", timeout_ms=5000)
+        return 1
+    finally:
+        try:
+            os.remove(WAV_FILE)
+        except OSError:
+            pass
+
+    if not text:
+        notify("Voice typing", "No speech detected.")
+        return 0
+
+    copied = copy_to_clipboard(text)
+    pasted = auto_paste() if copied else False
+    preview = (text[:90] + "…") if len(text) > 90 else text
+    if pasted:
+        notify("Voice typing", preview, timeout_ms=2500)
+    elif copied:
+        notify("Copied — press Ctrl+V to paste", preview, timeout_ms=4000)
+    else:
+        print(text)
+        notify("Voice typing", preview, timeout_ms=4000)
+    return 0
+
+
+def toggle():
+    pid = read_running_pid()
+    if pid is not None:
+        return stop_and_transcribe(pid)
+    return start_recording()
+
+
+def self_test():
+    assert clean_transcript("  Hello [BLANK_AUDIO] world (music)!  ") == "Hello world !"
+    assert clean_transcript("こんにちは（拍手）世界") == "こんにちは 世界"
+    assert ggml_cpu_build({"avx2", "fma", "f16c"}) == ""
+    assert ggml_cpu_build({"avx", "sse4_2"}) == "avx"
+    assert ggml_cpu_build({"sse4_2"}) == "sse42"
+    assert ggml_cpu_build({"sse2"}) is None
+    with tempfile.TemporaryDirectory() as d:
+        fake = os.path.join(d, STT_MODEL)
+        open(fake, "wb").close()
+        assert find_model(system_dir=d, user_dir="/nonexistent") == fake
+        assert find_model(system_dir="/nonexistent", user_dir="/nonexistent") == ""
+        assert read_running_pid(os.path.join(d, "missing.pid")) is None
+    print("ok")
+    return 0
+
+
+def main(argv):
+    arg = argv[1] if len(argv) > 1 else "--toggle"
+    if arg == "--self-test":
+        return self_test()
+    if arg == "--status":
+        print("listening" if read_running_pid() else "idle")
+        return 0
+    if arg == "--toggle":
+        return toggle()
+    print(__doc__.strip())
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

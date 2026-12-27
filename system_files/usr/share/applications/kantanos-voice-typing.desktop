@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Voice typing
+Name[ja]=音声入力
+Comment=Dictate offline into any app (press Win+H to start, Win+H again to type)
+Exec=/usr/libexec/kantanos/voice-typing --toggle
+Icon=audio-input-microphone
+NoDisplay=true
+X-KDE-Shortcuts=Meta+H

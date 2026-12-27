@@ -97,6 +97,30 @@ screens:
         description: "Dark style."
         default: false
         script: "kantan-look set aurora"
+      - id: "look-layout"
+        title: "Desktop layout"
+        description: "Switch between the macOS-style Glass Dock (top bar + dock) and a classic Windows 11-style bottom taskbar. Keeps your pinned apps."
+        default: false
+        status_script: "kantan-look layout current"
+        options:
+          - id: "macos"
+            label: "macOS Glass Dock (top bar + dock)"
+            script: "kantan-look layout macos"
+          - id: "windows"
+            label: "Windows 11 Taskbar (single bottom bar)"
+            script: "kantan-look layout windows"
+      - id: "look-accent"
+        title: "Wallpaper accent colours"
+        description: "Automatically match buttons, highlights and selections to the colours of your current wallpaper."
+        default: false
+        status_script: "kantan-look accent status"
+        options:
+          - id: "on"
+            label: "Match wallpaper colours"
+            script: "kantan-look accent on"
+          - id: "off"
+            label: "Use look's default accent"
+            script: "kantan-look accent off"
   - title: "Office"
     description: "Documents, notes and email"
     actions:
@@ -495,7 +519,7 @@ screens:
         script: "nohup setsid /usr/libexec/kantanos/low-memory-settings >&/dev/null"
       - id: "shortcuts"
         title: "Keyboard shortcuts"
-        description: "See all the Windows-familiar keyboard shortcuts built into KantanOS (Win+R, Win+Tab, Win+1–9, Ctrl+Shift+Esc and more). Shortcut: Win+/."
+        description: "See all the Windows-familiar keyboard shortcuts built into KantanOS (Win+R, Win+Tab, Win+H Voice Typing, Win+1–9, Ctrl+Shift+Esc and more). Shortcut: Win+/."
         default: false
         script: "nohup setsid /usr/libexec/kantanos/shortcuts-guide >&/dev/null"
       - id: "fixdock"
