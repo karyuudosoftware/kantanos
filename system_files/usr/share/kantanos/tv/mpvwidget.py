@@ -4,6 +4,7 @@ import ctypes
 import ctypes.util
 import locale
 import os
+import sys
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QOpenGLContext
@@ -15,8 +16,19 @@ _lib = None
 def lib():
     global _lib
     if _lib is None:
-        if os.name == "nt":            # KantanIPTV.exe ships libmpv-2.dll next to itself
-            name = os.environ.get("KANTANOS_TV_LIBMPV") or "libmpv-2.dll"
+        env_lib = os.environ.get("KANTANOS_TV_LIBMPV")
+        if env_lib:
+            name = env_lib
+        elif os.name == "nt":            # KantanIPTV.exe ships libmpv-2.dll next to itself
+            name = "libmpv-2.dll"
+        elif sys.platform == "darwin":
+            name = ctypes.util.find_library("mpv")
+            if not name:
+                for cand in ("/opt/homebrew/lib/libmpv.2.dylib", "/usr/local/lib/libmpv.2.dylib", "libmpv.2.dylib"):
+                    if os.path.exists(cand):
+                        name = cand
+                        break
+            name = name or "libmpv.2.dylib"
         else:
             name = ctypes.util.find_library("mpv") or "libmpv.so.2"
         _lib = ctypes.CDLL(name)

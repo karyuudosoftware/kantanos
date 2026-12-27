@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import time
 import unicodedata
 import urllib.request
@@ -39,6 +40,11 @@ if os.name == "nt":                 # the standalone Windows build (KantanIPTV.e
     CACHE = os.path.join(_LOCAL, "cache")
     DATA = os.path.join(_LOCAL, "data")
     CONFIG = os.path.join(_LOCAL, "tv.json")
+elif sys.platform == "darwin":      # macOS standalone app bundle (KantanIPTV.app)
+    _APP = os.path.join(HOME, "Library", "Application Support", "KantanIPTV")
+    CACHE = os.path.join(HOME, "Library", "Caches", "KantanIPTV")
+    DATA = os.path.join(_APP, "data")
+    CONFIG = os.path.join(_APP, "tv.json")
 else:
     CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.join(HOME, ".cache")), "kantanos", "tv")
     DATA = os.path.join(os.environ.get("XDG_DATA_HOME", os.path.join(HOME, ".local", "share")), "kantanos", "tv")

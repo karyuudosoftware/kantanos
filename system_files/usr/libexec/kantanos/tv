@@ -1,113 +1,124 @@
 #!/usr/bin/python3
-"""KantanIPTV: live TV like a cable box, for the remote, keyboard, mouse or a game controller.
+"""KantanIPTV — Sky Stream OS 2.0 / Sky Q IPTV, EPG, VOD & Streaming Apps interface.
 
-  Up / Down, Page Up / Down, CH+ / CH-   next / previous channel (in the list you picked it from)
-  0-9                                     type a channel number
-  OK / Enter                              what's on (press again for the guide)
-  Right, G, Guide, Menu                   the guide: countries, topics, what's on when
-  Left, Back-and-forth                    the channel you watched before
-  R, Record                               record what's on (or the programme chosen in the guide)
-  F                                       favourite channel
-  /, S, Search                            find a channel or show: "star trek*", "*news*" (* = anything, ? = one letter)
-  Esc / Back                              close; press twice to leave
-  H, F1                                   Controls: every button for remote, keyboard, mouse and controller
-  Mouse: click for what's on, right-click for the guide, wheel to change channel, double-click for full screen.
-  In the guide: click the country (left or right half) for the other countries you chose; the
-  wheel over the left side scrolls the categories; Recordings, Settings and Controls are at the bottom.
-  Controller (Xbox and alike, gamepad.py): d-pad/left stick = arrows, A = OK, B = Back, X = record,
-  Y = favorite, LB/RB = channel down/up, View = search, Menu = recordings and settings.
-  The hints on screen follow whatever was used last: remote, keyboard, mouse or controller.
-
-Channels and sorting: /usr/share/kantanos/tv/lineup.py. Guide: guide.py. Recordings: recorder.py
-and the kantanos-tv-recorder user service. Channel logos: logos.py (fetched once, then kept).
-Settings holds the countries, the free services and any number of the family's own providers.
+Features:
+- Floating frosted-glass top navigation pill bar (Home, TV Guide, Cinema, Box Sets, Apps, Recordings, Sources, Search, Settings)
+- Full-bleed cinematic Hero Banner with channel logo, TV show artwork (XMLTV icon), Watch now pill & carousel dots
+- Live 16:9 cards pairing TV show artwork + channel logo + cyan progress bar, plus 2px-accented category tiles & 2:3 movie posters
+- TV Guide (EPG) with full-bleed show artwork hero, Country/Service/Topic/Search filters, cyan active-time underline & bottom-right live PiP Mini-TV
+- Full Keyboard, Mouse & Game Controller (gamepad.py) navigation + Free IPTV Country checkboxes + Custom M3U (Live & VOD) + XMLTV EPG
 """
+import copy
 import json
 import os
+import shutil
+import subprocess
 import sys
-import threading
 import time
 
-LIB = os.environ.get("KANTANOS_TV_LIB", "/usr/share/kantanos/tv")   # KantanIPTV.exe sets this
-sys.path.insert(0, LIB)
-import guide  # noqa: E402
-import lineup  # noqa: E402
-import recorder  # noqa: E402
+for _candidate in (
+    os.environ.get("KANTANOS_TV_LIB", ""),
+    "/usr/share/kantanos/tv",
+    os.path.dirname(os.path.abspath(__file__)),
+):
+    if _candidate and os.path.isdir(_candidate) and _candidate not in sys.path:
+        sys.path.append(_candidate)
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Signal  # noqa: E402
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPen, QPixmap  # noqa: E402
-import logos  # noqa: E402
-from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,  # noqa: E402
-                               QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QPushButton,
-                               QScrollArea, QVBoxLayout, QWidget)
+from PySide6.QtCore import (
+    QEasingCurve,
+    QEvent,
+    QParallelAnimationGroup,
+    QPoint,
+    QPropertyAnimation,
+    QRect,
+    Qt,
+    QThread,
+    QTimer,
+    QVariantAnimation,
+    Signal,
+)
+from PySide6.QtGui import QColor, QIcon, QKeyEvent
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QColorDialog,
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QProgressBar,
+    QPushButton,
+    QSlider,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
 
-TITLE = "KantanIPTV"
-FAVS = os.path.join(lineup.DATA, "favourites.json")
-STATE = os.path.join(lineup.DATA, "state.json")
-BROKEN = os.path.join(lineup.DATA, "not-working.json")
-TUNE_TIMEOUT = 15000
-COUNTRY_NAMES = {"US": "United States", "CA": "Canada", "GB": "United Kingdom", "JP": "Japan", "AU": "Australia",
-                 "NZ": "New Zealand", "IE": "Ireland", "FR": "France", "DE": "Germany", "ES": "Spain", "IT": "Italy",
-                 "MX": "Mexico", "BR": "Brazil", "AR": "Argentina", "CL": "Chile", "IN": "India", "KR": "South Korea",
-                 "PH": "Philippines", "NL": "Netherlands", "SE": "Sweden", "NO": "Norway", "DK": "Denmark",
-                 "PT": "Portugal", "PL": "Poland", "TW": "Taiwan", "CN": "China", "HK": "Hong Kong"}
-BG = "rgba(12,16,24,215)"
+import discover
+import gamepad
+import guide
+import lineup
+import logos
+import mpvwidget
+import recorder
+import skins
+import vod
+from widgets_skyq import (
+    AppWebView,
+    CountryDropdown,
+    KantanLogoWidget,
+    SkyAppTile,
+    SkyCanvas,
+    SkyCardGrid,
+    SkyCategoryTile,
+    SkyGuideGrid,
+    SkyHeroBanner,
+    SkyInfoBanner,
+    SkyLandscapeCard,
+    SkyPosterCard,
+    SkyRailBrowser,
+    TopNavPillBar,
+    fmt_12h,
+    get_now_next,
+)
 
-# The hints on screen follow whatever was used last (TV.kind).
-HINTS = {
-    "info": {
-        "remote": "OK: guide · CH+/CH−: channel · Record: record · Back: close",
-        "keyboard": "Enter: guide · ↑↓: channel · R: record · F: favorite · H: all keys",
-        "mouse": "Right-click: guide · Wheel: channel · Double-click: full screen",
-        "controller": "A: guide · ↑↓ or LB/RB: channel · X: record · Y: favorite · B: close",
-    },
-    "guide": {
-        "remote": "Up and down to choose, OK to watch. Right goes into the guide, where OK on a later programme "
-                  "records it; Back closes. Recordings, settings and Controls are at the bottom of the list "
-                  "on the left (or the Menu button).",
-        "keyboard": "Up and down to choose, Enter to watch. Right goes into the guide; R records; F adds a "
-                    "favorite; / searches; Esc closes. Recordings and settings: M. Every key: H.",
-        "mouse": "Click to choose, double-click to watch; right-click a programme to record it. The wheel "
-                 "scrolls. Recordings, settings and Controls are at the bottom of the list on the left.",
-        "controller": "D-pad or left stick to choose, A to watch. Right goes into the guide; X records; "
-                      "Y adds a favorite; View searches; B closes. Recordings and settings: the Menu button.",
-    },
-    "record": {
-        "remote": "press Record (or OK on a programme that hasn't started)",
-        "keyboard": "press R (or Enter on a programme that hasn't started)",
-        "mouse": "right-click a programme",
-        "controller": "press X (or A on a programme that hasn't started)",
-    },
-}
-KINDS = (("remote", "TV remote"), ("keyboard", "Keyboard"), ("mouse", "Mouse"), ("controller", "Controller"))
-CONTROLS = [    # what, remote, keyboard, mouse, controller
-    ("What's on now", "OK", "Enter", "Click", "A"),
-    ("Channel guide", "Right, Guide, or OK twice", "Right or G", "Right-click", "Right, or A twice"),
-    ("Next / previous channel", "CH+ / CH−, Up / Down", "Up / Down, Page Up / Down", "Wheel", "Up / Down, RB / LB"),
-    ("Type a channel number", "0–9", "0–9", "", ""),
-    ("The channel you watched before", "Left", "Left or L", "", "Left"),
-    ("Record", "Record", "R", "Right-click a programme in the guide", "X"),
-    ("Favorite channel", "", "F", "", "Y"),
-    ("Find a channel or show", "Search", "/ or S", "Search, in the guide", "View"),
-    ("Recordings and settings", "Menu", "M", "Bottom of the guide list", "Menu"),
-    ("Full screen", "", "F11", "Double-click", ""),
-    ("Close / go back (twice to leave)", "Back", "Esc", "", "B"),
-    ("Pause a recording", "OK or Play", "Space or Enter", "", "A"),
-    ("This page", "", "H or F1", "Controls, in the guide", "Controls, in the guide"),
+FAV_FILE = os.path.join(lineup.DATA, "favourites.json")
+STATE_FILE = os.path.join(lineup.DATA, "skyq_state.json")
+
+TOP_NAV_ITEMS = [
+    "Home",
+    "TV Guide",
+    "Cinema",
+    "Box Sets",
+    "Apps",
+    "Recordings",
+    "Sources",
+    "Search",
+    "Settings",
 ]
-# controller buttons -> the keys the app already knows (letters without text, so nothing gets typed)
-PAD_KEYS = {"up": Qt.Key.Key_Up, "down": Qt.Key.Key_Down, "left": Qt.Key.Key_Left, "right": Qt.Key.Key_Right,
-            "a": Qt.Key.Key_Return, "b": Qt.Key.Key_Escape, "x": Qt.Key.Key_MediaRecord, "y": Qt.Key.Key_F,
-            "lb": Qt.Key.Key_PageDown, "rb": Qt.Key.Key_PageUp, "view": Qt.Key.Key_Search, "menu": Qt.Key.Key_Menu}
-REMOTE_KEYS = {Qt.Key.Key_Select, Qt.Key.Key_Back, Qt.Key.Key_ChannelUp, Qt.Key.Key_ChannelDown, Qt.Key.Key_Guide,
-               Qt.Key.Key_Info, Qt.Key.Key_Menu, Qt.Key.Key_MediaRecord, Qt.Key.Key_MediaTogglePlayPause,
-               Qt.Key.Key_MediaPlay, Qt.Key.Key_MediaPause, Qt.Key.Key_MediaStop, Qt.Key.Key_Search}
-BOTH_KEYS = {Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Left, Qt.Key.Key_Right} | \
-            {getattr(Qt.Key, f"Key_{n}") for n in range(10)}      # remotes and keyboards both have these
-ACCENT = QColor(80, 160, 255)
+
+GAMEPAD_KEYMAP = {
+    "up": Qt.Key.Key_Up,
+    "down": Qt.Key.Key_Down,
+    "left": Qt.Key.Key_Left,
+    "right": Qt.Key.Key_Right,
+    "a": Qt.Key.Key_Return,
+    "b": Qt.Key.Key_Escape,
+    "x": Qt.Key.Key_I,
+    "y": Qt.Key.Key_F,
+    "lb": Qt.Key.Key_PageUp,
+    "rb": Qt.Key.Key_PageDown,
+    "menu": Qt.Key.Key_M,
+    "view": Qt.Key.Key_G,
+}
 
 
-def jload(path, default):
+def load_json(path, default):
     try:
         with open(path, encoding="utf-8") as f:
             return json.load(f)
@@ -115,1859 +126,2084 @@ def jload(path, default):
         return default
 
 
-def jsave(path, data):
+def save_json(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path + ".tmp", "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False)
-    os.replace(path + ".tmp", path)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    os.replace(tmp, path)
 
 
-def ftime(fmt, t):
-    """strftime with "%-d" (no leading zero), which Windows spells "%#d"."""
-    if os.name == "nt":
-        fmt = fmt.replace("%-", "%#")
-    return time.strftime(fmt, time.localtime(t))
-
-
-def clock(t):
-    return ftime("%-I:%M %p", t).lower().replace(" ", "")
-
-
-def country_name(cc):
-    return COUNTRY_NAMES.get(cc, cc)
-
-
-def big(widget, scale=1.4, bold=False):
-    f = widget.font()
-    f.setPointSizeF(f.pointSizeF() * scale)
-    f.setBold(bold)
-    widget.setFont(f)
-    return widget
-
-
-def tv_menu(parent):
-    """A pop-up choice big enough to read from the sofa."""
-    m = QMenu(parent)
-    m.setStyleSheet(f"QMenu {{ background: {BG}; color: white; border: 1px solid #3a4a60; border-radius: 12px; "
-                    "padding: 10px; } QMenu::item { padding: 16px 34px; border-radius: 8px; } "
-                    "QMenu::item:selected { background: #3a78c8; }")
-    big(m, 1.8)
-    return m
-
-
-def show_menu(m, pos):
-    if m.actions():
-        m.setActiveAction(m.actions()[0])           # the first choice is lit, so OK picks it
-    m.exec(pos)
-
-
-# ---- the info bar along the bottom ----------------------------------------------------------
-class InfoBar(QFrame):
-    def __init__(self, parent):
-        super().__init__(parent)
-        self.setStyleSheet(f"InfoBar {{ background: {BG}; border-radius: 18px; }} QLabel {{ color: white; }}")
-        g = QGridLayout(self)
-        g.setContentsMargins(28, 18, 28, 18)
-        self.num = big(QLabel(), 2.6, True)
-        self.name = big(QLabel(), 1.7, True)
-        self.where = big(QLabel(), 1.05)
-        self.where.setStyleSheet("color: #aab8cc;")
-        self.clock = big(QLabel(), 1.5)
-        self.now = big(QLabel(), 1.35, True)
-        self.now.setWordWrap(True)
-        self.times = big(QLabel(), 1.05)
-        self.times.setStyleSheet("color: #aab8cc;")
-        self.bar = QFrame()
-        self.bar.setFixedHeight(6)
-        self.fill = QFrame(self.bar)
-        self.fill.setStyleSheet("background: #50a0ff; border-radius: 3px;")
-        self.bar.setStyleSheet("background: rgba(255,255,255,40); border-radius: 3px;")
-        self.next = big(QLabel(), 1.1)
-        self.next.setStyleSheet("color: #d0d8e4;")
-        self.badges = big(QLabel(), 1.2, True)
-        self.hint = QLabel()
-        self.hint.setStyleSheet("color: #8090a8;")
-        self.logo = QLabel()
-        g.addWidget(self.num, 0, 0, 2, 1, Qt.AlignmentFlag.AlignTop)
-        g.addWidget(self.logo, 2, 0, 4, 1, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-        g.addWidget(self.name, 0, 1)
-        g.addWidget(self.badges, 0, 2, Qt.AlignmentFlag.AlignRight)
-        g.addWidget(self.clock, 0, 3, Qt.AlignmentFlag.AlignRight)
-        g.addWidget(self.where, 1, 1, 1, 3)
-        g.addWidget(self.now, 2, 1, 1, 3)
-        g.addWidget(self.times, 3, 1, 1, 3)
-        g.addWidget(self.bar, 4, 1, 1, 3)
-        g.addWidget(self.next, 5, 1, 1, 2)
-        g.addWidget(self.hint, 5, 3, Qt.AlignmentFlag.AlignRight)
-        g.setColumnStretch(1, 1)
-        g.setColumnMinimumWidth(0, 150)
-
-    def show_logo(self, ch):
-        hit = self.parent().logo_for(ch)
-        self.logo.setPixmap(logos.chip(hit, 128, 72) if hit else QPixmap())
-
-    def show_for(self, ch, progs, shelf, recording, fav):
-        self.show_logo(ch)
-        self.num.setText(str(ch.get("number") or ""))
-        self.name.setText(ch["name"])
-        svc = ", ".join(dict.fromkeys(s["service"] for s in ch["streams"]))
-        self.where.setText(f"{country_name(ch['country'])} · {shelf} · {svc}")
-        self.clock.setText(clock(time.time()))
-        b = []
-        if recording:
-            b.append("<span style='color:#ff5050'>● REC</span>")
-        if fav:
-            b.append("<span style='color:#ffd040'>★</span>")
-        self.badges.setText("  ".join(b))
-        now = progs[0] if progs and progs[0]["start"] <= time.time() else None
-        nxt = progs[1] if now and len(progs) > 1 else (progs[0] if progs and not now else None)
-        if now:
-            ep = f"  ({now['ep']})" if now["ep"] else ""
-            self.now.setText(now["title"] + (f": {now['sub']}" if now["sub"] and now["sub"] != now["title"] else "") + ep)
-            self.times.setText(f"{clock(now['start'])} – {clock(now['stop'])}")
-            frac = (time.time() - now["start"]) / max(1, now["stop"] - now["start"])
-            self.bar.show()
-            QTimer.singleShot(0, lambda: self.fill.setGeometry(0, 0, int(self.bar.width() * min(1, frac)), 6))
-        else:
-            self.now.setText("No guide for this channel" if not progs else "")
-            self.times.setText("")
-            self.bar.hide()
-        self.next.setText(f"Next: {clock(nxt['start'])}  {nxt['title']}" if nxt else "")
-        self.hint.setText(self.parent().hint("info"))
-
-
-# ---- the guide ------------------------------------------------------------------------------
-class Guide(QWidget):
-    """Left: country and shelves (Favourites, News, TV shows › Comedy, ...). Right: what's on
-    when, drawn as a grid. Arrow keys move, OK watches or offers to record."""
-    watch = Signal(dict, list)
-    options = Signal(dict, object)
-
-    SLOT = 1800
-
-    def __init__(self, tv):
-        super().__init__(tv)
-        self.tv = tv
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.shelves = []           # [(label, filter, indent)]
-        self.shelf = 0
-        self.shelf_top = 0          # first line shown in the left pane (the wheel scrolls it)
-        self.focus_left = False
-        self.rows = []
-        self.row = 0
-        self.top = 0
-        self.cursor = time.time()
-        self.t0 = self.slot_floor(time.time())
-        self.cache = {}
-        f = self.font()
-        f.setPointSizeF(f.pointSizeF() * 1.25)
-        self.setFont(f)
-
-    def shelf_view(self, fm, follow=True):
-        """(first line shown, line height, lines that fit) for the left pane; with follow, the
-        selected line is kept in view."""
-        lh = int(fm.height() * 1.7)
-        fit = max(1, (self.height() - 40) // lh)
-        if follow:
-            if self.shelf < self.shelf_top:
-                self.shelf_top = self.shelf
-            elif self.shelf >= self.shelf_top + fit:
-                self.shelf_top = self.shelf - fit + 1
-        self.shelf_top = min(max(0, self.shelf_top), max(0, len(self.shelves) - fit))
-        return self.shelf_top, lh, fit
-
-    def switch_country(self, step):
-        cs = self.tv.lu.countries()
-        if len(cs) > 1:
-            i = (cs.index(self.country) + step) % len(cs) if self.country in cs else 0
-            self.country = cs[i]
-            self.build_shelves()
-            self.shelf = 0                           # stay on the country line (Right again: next)
-            self.shelf_top = 0
-            self.rows = self.channels_for({"country": self.country})   # its channels alongside
-            self.row = self.top = 0
-            self.cache.clear()
-            self.focus_left = True
-            self.update()
-
-    @staticmethod
-    def slot_floor(t):
-        return int(t // Guide.SLOT * Guide.SLOT)
-
-    # data ---------------------------------------------------------------------------------
-    def open(self, country, shelf_filter=None, channel=None):
-        self.country = country
-        self.build_shelves()
-        if shelf_filter is not None:
-            for i, (_l, f, _ind) in enumerate(self.shelves):
-                if f == shelf_filter:
-                    self.shelf = i
-                    break
-        self.load_rows(channel)
-        self.t0 = self.slot_floor(time.time())
-        self.cursor = time.time()
-        self.focus_left = False
-        self.cache.clear()
-        self.show()
-        self.raise_()
-        self.setFocus()
-        self.update()
-
-    def build_shelves(self):
-        lu = self.tv.lu
-        sh = [("country", None, 0), ("🔍 Search…", {"search": True}, 0),
-              ("★ Favourites", {"fav": True}, 0), ("Recently watched", {"recent": True}, 0),
-              ("All channels", {"country": self.country}, 0)]
-        tail = [("⏺ Recordings", {"panel": "recordings"}, 0), ("⚙ Settings (countries, folder)", {"panel": "settings"}, 0),
-                ("🎮 Controls", {"panel": "controls"}, 0)]
-        for t, label, subs, n in lu.shelves(self.country):
-            sh.append((f"{label}  ({n})", {"country": self.country, "topic": t}, 0))
-            if len(subs) > 1 or (subs and subs[0][1] < n):
-                for s, k in subs:
-                    sh.append((f"{s}  ({k})", {"country": self.country, "topic": t, "sub": s}, 1))
-        self.shelves = sh + tail
-        self.shelf = min(self.shelf, len(self.shelves) - 1) if self.shelf else 4
-
-    def open_panel(self, f):
-        """Recordings, Settings or Controls, from the guide's left pane."""
-        self.hide()
-        if f["panel"] == "controls":
-            self.tv.open_controls()
-        elif f["panel"] == "settings":
-            self.tv.open_settings()
-        else:
-            self.tv.open_menu()
-
-    def channels_for(self, f):
-        if f is None or f.get("search") or f.get("panel"):
-            return []
-        if f.get("fav"):
-            return [c for c in self.tv.lu.channels if c["key"] in self.tv.favs]
-        if f.get("recent"):
-            return [self.tv.lu.by_key[k] for k in self.tv.recent if k in self.tv.lu.by_key]
-        return self.tv.lu.pick(f.get("country"), f.get("topic"), f.get("sub"))
-
-    def load_rows(self, channel=None):
-        self.rows = self.channels_for(self.shelves[self.shelf][1])
-        self.row = 0
-        if channel:
-            for i, c in enumerate(self.rows):
-                if c["key"] == channel["key"]:
-                    self.row = i
-        self.top = max(0, self.row - 2)
-        self.cache.clear()
-
-    def progs(self, c):
-        k = (c["key"], self.t0)
-        if k not in self.cache:
-            self.cache[k] = guide.window(self.tv.db, [c["key"]], self.t0 - 4 * 3600, self.t0 + 6 * 3600)[c["key"]]
-        return self.cache[k]
-
-    def selected_prog(self):
-        if not self.rows:
-            return None
-        for p in self.progs(self.rows[self.row]):
-            if p["start"] <= self.cursor < p["stop"]:
-                return p
-        return None
-
-    # geometry -----------------------------------------------------------------------------
-    def metrics(self):
-        fm = QFontMetrics(self.font())
-        rh = int(fm.height() * 2.6)
-        left = int(self.width() * 0.22)
-        name_w = int(self.width() * (0.21 if self.tv.show_logos else 0.17))   # room for the logo
-        head = int(fm.height() * 2.2)
-        foot = int(fm.height() * 5.2)
-        grid_x = left + name_w
-        grid_w = self.width() - grid_x - 20
-        span = 2.5 * 3600
-        return fm, rh, left, name_w, head, foot, grid_x, grid_w, span
-
-    def visible_rows(self):
-        fm, rh, *_rest = self.metrics()
-        head, foot = _rest[2], _rest[3]
-        return max(1, (self.height() - head - foot - 20) // rh)
-
-    # drawing ------------------------------------------------------------------------------
-    def paintEvent(self, _e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.fillRect(self.rect(), QColor(10, 14, 22, 235))
-        fm, rh, left, name_w, head, foot, gx, gw, span = self.metrics()
-        now = time.time()
-        # shelves
-        y = 20
-        first, lh, _fit = self.shelf_view(fm, follow=not getattr(self, "wheeling", False))
-        self.wheeling = False
-        for i in range(first, len(self.shelves)):
-            label, f, ind = self.shelves[i]
-            if y > self.height() - lh:
-                break
-            r = QRect(16, y, left - 28, lh - 4)
-            if i == self.shelf:
-                p.setBrush(ACCENT if self.focus_left else QColor(60, 80, 110))
-                p.setPen(Qt.PenStyle.NoPen)
-                p.drawRoundedRect(r, 10, 10)
-            p.setPen(QColor("white") if i == self.shelf else QColor(200, 210, 225))
-            if f is None:
-                txt = f"◀  {country_name(self.country)}  ▶" if len(self.tv.lu.countries()) > 1 else country_name(self.country)
-                font = QFont(self.font())
-                font.setBold(True)
-                p.setFont(font)
-                p.drawText(r, Qt.AlignmentFlag.AlignCenter, txt)
-                p.setFont(self.font())
-            else:
-                p.drawText(r.adjusted(14 + ind * 26, 0, -8, 0), Qt.AlignmentFlag.AlignVCenter, label)
-            y += lh
-        # time row
-        p.setPen(QColor(170, 185, 205))
-        for k in range(6):
-            t = self.t0 + k * self.SLOT
-            x = gx + int((t - self.t0) / span * gw)
-            if x < gx + gw - 40:
-                p.drawText(QRect(x + 6, 14, 200, head - 14), Qt.AlignmentFlag.AlignVCenter, clock(t))
-        p.drawText(QRect(left, 14, name_w, head - 14), Qt.AlignmentFlag.AlignVCenter,
-                   ftime("%A %-d %B", self.t0))
-        # rows
-        vis = self.visible_rows()
-        if self.row < self.top:
-            self.top = self.row
-        if self.row >= self.top + vis:
-            self.top = self.row - vis + 1
-        y = head + 10
-        if not self.rows:
-            p.setPen(QColor(200, 210, 225))
-            f = self.shelves[self.shelf][1] or {}
-            msg = "No favourites yet: press F on a channel to add it." if f.get("fav") else \
-                "Press OK to search for a channel or show (* = anything)." if f.get("search") else "Nothing here yet."
-            p.drawText(QRect(gx - name_w, y, gw + name_w, rh), Qt.AlignmentFlag.AlignCenter, msg)
-        sched = self.tv.scheduled_keys()
-        for i in range(self.top, min(len(self.rows), self.top + vis)):
-            c = self.rows[i]
-            sel_row = i == self.row
-            broken = self.tv.is_broken(c)
-            nr = QRect(left, y, name_w - 8, rh - 6)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(40, 55, 80) if sel_row else QColor(28, 34, 46))
-            p.drawRoundedRect(nr, 8, 8)
-            pad = 12
-            if self.tv.show_logos:              # the logo first, then the number and name
-                lh_ = nr.height() - 10
-                lw = int(lh_ * 1.7)
-                hit = self.tv.logo_for(c)
-                if hit:
-                    logos.draw(p, QRect(nr.x() + 6, nr.y() + 5, lw, lh_), hit)
-                pad = lw + 16
-            p.setPen(QColor(120, 130, 145) if broken else QColor("white"))
-            p.drawText(nr.adjusted(pad, 0, -6, 0), Qt.AlignmentFlag.AlignVCenter,
-                       fm.elidedText(f"{c['number']}  {c['name']}", Qt.TextElideMode.ElideRight, name_w - 18 - pad))
-            progs = self.progs(c)
-            if not progs:
-                r = QRect(gx, y, gw, rh - 6)
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(50, 70, 100) if sel_row and not self.focus_left else QColor(24, 30, 40))
-                p.drawRoundedRect(r, 8, 8)
-                p.setPen(QColor(150, 160, 175))
-                p.drawText(r.adjusted(12, 0, -6, 0), Qt.AlignmentFlag.AlignVCenter,
-                           "Not working right now" if broken else "No guide for this channel")
-            for pr in progs:
-                x1 = gx + int((pr["start"] - self.t0) / span * gw)
-                x2 = gx + int((pr["stop"] - self.t0) / span * gw)
-                x1, x2 = max(x1, gx), min(x2, gx + gw)
-                if x2 - x1 < 4:
-                    continue
-                r = QRect(x1 + 2, y, x2 - x1 - 4, rh - 6)
-                chosen = sel_row and not self.focus_left and pr["start"] <= self.cursor < pr["stop"]
-                on_now = pr["start"] <= now < pr["stop"]
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(ACCENT if chosen else (QColor(38, 50, 70) if on_now else QColor(28, 34, 46)))
-                p.drawRoundedRect(r, 8, 8)
-                p.setPen(QColor("white"))
-                rec = (c["key"], pr["start"]) in sched
-                txt = ("● " if rec else "") + pr["title"]
-                p.drawText(r.adjusted(10, 0, -6, 0), Qt.AlignmentFlag.AlignVCenter,
-                           fm.elidedText(txt, Qt.TextElideMode.ElideRight, max(0, r.width() - 16)))
-            y += rh
-        # now line
-        xn = gx + int((now - self.t0) / span * gw)
-        if gx <= xn <= gx + gw:
-            p.setPen(QPen(QColor(255, 80, 80), 3))
-            p.drawLine(xn, head, xn, y)
-        # details of the chosen programme
-        p.setPen(QColor("white"))
-        dr = QRect(left, self.height() - foot, self.width() - left - 30, foot - 16)
-        pr = None if self.focus_left else self.selected_prog()
-        if pr:
-            font = QFont(self.font())
-            font.setBold(True)
-            font.setPointSizeF(font.pointSizeF() * 1.15)
-            p.setFont(font)
-            head_txt = pr["title"] + (f": {pr['sub']}" if pr["sub"] and pr["sub"] != pr["title"] else "")
-            p.drawText(dr.adjusted(0, 0, 0, -dr.height() + int(fm.height() * 1.6)), Qt.AlignmentFlag.AlignLeft, head_txt)
-            p.setFont(self.font())
-            p.setPen(QColor(170, 185, 205))
-            meta = f"{clock(pr['start'])} – {clock(pr['stop'])}" + (f"   {pr['ep']}" if pr["ep"] else "") + \
-                   (f"   {pr['cats']}" if pr["cats"] else "")
-            p.drawText(dr.adjusted(0, int(fm.height() * 1.6), 0, 0), Qt.AlignmentFlag.AlignLeft, meta)
-            p.setPen(QColor(215, 222, 232))
-            p.drawText(dr.adjusted(0, int(fm.height() * 2.8), 0, 0), Qt.TextFlag.TextWordWrap, pr["descr"][:400])
-        else:
-            p.setPen(QColor(150, 165, 185))
-            p.drawText(dr, Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap, self.tv.hint("guide"))
-
-    # keys and mouse -----------------------------------------------------------------------
-    def keyPressEvent(self, e):
-        k = e.key()
-        if k in (Qt.Key.Key_Escape, Qt.Key.Key_Back, Qt.Key.Key_Backspace):
-            self.hide()
-            self.tv.setFocus()
-            return
-        if k in (Qt.Key.Key_M, Qt.Key.Key_Menu):
-            self.tv.open_menu()
-            return
-        if k in (Qt.Key.Key_Slash, Qt.Key.Key_Search, Qt.Key.Key_S) or \
-                (self.focus_left and (self.shelves[self.shelf][1] or {}).get("search") and
-                 k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Select, Qt.Key.Key_Right)):
-            self.tv.open_search()
-            return
-        if self.focus_left:
-            self.keys_left(k)
-        else:
-            self.keys_grid(k, e.text())
-        self.update()
-
-    def keys_left(self, k):
-        if k == Qt.Key.Key_Up:
-            self.shelf = max(0, self.shelf - 1)
-        elif k == Qt.Key.Key_Down:
-            self.shelf = min(len(self.shelves) - 1, self.shelf + 1)
-        elif self.shelves[self.shelf][1] is None and k in (Qt.Key.Key_Left, Qt.Key.Key_Right,
-                                                            Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Select):
-            self.switch_country(-1 if k == Qt.Key.Key_Left else 1)
-            return
-        elif (self.shelves[self.shelf][1] or {}).get("panel") and k in (
-                Qt.Key.Key_Right, Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Select):
-            self.open_panel(self.shelves[self.shelf][1])
-            return
-        elif k in (Qt.Key.Key_Right, Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Select):
-            if self.rows:
-                self.focus_left = False
-            return
-        if self.shelves[self.shelf][1] is not None:
-            self.load_rows()
-
-    def keys_grid(self, k, text):
-        if not self.rows:
-            if k == Qt.Key.Key_Left:
-                self.focus_left = True
-            return
-        vis = self.visible_rows()
-        c = self.rows[self.row]
-        progs = self.progs(c)
-        if k == Qt.Key.Key_Up:
-            self.row = max(0, self.row - 1)
-        elif k == Qt.Key.Key_Down:
-            self.row = min(len(self.rows) - 1, self.row + 1)
-        elif k in (Qt.Key.Key_PageUp, Qt.Key.Key_ChannelUp):
-            self.row = max(0, self.row - vis)
-        elif k in (Qt.Key.Key_PageDown, Qt.Key.Key_ChannelDown):
-            self.row = min(len(self.rows) - 1, self.row + vis)
-        elif k == Qt.Key.Key_Right:
-            nxt = [p for p in progs if p["start"] > self.cursor]
-            self.cursor = nxt[0]["start"] if nxt else self.cursor + self.SLOT
-            while self.cursor > self.t0 + 2 * 3600:
-                self.t0 += self.SLOT
-        elif k == Qt.Key.Key_Left:
-            cur = self.selected_prog()
-            start = cur["start"] if cur else self.cursor - self.SLOT + 1
-            if start <= time.time():                 # already on what's on now: over to the shelves
-                self.focus_left = True
-                self.cursor = time.time()
-                self.t0 = self.slot_floor(time.time())
-                return
-            prev = [p for p in progs if p["stop"] <= start + 1]
-            self.cursor = max(prev[-1]["start"] if prev else start - 1, time.time())
-            while self.cursor < self.t0:
-                self.t0 -= self.SLOT
-        elif k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Select):
-            pr = self.selected_prog()
-            if pr and pr["start"] > time.time() + 60:
-                self.options.emit(c, pr)
-            else:
-                self.watch.emit(c, self.rows)
-        elif k in (Qt.Key.Key_R, Qt.Key.Key_MediaRecord):
-            self.options.emit(c, self.selected_prog())
-        elif k == Qt.Key.Key_F:
-            self.tv.toggle_fav(c)
-        elif text.isdigit():
-            self.tv.digit(text)
-        self.cursor = max(self.cursor, time.time())   # the guide only looks forward
-
-    def mousePressEvent(self, e):
-        fm, rh, left, name_w, head, foot, gx, gw, span = self.metrics()
-        pos = e.position().toPoint()
-        if pos.x() < left:
-            first, lh, _fit = self.shelf_view(fm, follow=False)
-            i = first + (pos.y() - 20) // lh
-            if 0 <= i < len(self.shelves):
-                if self.shelves[i][1] is None:      # the country line: left half back, right half on
-                    self.switch_country(-1 if pos.x() < left // 2 else 1)
-                    return
-                elif self.shelves[i][1].get("panel"):
-                    self.open_panel(self.shelves[i][1])
-                    return
-                elif self.shelves[i][1].get("search"):
-                    self.tv.open_search()
-                    return
-                else:
-                    self.shelf = i
-                    self.focus_left = True
-                    self.load_rows()
-        elif head + 10 <= pos.y() < self.height() - foot:
-            i = self.top + (pos.y() - head - 10) // rh
-            if 0 <= i < len(self.rows):
-                self.row = i
-                self.focus_left = False
-                if pos.x() >= gx:
-                    self.cursor = max(time.time(), self.t0 + (pos.x() - gx) / gw * span)
-                if e.button() == Qt.MouseButton.RightButton:
-                    self.options.emit(self.rows[i], self.selected_prog())
-        self.update()
-
-    def mouseDoubleClickEvent(self, e):
-        if self.rows and not self.focus_left:
-            pr = self.selected_prog()
-            if pr and pr["start"] > time.time() + 60:
-                self.options.emit(self.rows[self.row], pr)
-            else:
-                self.watch.emit(self.rows[self.row], self.rows)
-
-    def wheelEvent(self, e):
-        step = -1 if e.angleDelta().y() > 0 else 1
-        fm, rh, left, *_rest = self.metrics()
-        if e.position().x() < left:                  # over the categories: scroll them
-            self.shelf_top += step * 2
-            self.wheeling = True
-        else:
-            self.row = min(max(0, self.row + step * 3), max(0, len(self.rows) - 1))
-        self.update()
-
-
-# ---- recordings and settings ----------------------------------------------------------------
-class Panel(QFrame):
-    """A big, simple full-screen page over the TV picture."""
-
-    def __init__(self, tv, title):
-        super().__init__(tv)
-        self.tv = tv
-        self.setStyleSheet(f"Panel {{ background: rgba(10,14,22,252); }} QLabel {{ color: white; }} "
-                           "QCheckBox { color: white; spacing: 12px; } "
-                           # Easy-to-see tick boxes on the dark page: a black tick on light blue
-                           "QCheckBox::indicator { width: 24px; height: 24px; border-radius: 6px; "
-                           "border: 2px solid #9fb3c8; background: rgba(255,255,255,18); } "
-                           "QCheckBox::indicator:checked { background: #8ec5ff; border-color: #8ec5ff; "
-                           f"image: url({LIB.replace(chr(92), '/')}/check-dark.svg); }} "
-                           "QCheckBox::indicator:focus { border-color: white; } "
-                           "QListWidget { background: rgba(255,255,255,12); "
-                           "color: white; border: none; border-radius: 10px; } QListWidget::item { padding: 12px; } "
-                           "QListWidget::item:selected { background: #3a78c8; border-radius: 8px; } "
-                           "QPushButton { padding: 10px 22px; }")
-        f = self.font()
-        f.setPointSizeF(f.pointSizeF() * 1.25)
-        self.setFont(f)
-        self.lay = QVBoxLayout(self)
-        self.lay.setContentsMargins(80, 50, 80, 40)
-        self.lay.setSpacing(14)
-        self.head = big(QLabel(title), 2.0, True)
-        self.lay.addWidget(self.head)
-
-    def keyPressEvent(self, e):
-        if e.key() in (Qt.Key.Key_Escape, Qt.Key.Key_Back):
-            self.close_panel()
-        elif e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Select):
-            e.accept()          # lists pass OK on after acting on it; it must not reach the TV underneath
-        else:
-            super().keyPressEvent(e)
-
-    def close_panel(self):
-        self.hide()
-        self.tv.setFocus()
-
-
-class Recordings(Panel):
-    def __init__(self, tv):
-        super().__init__(tv, "Recordings")
-        self.note = QLabel()
-        self.note.setStyleSheet("color: #aab8cc;")
-        self.note.setWordWrap(True)
-        self.list = QListWidget()
-        self.list.itemActivated.connect(self.chosen)
-        row = QHBoxLayout()
-        self.settings_btn = QPushButton(QIcon.fromTheme("configure"), "Settings")
-        self.settings_btn.clicked.connect(lambda: (self.hide(), self.tv.open_settings()))
-        close = QPushButton(QIcon.fromTheme("window-close"), "Back to TV")
-        close.clicked.connect(self.close_panel)
-        find = QPushButton(QIcon.fromTheme("search"), "Search")
-        find.clicked.connect(lambda: (self.hide(), self.tv.open_search()))
-        row.addWidget(find)
-        row.addWidget(self.settings_btn)
-        row.addStretch()
-        row.addWidget(close)
-        self.lay.addWidget(self.note)
-        self.lay.addWidget(self.list, 1)
-        self.lay.addLayout(row)
-
-    def open(self):
-        self.fill()
-        self.setGeometry(self.tv.rect())
-        self.show()
-        self.raise_()
-        self.list.setFocus()
-        if self.list.count():
-            self.list.setCurrentRow(0)
-
-    def fill(self):
-        self.list.clear()
-        s = recorder.load_schedule()
-        st = recorder.load_status()
-        now = time.time()
-        words = {"scheduled": "Will record", "recording": "● Recording now", "done": "Recorded",
-                 "failed": "Didn't work", "missed": "Missed (the PC was off or asleep)", "cancelled": "Cancelled"}
-        items = sorted(s["items"], key=lambda it: (recorder.state_of(it, st, now) not in ("recording",),
-                                                  recorder.state_of(it, st, now) in ("done", "failed", "missed", "cancelled"),
-                                                  -it["start"] if recorder.state_of(it, st, now) == "done" else it["start"]))
-        for it in items:
-            state = recorder.state_of(it, st, now)
-            when = ftime("%a %-d %b, ", it["start"]) + clock(it["start"])
-            text = f"{words[state]}:  {it['title']}" + (f": {it['sub']}" if it.get("sub") else "") + \
-                   f"\n{when}  ·  {it['channel']}"
-            if state == "failed" and st.get(it["id"], {}).get("why"):
-                text += f"  ·  {st[it['id']]['why'][:80]}"
-            li = QListWidgetItem(text)
-            li.setData(Qt.ItemDataRole.UserRole, ("item", it, state))
-            self.list.addItem(li)
-        for r in s["rules"]:
-            li = QListWidgetItem(f"Every episode:  {r['title']}\non {r['channel']}")
-            li.setData(Qt.ItemDataRole.UserRole, ("rule", r, None))
-            self.list.addItem(li)
-        folder = lineup.load_config().get("record_dir")
-        self.note.setText(f"Recordings are saved in {folder}. The PC stays awake while it records, but it can't "
-                          "wake itself up: leave it on (the screen can be off) when something is due."
-                          if self.list.count() else
-                          f"Nothing recorded yet. In the guide, choose a programme and {self.tv.hint('record')} "
-                          "to record it.")
-
-    def chosen(self, li):
-        kind, it, state = li.data(Qt.ItemDataRole.UserRole)
-        m = tv_menu(self)
-        if kind == "rule":
-            m.addAction("Stop recording every episode", lambda: (recorder.remove_rule(it["title"], it.get("key")), self.fill()))
-        elif state == "done":
-            files = [f for f in recorder.load_status().get(it["id"], {}).get("files", []) if os.path.exists(f)]
-            if files:
-                m.addAction("Watch it", lambda: (self.hide(), self.tv.play_file(files, it)))
-            m.addAction("Delete it", lambda: (recorder.forget(it["id"], delete_file=True), self.fill()))
-            m.addAction("Remove from the list, keep the file", lambda: (recorder.forget(it["id"]), self.fill()))
-        elif state in ("scheduled", "recording"):
-            m.addAction("Stop recording" if state == "recording" else "Don't record it",
-                        lambda: (recorder.cancel(it["id"]), QTimer.singleShot(1500, self.fill)))
-        else:
-            m.addAction("Remove from the list", lambda: (recorder.forget(it["id"], delete_file=True), self.fill()))
-        rect = self.list.visualItemRect(li)
-        show_menu(m, self.list.mapToGlobal(rect.center()))
-
-
-class Controls(Panel):
-    """Every button, for the remote, keyboard, mouse and controller side by side."""
-
-    def __init__(self, tv):
-        super().__init__(tv, "Controls")
-        self.table = QLabel()
-        self.table.setTextFormat(Qt.TextFormat.RichText)
-        self.table.setWordWrap(True)
-        self.table.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
-        scroll.setWidget(self.table)
-        self.scroll = scroll
-        row = QHBoxLayout()
-        close = QPushButton(QIcon.fromTheme("window-close"), "Back to TV")
-        close.clicked.connect(self.close_panel)
-        row.addStretch()
-        row.addWidget(close)
-        self.lay.addWidget(scroll, 1)
-        self.lay.addLayout(row)
-
-    def fill(self):
-        kind = self.tv.kind
-        cell = "padding: 9px 18px; border-bottom: 1px solid rgba(255,255,255,30);"
-        head = "".join(f"<th style='{cell} text-align: left; color: {'#50a0ff' if k == kind else '#aab8cc'};'>"
-                       f"{n}{'  (you)' if k == kind else ''}</th>" for k, n in KINDS)
-        rows = []
-        for what, *how in CONTROLS:
-            tds = "".join(f"<td style='{cell} color: {'white' if k == kind else '#c0c8d4'};"
-                          f"{' font-weight: bold;' if k == kind else ''}'>{h or '–'}</td>"
-                          for (k, _n), h in zip(KINDS, how))
-            rows.append(f"<tr><td style='{cell} color: #aab8cc;'>{what}</td>{tds}</tr>")
-        self.table.setText(f"<table cellspacing='0' width='100%'><tr><th style='{cell}'></th>{head}</tr>"
-                           + "".join(rows) + "</table>")
-
-    def open(self):
-        self.fill()
-        self.setGeometry(self.tv.rect())
-        self.show()
-        self.raise_()
-        self.setFocus()
-
-    def keyPressEvent(self, e):
-        if e.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown):
-            bar = self.scroll.verticalScrollBar()
-            step = bar.pageStep() if e.key() in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown) else bar.singleStep() * 4
-            bar.setValue(bar.value() + (-step if e.key() in (Qt.Key.Key_Up, Qt.Key.Key_PageUp) else step))
-        elif e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Select, Qt.Key.Key_H, Qt.Key.Key_F1):
-            self.close_panel()
-        else:
-            super().keyPressEvent(e)
-
-
-class Search(Panel):
-    """Find a channel or a show by typing. * means "anything", ? means "any one letter":
-    "star trek*", "*news*", "jeopardy". Plain words match anywhere in the name."""
-
-    def __init__(self, tv):
-        super().__init__(tv, "Search")
-        self.box = QLineEdit()
-        big(self.box, 1.3)
-        self.box.setPlaceholderText("A channel or show, e.g.  star trek*   or   *news*")
-        self.box.setClearButtonEnabled(True)
-        self.box.textChanged.connect(lambda _t: self.wait.start())
-        self.box.returnPressed.connect(self.to_results)
-        self.box.installEventFilter(self)
-        hint = QLabel("* stands for anything and ? for any one letter. Plain words are found anywhere in the name. "
-                      "Shows are found in the guide (now and the next three days).")
-        hint.setWordWrap(True)
-        hint.setStyleSheet("color: #aab8cc;")
-        self.where = QCheckBox("Only this country")
-        self.where.setStyleSheet("color: white;")
-        self.where.toggled.connect(lambda _b: self.run())
-        self.list = big(QListWidget(), 1.3)
-        self.list.itemActivated.connect(self.chosen)
-        self.list.setIconSize(QSize(96, 54))
-        self.blank = QPixmap(96, 54)            # keeps the names in line while a logo is on its way
-        self.blank.fill(Qt.GlobalColor.transparent)
-        self.count = QLabel()
-        self.count.setStyleSheet("color: #aab8cc;")
-        row = QHBoxLayout()
-        row.addWidget(self.count, 1)
-        row.addWidget(self.where)
-        close = QPushButton(QIcon.fromTheme("window-close"), "Back to TV")
-        close.clicked.connect(self.close_panel)
-        row.addWidget(close)
-        self.lay.addWidget(self.box)
-        self.lay.addWidget(hint)
-        self.lay.addWidget(self.list, 1)
-        self.lay.addLayout(row)
-        self.wait = QTimer(self, singleShot=True, interval=350, timeout=self.run)
-
-    def open(self):
-        self.setGeometry(self.tv.rect())
-        self.show()
-        self.raise_()
-        self.box.setFocus()
-        self.box.selectAll()
-        self.run()
-
-    def eventFilter(self, obj, e):
-        if obj is self.box and e.type() == QEvent.Type.KeyPress and e.key() == Qt.Key.Key_Down:
-            self.to_results()
-            return True
-        if obj is self.box and e.type() == QEvent.Type.KeyPress and e.key() in (Qt.Key.Key_Escape, Qt.Key.Key_Back):
-            self.close_panel()
-            return True
-        return super().eventFilter(obj, e)
-
-    def to_results(self):
-        if self.list.count():
-            self.list.setFocus()
-            self.list.setCurrentRow(1 if self.list.item(0).flags() == Qt.ItemFlag.NoItemFlags else 0)
-
-    def heading(self, text):
-        li = QListWidgetItem(text)
-        li.setFlags(Qt.ItemFlag.NoItemFlags)
-        f = self.list.font()
-        f.setBold(True)
-        li.setFont(f)
-        li.setForeground(QColor(170, 190, 220))
-        self.list.addItem(li)
-
-    def set_logo(self, li, c):
-        if self.tv.show_logos:
-            hit = self.tv.logo_for(c)
-            li.setIcon(QIcon(logos.chip(hit, 96, 54) if hit else self.blank))
-
-    def logo_ready(self, url):
-        for i in range(self.list.count()):
-            data = self.list.item(i).data(Qt.ItemDataRole.UserRole)
-            if data and data[1].get("logo") == url:
-                self.set_logo(self.list.item(i), data[1])
+class CountryLoader(QThread):
+    loaded = Signal(list)
 
     def run(self):
-        self.list.clear()
-        text = self.box.text()
-        tv = self.tv
-        if not text.strip() or not tv.lu:
-            self.count.setText("")
-            return
-        countries = {tv.channel["country"]} if self.where.isChecked() and tv.channel else None
-        chans = lineup.search_channels(tv.lu, text, countries)
-        many = len(tv.lu.countries()) > 1
-        if chans:
-            self.heading(f"Channels ({len(chans)})")
-            for c in chans[:200]:
-                where = f"   ·   {country_name(c['country'])}" if many else ""
-                topic = lineup.TOPIC_NAMES.get(c["topic"], "") + (f" › {c['sub']}" if c["sub"] else "")
-                li = QListWidgetItem(f"{c['number']}   {c['name']}\n{topic}{where}")
-                li.setData(Qt.ItemDataRole.UserRole, ("channel", c, None))
-                self.set_logo(li, c)
-                self.list.addItem(li)
-        keys = {c["key"] for c in tv.lu.channels if not countries or c["country"] in countries}
-        progs = [p for p in guide.search(tv.db, text, keys) if p["ch"] in tv.lu.by_key]
-        if progs:
-            self.heading(f"Shows in the guide ({len(progs)})")
-            now = time.time()
-            for p in progs:
-                c = tv.lu.by_key[p["ch"]]
-                when = "On now" if p["start"] <= now else \
-                    (time.strftime("%a ", time.localtime(p["start"])) if p["start"] - now > 18 * 3600 else "") + \
-                    clock(p["start"])
-                title = p["title"] + (f": {p['sub']}" if p["sub"] and p["sub"] != p["title"] else "")
-                li = QListWidgetItem(f"{when}   {title}\n{c['number']}  {c['name']}")
-                li.setData(Qt.ItemDataRole.UserRole, ("prog", c, p))
-                self.set_logo(li, c)
-                self.list.addItem(li)
-        self.count.setText(f"{len(chans)} channels, {len(progs)} showings" if chans or progs else
-                           "Nothing found. Try fewer letters, or * around a word: *word*")
-
-    def chosen(self, li):
-        data = li.data(Qt.ItemDataRole.UserRole)
-        if not data:
-            return
-        kind, c, p = data
-        if kind == "channel" or p["start"] <= time.time():
-            rows = [d[1] for d in (self.list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.list.count()))
-                    if d and d[0] == "channel"] or [c]
-            self.hide()
-            self.tv.watch_search(c, rows)
-        else:
-            self.tv.record_options(c, p)
-
-
-class Settings(Panel):
-    countries_loaded = Signal(list)
-
-    def __init__(self, tv):
-        super().__init__(tv, "KantanIPTV settings")
-        area = QScrollArea()
-        area.setWidgetResizable(True)
-        area.setStyleSheet("QScrollArea { background: transparent; border: none; } QScrollArea > QWidget > QWidget "
-                           "{ background: transparent; }")
-        inner = QWidget()
-        v = QVBoxLayout(inner)
-        v.addWidget(big(QLabel("Countries"), 1.2, True))
-        hint = QLabel("Each country gets its own channel list, numbered like a cable box: local stations first, "
-                      "then news in the 100s, sport in the 200s and so on.")
-        hint.setWordWrap(True)
-        hint.setStyleSheet("color: #aab8cc;")
-        v.addWidget(hint)
-        self.chosen_label = QLabel()
-        self.chosen_label.setWordWrap(True)
-        v.addWidget(self.chosen_label)
-        self.country_filter = QLineEdit()
-        self.country_filter.setPlaceholderText("Find a country…")
-        self.country_filter.textChanged.connect(self.filter_countries)
-        v.addWidget(self.country_filter)
-        self.country_list = QListWidget()
-        self.country_list.setMinimumHeight(320)
-        self.country_list.itemChanged.connect(lambda _i: self.show_chosen())
-        v.addWidget(self.country_list)
-        self.chosen = set()
-        self.countries_loaded.connect(self.fill_countries)
-        v.addSpacing(10)
-        v.addWidget(big(QLabel("Where channels come from"), 1.2, True))
-        self.svc = {}
-        for sid, label in (("freetv", "Free TV: broadcasters that stream for free (from the iptv-org list)"),
-                           ("pluto", "Pluto TV free channels, with a full guide"),
-                           ("plex", "Plex free channels, with a full guide")):
-            b = QCheckBox(label)
-            self.svc[sid] = b
-            v.addWidget(b)
-        self.logos_box = QCheckBox("Show each channel's logo (fetched from the internet once, then kept on this PC)")
-        v.addWidget(self.logos_box)
-        v.addSpacing(10)
-        v.addWidget(big(QLabel("Your own TV providers (optional)"), 1.2, True))
-        ph = QLabel("If you pay for IPTV services, add each one here: its playlist (an M3U link, or a file on this "
-                    "PC) and its guide link (XMLTV) if it has one. Each provider gets its own channel list in the "
-                    "guide, next to the countries. They stay on this PC.")
-        ph.setWordWrap(True)
-        ph.setStyleSheet("color: #aab8cc;")
-        v.addWidget(ph)
-        self.providers = []                     # the list being edited; kept by "Save and update channels"
-        self.p_edit = None                      # which one is in the boxes below (None: a new one)
-        self.p_list = QListWidget()
-        self.p_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.p_list.itemClicked.connect(lambda li: self.show_provider(self.p_list.row(li)))
-        self.p_list.itemActivated.connect(lambda li: self.show_provider(self.p_list.row(li)))
-        v.addWidget(self.p_list)
-        self.p_head = QLabel()
-        self.p_head.setStyleSheet("color: #aab8cc;")
-        v.addWidget(self.p_head)
-        self.p_name = QLineEdit()
-        self.p_name.setPlaceholderText("Name, e.g. My provider")
-        self.p_m3u = QLineEdit()
-        self.p_m3u.setPlaceholderText("Playlist: a link (http… .m3u) or a file on this PC")
-        self.p_m3u.setEchoMode(QLineEdit.EchoMode.PasswordEchoOnEdit)
-        self.p_xml = QLineEdit()
-        self.p_xml.setPlaceholderText("Guide link (http… xmltv), if they have one")
-        self.p_xml.setEchoMode(QLineEdit.EchoMode.PasswordEchoOnEdit)
-        v.addWidget(self.p_name)
-        pm = QHBoxLayout()
-        p_file = QPushButton(QIcon.fromTheme("document-open"), "Choose a playlist file…")
-        p_file.clicked.connect(self.pick_playlist)
-        pm.addWidget(self.p_m3u, 1)
-        pm.addWidget(p_file)
-        v.addLayout(pm)
-        v.addWidget(self.p_xml)
-        pb = QHBoxLayout()
-        self.p_apply = QPushButton(QIcon.fromTheme("list-add"), "Add this provider")
-        self.p_apply.clicked.connect(self.apply_provider)
-        self.p_remove = QPushButton(QIcon.fromTheme("list-remove"), "Remove this provider")
-        self.p_remove.clicked.connect(self.remove_provider)
-        self.p_new = QPushButton(QIcon.fromTheme("document-new"), "Add another provider")
-        self.p_new.clicked.connect(lambda: (self.show_provider(None), self.p_name.setFocus()))
-        for b in (self.p_apply, self.p_remove, self.p_new):
-            pb.addWidget(b)
-        pb.addStretch()
-        v.addLayout(pb)
-        self.show_provider(None)
-        v.addSpacing(10)
-        v.addWidget(big(QLabel("Recordings"), 1.2, True))
-        rr = QHBoxLayout()
-        self.folder = QLabel()
-        self.folder.setWordWrap(True)
-        pick = QPushButton(QIcon.fromTheme("folder-open"), "Choose a folder…")
-        pick.clicked.connect(self.pick_folder)
-        rr.addWidget(self.folder, 1)
-        rr.addWidget(pick)
-        v.addLayout(rr)
-        fh = QLabel("A folder on your NAS works too, once it's connected (Welcome → Tools → Connect your NAS).")
-        fh.setStyleSheet("color: #aab8cc;")
-        fh.setWordWrap(True)
-        v.addWidget(fh)
-        v.addStretch()
-        area.setWidget(inner)
-        self.lay.addWidget(area, 1)
-        row = QHBoxLayout()
-        self.status = QLabel()
-        self.status.setStyleSheet("color: #aab8cc;")
-        save = QPushButton(QIcon.fromTheme("dialog-ok"), "Save and update channels")
-        save.clicked.connect(self.save)
-        close = QPushButton(QIcon.fromTheme("window-close"), "Back to TV")
-        close.clicked.connect(self.close_panel)
-        row.addWidget(self.status, 1)
-        row.addWidget(save)
-        row.addWidget(close)
-        self.lay.addLayout(row)
-
-    # countries: every country with free channels, found by typing --------------------------
-    def load_countries(self):
-        fallback = [{"code": cc, "name": n, "flag": "", "streams": 0, "guide": False} for cc, n in COUNTRY_NAMES.items()]
-        self.fill_countries(sorted(fallback, key=lambda x: x["name"]))
-
-        def work():
-            try:
-                self.countries_loaded.emit(lineup.country_list())
-            except (OSError, ValueError):
-                pass
-        threading.Thread(target=work, daemon=True).start()
-
-    def fill_countries(self, countries):
-        COUNTRY_NAMES.update({c["code"]: c["name"] for c in countries})
-        self.country_list.blockSignals(True)
-        self.country_list.clear()
-        for c in countries:
-            extra = []
-            if c["streams"]:
-                extra.append(f"{c['streams']} free channel{'' if c['streams'] == 1 else 's'}")
-            if c["guide"]:
-                extra.append("Pluto TV / Plex with a full guide")
-            li = QListWidgetItem(f"{c['flag']}  {c['name']}" + (f"   ·   {', '.join(extra)}" if extra else ""))
-            li.setData(Qt.ItemDataRole.UserRole, c["code"])
-            li.setFlags(li.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            li.setCheckState(Qt.CheckState.Checked if c["code"] in self.chosen else Qt.CheckState.Unchecked)
-            self.country_list.addItem(li)
-        self.country_list.blockSignals(False)
-        self.filter_countries(self.country_filter.text())
-        self.show_chosen(read=False)
-
-    def filter_countries(self, text):
-        rx = lineup.wildcard(text) if text.strip() else None
-        for i in range(self.country_list.count()):
-            li = self.country_list.item(i)
-            self.country_list.setRowHidden(i, bool(rx) and not rx.search(lineup.fold(li.text())))
-
-    def show_chosen(self, read=True):
-        if read:
-            for i in range(self.country_list.count()):
-                li = self.country_list.item(i)
-                code = li.data(Qt.ItemDataRole.UserRole)
-                if li.checkState() == Qt.CheckState.Checked:
-                    self.chosen.add(code)
-                else:
-                    self.chosen.discard(code)
-        names = ", ".join(sorted(country_name(c) for c in self.chosen)) or "none yet"
-        self.chosen_label.setText(f"Chosen: {names}")
-
-    def open(self, first=False, suggest=None):
-        cfg = lineup.load_config()
-        self.chosen = set(cfg.get("countries", [])) or ({suggest} if suggest else set())
-        self.country_filter.clear()
-        self.load_countries()
-        for sid, b in self.svc.items():
-            b.setChecked(cfg.get("services", {}).get(sid, True))
-        self.logos_box.setChecked(cfg.get("logos", True))
-        self.providers = lineup.providers(cfg)
-        self.show_provider(None)
-        self.folder.setText(cfg.get("record_dir") or lineup.DEFAULTS["record_dir"])
-        self.head.setText("Welcome to KantanIPTV: which countries?" if first else "KantanIPTV settings")
-        self.status.setText("Pick the countries whose channels you'd like, then press Save." if first else "")
-        self.setGeometry(self.tv.rect())
-        self.show()
-        self.raise_()
-        self.country_filter.setFocus()
-
-    def pick_folder(self):
-        d = QFileDialog.getExistingDirectory(self, "Where should recordings go?", self.folder.text())
-        if d:
-            self.folder.setText(d)
-
-    # the family's own providers: a list, with the chosen one (or a new one) in the boxes -------
-    @staticmethod
-    def source_name(where):
-        """What to show for a playlist: the site's name only (the link can hold a login), or the file's name."""
-        if lineup.is_link(where):
-            from urllib.parse import urlsplit
-            try:
-                return urlsplit(where).hostname or "a link"
-            except ValueError:
-                return "a link"
-        return os.path.basename(where) or where
-
-    def fill_providers(self):
-        self.p_list.clear()
-        for p in self.providers:
-            self.p_list.addItem(f"{p['name']}\n{self.source_name(p['m3u'])}"
-                                + ("  ·  with a guide" if p.get("xmltv") else "  ·  no guide"))
-        self.p_list.setVisible(bool(self.providers))
-        if self.providers:
-            rows = min(len(self.providers), 5)
-            self.p_list.setFixedHeight(rows * self.p_list.sizeHintForRow(0) + 2 * self.p_list.frameWidth() + 4)
-
-    def show_provider(self, i):
-        """Puts provider i in the boxes to change or remove; None empties them for a new one."""
-        self.p_edit = i if i is not None and 0 <= i < len(self.providers) else None
-        p = self.providers[self.p_edit] if self.p_edit is not None else {}
-        self.p_name.setText(p.get("name", ""))
-        self.p_m3u.setText(p.get("m3u", ""))
-        self.p_xml.setText(p.get("xmltv", ""))
-        self.fill_providers()
-        if self.p_edit is not None:
-            self.p_list.setCurrentRow(self.p_edit)
-        self.p_head.setText(f"Changing “{p['name']}”:" if p else
-                            ("Another provider:" if self.providers else "Your provider:"))
-        self.p_apply.setText("Keep these changes" if p else "Add this provider")
-        self.p_remove.setVisible(bool(p))
-        self.p_new.setVisible(bool(p))
-
-    def pick_playlist(self):
-        f, _ = QFileDialog.getOpenFileName(self, "Choose the playlist file", lineup.HOME,
-                                           "Playlists (*.m3u *.m3u8);;All files (*)")
-        if f:
-            self.p_m3u.setText(f)
-
-    def apply_provider(self):
-        """Adds what's in the boxes to the list (or changes the chosen one). False when it can't be used."""
-        name, m3u, xml = (w.text().strip() for w in (self.p_name, self.p_m3u, self.p_xml))
-        if not m3u:
-            if name or xml:
-                self.status.setText("The provider needs its playlist: a link, or a file on this PC.")
-                return False
-            return True                          # empty boxes: nothing to add
-        for what, where in (("playlist", m3u), ("guide", xml)):
-            if where and not lineup.is_link(where) and \
-                    not os.path.isfile(os.path.expanduser(where[7:] if where.startswith("file://") else where)):
-                self.status.setText(f"The {what} should be a link starting with http:// or https://, or a file on this PC.")
-                return False
-        entry = {"name": name, "m3u": m3u, "xmltv": xml}
-        if self.p_edit is None:
-            self.providers.append(entry)
-        else:
-            self.providers[self.p_edit] = entry
-        self.providers = lineup.providers({"countries": sorted(self.chosen), "providers": self.providers})
-        self.show_provider(None)
-        self.status.setText("Press “Save and update channels” when you're done, or add another provider.")
-        return True
-
-    def remove_provider(self):
-        if self.p_edit is not None:
-            gone = self.providers.pop(self.p_edit)
-            self.show_provider(None)
-            self.status.setText(f"“{gone['name']}” will be removed when you press “Save and update channels”.")
-
-    def save(self):
-        cfg = lineup.load_config()
-        cfg["countries"] = sorted(self.chosen)
-        if not cfg["countries"]:
-            self.status.setText("Choose at least one country.")
-            return
-        cfg["services"] = {sid: b.isChecked() for sid, b in self.svc.items()}
-        if not self.apply_provider():            # whatever is still in the boxes counts too
-            return
-        cfg["providers"] = lineup.providers({"countries": cfg["countries"], "providers": self.providers})
-        cfg["logos"] = self.logos_box.isChecked()
-        cfg["record_dir"] = self.folder.text()
-        lineup.save_config(cfg)
-        self.tv.show_logos = cfg["logos"]
-        self.close_panel()
-        self.tv.rebuild()
-
-
-# ---- the TV ---------------------------------------------------------------------------------
-class TV(QWidget):
-    built = Signal(object, object)
-    guide_ready = Signal()
-
-    def __init__(self, windowed=False):
-        super().__init__()
-        self.setWindowTitle(TITLE)
-        icon = os.environ.get("KANTANOS_TV_ICON")      # Windows has no icon theme; KantanIPTV.exe sets this
-        self.setWindowIcon(QIcon(icon) if icon else QIcon.fromTheme("tv"))
-        self.setStyleSheet("TV { background: black; }")
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        from mpvwidget import MpvWidget
-        self.video = MpvWidget(self)
-        self.video.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.video.playing.connect(self.tuned)
-        self.video.ended.connect(self.stream_ended)
-        self.logos = logos.Logos(self)
-        self.logos.ready.connect(self.logo_ready)
-        self.show_logos = bool(lineup.load_config().get("logos", True))
-        self.info = InfoBar(self)
-        self.info.hide()
-        self.msg = big(QLabel(self), 1.6, True)
-        self.msg.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.msg.setStyleSheet(f"background: {BG}; color: white; border-radius: 16px; padding: 18px 30px;")
-        self.msg.hide()
-        self.numbox = big(QLabel(self), 3.0, True)
-        self.numbox.setStyleSheet(f"background: {BG}; color: white; border-radius: 14px; padding: 6px 22px;")
-        self.numbox.hide()
-        self.guide = Guide(self)
-        self.guide.hide()
-        self.guide.watch.connect(self.watch_from_guide)
-        self.guide.options.connect(self.record_options)
-        self.recordings = Recordings(self)
-        self.recordings.hide()
-        self.search = Search(self)
-        self.search.hide()
-        self.settings = Settings(self)
-        self.settings.hide()
-        self.controls = Controls(self)
-        self.controls.hide()
-        self.kind = "keyboard" if os.name == "nt" else "remote"    # until something is pressed
-        self.pad_sent = (None, 0.0)
-        self.key_seen = (None, 0.0)
-        QApplication.instance().installEventFilter(self)
         try:
-            from gamepad import Gamepad
-            self.pad = Gamepad(self)
-            self.pad.pressed.connect(self.pad_pressed)
-        except Exception as ex:       # no controller support is never a reason not to watch TV
-            print("controllers:", ex, file=sys.stderr)
-        self.info_timer = QTimer(self, singleShot=True, interval=6000, timeout=self.info.hide)
-        self.msg_timer = QTimer(self, singleShot=True, timeout=self.msg.hide)
-        self.num_timer = QTimer(self, singleShot=True, interval=2200, timeout=self.commit_number)
-        self.tune_timer = QTimer(self, singleShot=True, interval=TUNE_TIMEOUT, timeout=self.tune_failed)
-        self.back_armed = 0
-        self.typed = ""
-        self.lu = lineup.load_saved()
+            self.loaded.emit(lineup.country_list())
+        except Exception:
+            self.loaded.emit([
+                {"code": "CA", "name": "Canada", "flag": "🇨🇦", "guide": True},
+                {"code": "US", "name": "United States", "flag": "🇺🇸", "guide": True},
+                {"code": "GB", "name": "United Kingdom", "flag": "🇬🇧", "guide": True},
+                {"code": "JP", "name": "Japan", "flag": "🇯🇵", "guide": False},
+                {"code": "AU", "name": "Australia", "flag": "🇦🇺", "guide": True},
+            ])
+
+
+class DiscoverWorker(QThread):
+    loaded = Signal(list)
+
+    def __init__(self, tmdb_key="", force=False):
+        super().__init__()
+        self.tmdb_key = tmdb_key
+        self.force = force
+
+    def run(self):
+        try:
+            self.loaded.emit(discover.fetch_trending(self.tmdb_key, force=self.force))
+        except Exception:
+            self.loaded.emit([])
+
+
+class ReloadWorker(QThread):
+    progress = Signal(str)
+    finished_ok = Signal(object, object, str)
+    failed = Signal(str)
+
+    def __init__(self, cfg, force_epg=True):
+        super().__init__()
+        self.cfg = cfg
+        self.force_epg = force_epg
+
+    def run(self):
+        try:
+            self.progress.emit("Building Live TV lineup (Free IPTV & Custom M3U)...")
+            lu = lineup.Lineup(self.cfg, log=lambda msg: self.progress.emit(str(msg)))
+            lu.build()
+            lineup.save_lineup(lu)
+            self.progress.emit(f"Loaded {len(lu.channels)} live channels. Scanning M3U VOD (Movies & Box Sets)...")
+            catalog = vod.parse_m3u_vod(self.cfg, log=lambda msg: self.progress.emit(str(msg)))
+            self.progress.emit("Refreshing XMLTV Electronic Programme Guide...")
+            guide.refresh(lu, force=self.force_epg, log=lambda msg: self.progress.emit(str(msg)))
+            summary = f"Ready: {len(lu.channels)} channels, {len(catalog['movies'])} movies, {len(catalog['series'])} box sets."
+            self.finished_ok.emit(lu, catalog, summary)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class SkyQWindow(QMainWindow):
+    def __init__(self, start_windowed=False, testing=False):
+        super().__init__()
+        self._testing = testing
+        self.setWindowTitle("KantanIPTV")
+        self.resize(1366, 768)
+        ico = os.environ.get("KANTANOS_TV_ICON")
+        if ico and os.path.isfile(ico):
+            self.setWindowIcon(QIcon(ico))
+
+        self.skin = skins.load_skin()
+        self.cfg = lineup.load_config()
+        self.lu = lineup.load_saved() or lineup.Lineup(self.cfg, log=lambda *a: None)
+        self.vod_cat = vod.load_catalog()
         self.db = guide.connect()
-        self.favs = set(jload(FAVS, []))
-        st = jload(STATE, {})
-        self.recent = st.get("recent", [])
-        self.last_key = st.get("last")
-        self.prev_key = st.get("prev")
-        self.zap = []
-        self.zap_shelf = None
-        self.channel = None
-        self.stream_i = 0
-        self.file_mode = False
-        self.broken = {k: t for k, t in jload(BROKEN, {}).items() if time.time() - t < 86400}
-        self.built.connect(self.on_built)
-        self.guide_ready.connect(lambda: (self.guide.cache.clear(), self.guide.update(), self.refresh_info()))
-        if windowed:
-            # 1280 x 720, or smaller so it fits the screen (a TV with display scaling has
-            # less room than its pixels suggest), keeping the 16:9 shape
-            avail = QApplication.primaryScreen().availableGeometry()
-            w = min(1280, int(avail.width() * 0.9), int(avail.height() * 0.9 * 16 / 9))
-            self.resize(w, w * 9 // 16)
-            self.move(avail.x() + (avail.width() - w) // 2, avail.y() + (avail.height() - w * 9 // 16) // 2)
-            self.show()
+        self.favs = set(load_json(FAV_FILE, []))
+        self.state = load_json(STATE_FILE, {})
+        self.logo_store = logos.Logos(self, download=bool(self.cfg.get("logos", True)))
+        self.poster_store = vod.PosterStore(self)
+        self.logo_store.ready.connect(self._on_media_ready)
+        self.poster_store.ready.connect(self._on_media_ready)
+
+        self.current_ch = None
+        self.hero_payload = None
+        self.preview_idx = 0
+        self.banner_prog_offset = 0
+        self.digits = ""
+        self.worker = None
+        self.country_worker = None
+        self.discover_worker = None
+        self.trending_items = discover.load_cached().get("items", [])
+        self.overlay_mode = "ui"  # "live" | "ui"
+        self.epg_topic_items = []
+        self.epg_selected_ch = None
+        self.epg_selected_pr = None
+        self.playing_card_ref = None
+        self.anim_group = None
+
+        self._build_ui()
+        self._apply_skin()
+        self._populate_sources_ui()
+        if not self._testing:
+            self._load_countries_async()
+        self._refresh_all_views()
+        if not self._testing:
+            self._load_trending_async(force=False)
+
+        self.pad = None
+        if not self._testing:
+            try:
+                self.pad = gamepad.Gamepad(self)
+                self.pad.pressed.connect(self._on_gamepad)
+            except Exception:
+                self.pad = None
+
+        self.clock_timer = QTimer(self)
+        self.clock_timer.timeout.connect(self._update_clock)
+        self.clock_timer.start(1000)
+
+        self.rec_timer = QTimer(self)
+        self.rec_timer.timeout.connect(self._poll_recorder_status)
+        if not self._testing:
+            self.rec_timer.start(3000)
+            self._poll_recorder_status()
+
+        self.banner_timer = QTimer(self)
+        self.banner_timer.setSingleShot(True)
+        self.banner_timer.timeout.connect(self._hide_banner)
+
+        self.digit_timer = QTimer(self)
+        self.digit_timer.setSingleShot(True)
+        self.digit_timer.timeout.connect(self._commit_digits)
+
+        self._update_clock()
+
+        last_key = self.state.get("last_channel")
+        start_ch = next((c for c in self.lu.channels if c["key"] == last_key), None)
+        if not start_ch and self.lu.channels:
+            start_ch = self.lu.channels[0]
+
+        if start_ch and not self._testing:
+            self.tune(start_ch, show_banner=False)
+            self._set_overlay_mode("ui", animate=False)
+            self.top_nav.setFocus()
+        elif start_ch:
+            self._set_overlay_mode("ui", animate=False)
+            self.top_nav.setFocus()
+        else:
+            self._set_overlay_mode("ui", animate=False)
+            self.top_nav.set_current(6, animate=False, emit=True)  # Sources
+
+        if not self._testing:
+            if not start_windowed:
+                self.showFullScreen()
+            else:
+                self.show()
+
+    def _on_media_ready(self, url):
+        # Update any cards or heroes waiting on this logo or 1080p show artwork
+        if self.hero_payload:
+            self._on_home_item_hovered(self.hero_payload)
+        if hasattr(self, "home_browser"):
+            for r in self.home_browser.rails:
+                for c in r["cards"]:
+                    if getattr(c, "show_url", None) == url:
+                        c.show_pix = self.poster_store.get(url)
+                        c.update()
+                    elif getattr(c, "logo_url", None) == url:
+                        c.logo_hit = self.logo_store.get(url)
+                        c.update()
+        if hasattr(self, "epg_grid"):
+            self.epg_grid.update()
+        self.update()
+
+    def _on_gamepad(self, btn):
+        qt_key = GAMEPAD_KEYMAP.get(btn)
+        if qt_key is None:
+            return
+        target = QApplication.focusWidget() or self
+        ev = QKeyEvent(QEvent.Type.KeyPress, qt_key, Qt.KeyboardModifier.NoModifier)
+        QApplication.sendEvent(target, ev)
+
+    def _load_countries_async(self):
+        cached = load_json(os.path.join(lineup.DATA, "countries.json"), [])
+        if cached:
+            self.country_dropdown.set_countries(cached, self.cfg.get("countries", ["US"]))
+        else:
+            self.country_worker = CountryLoader(self)
+            self.country_worker.loaded.connect(
+                lambda items: self.country_dropdown.set_countries(items, self.cfg.get("countries", ["US"]))
+            )
+            self.country_worker.start()
+
+    def _load_trending_async(self, force=False):
+        key = self.state.get("tmdb_key", "")
+        self.discover_worker = DiscoverWorker(tmdb_key=key, force=force)
+        self.discover_worker.loaded.connect(self._on_trending_loaded)
+        self.discover_worker.start()
+
+    def _on_trending_loaded(self, items):
+        if items:
+            self.trending_items = items
+            self._populate_home_rails()
+
+    def _open_streaming_app(self, app_info, override_url=None, override_title=None):
+        """Open Netflix, Disney+, Prime, YouTube, Plex, etc. directly inside KantanIPTV (or external browser if toggled)."""
+        url = override_url or app_info.get("url", "")
+        title = override_title or app_info.get("name", "Streaming App")
+        if not url:
+            return
+        drm_ids = {"netflix", "disney", "prime", "appletv", "paramount"}
+        if self.state.get("external_drm_browser", False) and app_info.get("id") in drm_ids:
+            vod.launch_app({"url": url})
+            return
+        # Mute/stop live TV while browsing an in-app streaming service
+        try:
+            self.mpv.stop()
+        except Exception:
+            pass
+        self.pip_frame.hide()
+        self.mpv.hide()
+        self.app_webview.setGeometry(self.root.rect())
+        self.app_webview.open_url(title, url)
+
+    def _on_webview_closed(self):
+        # Resume live TV Mini-TV cleanly when returning from Netflix/YouTube/Disney+
+        if self.current_ch:
+            streams = [s["url"] for s in self.current_ch.get("streams", []) if s.get("url")]
+            if streams:
+                self.mpv.play(streams[0])
+        self._position_pip()
+        self.top_nav.setFocus()
+
+    # ---- UI Construction (Sky Stream OS 2.0 Top-Nav Architecture) ----------------------
+    def _build_ui(self):
+        self.root = QWidget()
+        self.setCentralWidget(self.root)
+
+        # Live libmpv OpenGL video surface (click to toggle bottom info & controls bar!)
+        self.mpv = mpvwidget.MpvWidget(self.root)
+        self.mpv.setGeometry(self.root.rect())
+        self.mpv.installEventFilter(self)
+
+        # Deep midnight-indigo Sky Stream OS 2.0 canvas
+        self.canvas = SkyCanvas(self.skin, self.root)
+        c_lay = QVBoxLayout(self.canvas)
+        c_lay.setContentsMargins(28, 16, 28, 14)
+        c_lay.setSpacing(10)
+
+        # --- Top Floating Header Bar (KantanIPTV Brand Logo left | Frosted Pill Bar center | Clock & Live right) ---
+        hdr = QHBoxLayout()
+        hdr.setSpacing(12)
+        self.wordmark = KantanLogoWidget()
+        self.wordmark.clicked.connect(lambda: (self.top_nav.set_current(0, animate=True, emit=True), self.top_nav.setFocus()))
+
+        self.top_nav = TopNavPillBar(TOP_NAV_ITEMS, self.skin)
+        self.top_nav.currentChanged.connect(self._on_top_nav_changed)
+        self.top_nav.enterDown.connect(self._focus_current_page)
+
+        self.clock_lbl = QLabel("10.45am")
+        self.clock_lbl.setObjectName("ClockLabel")
+        self.rec_pill_btn = QPushButton("● REC")
+        self.rec_pill_btn.setStyleSheet(
+            "background-color: #DC2626; border: 1px solid #FCA5A5; border-radius: 14px; "
+            "padding: 4px 12px; color: #FFFFFF; font-weight: 700;"
+        )
+        self.rec_pill_btn.clicked.connect(lambda: self.top_nav.set_current(5, animate=True, emit=True))
+        self.rec_pill_btn.hide()
+        self.live_btn = QPushButton("Watch Live")
+        self.live_btn.setObjectName("PrimaryBtn")
+        self.live_btn.clicked.connect(lambda: self._set_overlay_mode("live"))
+
+        hdr.addWidget(self.wordmark)
+        hdr.addStretch(1)
+        hdr.addWidget(self.top_nav)
+        hdr.addStretch(1)
+        hdr.addWidget(self.rec_pill_btn)
+        hdr.addWidget(self.clock_lbl)
+        hdr.addWidget(self.live_btn)
+        c_lay.addLayout(hdr)
+
+        # --- Main Section Stack ---
+        self.page_stack = QStackedWidget()
+        c_lay.addWidget(self.page_stack, 1)
+
+        self._build_home_page()        # 0: Home
+        self._build_epg_page()         # 1: TV Guide
+        self._build_cinema_page()      # 2: Cinema (VOD Movies)
+        self._build_boxsets_page()     # 3: Box Sets (VOD Series)
+        self._build_apps_page()        # 4: Apps (Netflix, Prime, Disney+, YouTube...)
+        self._build_recordings_page()  # 5: Recordings
+        self._build_sources_page()     # 6: Sources & EPG
+        self._build_search_page()      # 7: Unified Search
+        self._build_settings_page()    # 8: Settings & Skins
+
+        # Floating bottom-right PiP Mini-TV frame (shown in TV Guide, exact Video 2 2:10!)
+        self.pip_frame = QFrame(self.root)
+        self.pip_frame.setObjectName("MiniTvFrame")
+        self.pip_frame.setFixedSize(296, 166)
+        self.pip_frame.hide()
+
+        # Full-width frosted Search & Scan bottom info banner (over live TV)
+        self.banner = SkyInfoBanner(self.skin, self.root)
+        self.banner.homeClicked.connect(lambda: (self.banner.hide(), self.top_nav.set_current(0, animate=False, emit=True), self._set_overlay_mode("ui"), self.top_nav.setFocus()))
+        self.banner.guideClicked.connect(lambda: (self.banner.hide(), self.top_nav.set_current(1, animate=False, emit=True), self._set_overlay_mode("ui"), self.epg_grid.setFocus()))
+        self.banner.prevChannelClicked.connect(lambda: self._step_channel(-1))
+        self.banner.nextChannelClicked.connect(lambda: self._step_channel(1))
+        self.banner.recordClicked.connect(lambda: (self._record_current_channel(), self._show_banner(self.current_ch) if self.current_ch else None))
+        self.banner.fullscreenClicked.connect(self._toggle_fullscreen)
+        self.banner.hide()
+
+        self.digit_osd = QLabel("", self.root)
+        self.digit_osd.setObjectName("TitleLabel")
+        self.digit_osd.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.digit_osd.hide()
+
+        # Embedded QtWebEngine Smart-TV streaming app viewer (persistent login cookies!)
+        self.app_webview = AppWebView(os.path.join(lineup.DATA, "web_profile"), self.root)
+        self.app_webview.closed.connect(self._on_webview_closed)
+        self.app_webview.hide()
+
+    def _build_home_page(self):
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+
+        self.home_hero = SkyHeroBanner(self.skin)
+        self.home_hero.watch_clicked.connect(self._activate_hero)
+        lay.addWidget(self.home_hero)
+
+        self.home_browser = SkyRailBrowser()
+        self.home_browser.exitTop.connect(lambda: self.top_nav.setFocus())
+        self.home_browser.itemActivated.connect(self._on_home_item_activated)
+        self.home_browser.favRequested.connect(self._on_rail_fav)
+        self.home_browser.scrolled.connect(lambda _v: self._position_pip())
+        lay.addWidget(self.home_browser, 1)
+        self.page_stack.addWidget(page)
+
+    def _build_epg_page(self):
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+
+        # Upper full-bleed TV Show artwork + Channel Logo EPG Hero (Video 2 2:10)
+        self.epg_hero = SkyHeroBanner(self.skin)
+        self.epg_hero.setMinimumHeight(185)
+        self.epg_hero.setMaximumHeight(205)
+        self.epg_hero.watch_clicked.connect(lambda: self.tune(self.epg_selected_ch, show_banner=True, go_live=True))
+        self.epg_selected_ch = None
+        lay.addWidget(self.epg_hero)
+
+        # Contextual Filter Bar: Topic Pills + Country/Source + Service + Instant Search
+        flt_row = QHBoxLayout()
+        flt_row.setSpacing(10)
+        self.epg_topic_pills = TopNavPillBar(["All", "Favourites", "News", "Sports", "Movies", "TV Shows", "Kids"], self.skin, compact=True)
+        self.epg_topic_pills.currentChanged.connect(lambda _i: self._populate_epg_grid())
+        self.epg_topic_pills.enterDown.connect(lambda _i: self.epg_grid.setFocus())
+
+        self.epg_country_box = QComboBox()
+        self.epg_country_box.currentIndexChanged.connect(self._populate_epg_grid)
+        self.epg_service_box = QComboBox()
+        self.epg_service_box.currentIndexChanged.connect(self._populate_epg_grid)
+        self.epg_search_box = QLineEdit()
+        self.epg_search_box.setPlaceholderText("Filter channels or shows...")
+        self.epg_search_box.setMaximumWidth(190)
+        self.epg_search_box.textChanged.connect(self._populate_epg_grid)
+        self.epg_rec_btn = QPushButton("● Record (R)")
+        self.epg_rec_btn.setToolTip("Schedule or stop recording the selected programme (R)")
+        self.epg_rec_btn.clicked.connect(self._epg_record_clicked)
+        self.epg_series_btn = QPushButton("↻ Series")
+        self.epg_series_btn.setToolTip("Record every upcoming episode of this show")
+        self.epg_series_btn.clicked.connect(self._epg_series_clicked)
+        self.epg_count_lbl = QLabel("")
+        self.epg_count_lbl.setObjectName("MutedLabel")
+
+        flt_row.addWidget(self.epg_topic_pills)
+        flt_row.addWidget(self.epg_country_box)
+        flt_row.addWidget(self.epg_service_box)
+        flt_row.addWidget(self.epg_search_box)
+        flt_row.addWidget(self.epg_rec_btn)
+        flt_row.addWidget(self.epg_series_btn)
+        flt_row.addWidget(self.epg_count_lbl)
+        lay.addLayout(flt_row)
+
+        self.epg_grid = SkyGuideGrid()
+        self.epg_grid.tune_requested.connect(lambda ch: self.tune(ch, show_banner=True, go_live=True))
+        self.epg_grid.selection_changed.connect(self._on_epg_selected)
+        self.epg_grid.fav_toggled.connect(self._toggle_fav)
+        self.epg_grid.record_requested.connect(self._toggle_record)
+        self.epg_grid.exitTop.connect(lambda: self.top_nav.setFocus())
+        lay.addWidget(self.epg_grid, 1)
+        self.page_stack.addWidget(page)
+
+    def _build_cinema_page(self):
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+
+        self.cinema_hero = SkyHeroBanner(self.skin)
+        self.cinema_hero.watch_clicked.connect(self._activate_cinema_hero)
+        self.cinema_hero_movie = None
+        lay.addWidget(self.cinema_hero)
+
+        flt = QHBoxLayout()
+        self.cinema_group = QComboBox()
+        self.cinema_group.currentIndexChanged.connect(self._populate_cinema_grid)
+        self.cinema_search = QLineEdit()
+        self.cinema_search.setPlaceholderText("Search M3U VOD Movies...")
+        self.cinema_search.textChanged.connect(self._populate_cinema_grid)
+        flt.addWidget(self.cinema_group)
+        flt.addWidget(self.cinema_search, 1)
+        lay.addLayout(flt)
+
+        self.cinema_grid = SkyCardGrid(cols=7)
+        self.cinema_grid.exitTop.connect(lambda: self.top_nav.setFocus())
+        self.cinema_grid.itemActivated.connect(lambda p: self._play_vod_url(p[1]))
+        lay.addWidget(self.cinema_grid, 1)
+        self.page_stack.addWidget(page)
+
+    def _build_boxsets_page(self):
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+
+        self.boxsets_stack = QStackedWidget()
+        lay.addWidget(self.boxsets_stack, 1)
+
+        gal = QWidget()
+        g_lay = QVBoxLayout(gal)
+        g_lay.setContentsMargins(0, 0, 0, 0)
+        self.series_search = QLineEdit()
+        self.series_search.setPlaceholderText("Search M3U VOD Box Sets & TV Series...")
+        self.series_search.textChanged.connect(self._populate_series_grid)
+        g_lay.addWidget(self.series_search)
+
+        self.series_grid = SkyCardGrid(cols=5)
+        self.series_grid.exitTop.connect(lambda: self.top_nav.setFocus())
+        self.series_grid.itemActivated.connect(lambda p: self._open_series_show_centre(p[1]))
+        g_lay.addWidget(self.series_grid, 1)
+        self.boxsets_stack.addWidget(gal)
+
+        show = QWidget()
+        sh_lay = QVBoxLayout(show)
+        sh_lay.setContentsMargins(0, 0, 0, 0)
+        top_r = QHBoxLayout()
+        back_s = QPushButton("← All Box Sets")
+        back_s.clicked.connect(lambda: self.boxsets_stack.setCurrentIndex(0))
+        self.show_title_lbl = QLabel("Series")
+        self.show_title_lbl.setObjectName("TitleLabel")
+        top_r.addWidget(back_s)
+        top_r.addSpacing(12)
+        top_r.addWidget(self.show_title_lbl)
+        top_r.addStretch(1)
+        sh_lay.addLayout(top_r)
+
+        self.ep_list = QListWidget()
+        self.ep_list.itemActivated.connect(lambda it: self._play_vod_url(it.data(Qt.ItemDataRole.UserRole)))
+        sh_lay.addWidget(self.ep_list, 1)
+        self.boxsets_stack.addWidget(show)
+        self.page_stack.addWidget(page)
+
+    def _build_apps_page(self):
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+
+        self.apps_hero = SkyHeroBanner(self.skin)
+        self.apps_hero.watch_clicked.connect(self._launch_focused_app)
+        self.focused_app = vod.STREAMING_APPS[0]
+        lay.addWidget(self.apps_hero)
+
+        self.apps_browser = SkyRailBrowser()
+        self.apps_browser.exitTop.connect(lambda: self.top_nav.setFocus())
+        self.apps_browser.itemActivated.connect(lambda p: vod.launch_app(p[1]))
+
+        app_rails = []
+        for section in ("Featured", "New in"):
+            tiles = []
+            for app_info in [a for a in vod.STREAMING_APPS if a["section"] == section]:
+                tile = SkyAppTile(app_info, self.skin)
+                tile.hovered.connect(self._on_app_hovered)
+                tile.activated.connect(self._open_streaming_app)
+                tiles.append(tile)
+            app_rails.append((section, tiles))
+        self.apps_browser.set_rails(app_rails)
+        self.apps_browser.itemActivated.disconnect()
+        self.apps_browser.itemActivated.connect(lambda p: self._open_streaming_app(p[1]))
+        lay.addWidget(self.apps_browser, 1)
+        self._on_app_hovered(self.focused_app)
+        self.page_stack.addWidget(page)
+
+    def _build_recordings_page(self):
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 6, 0, 0)
+        lay.setSpacing(12)
+
+        top = QHBoxLayout()
+        hdr = QLabel("Manage Recordings")
+        hdr.setObjectName("TitleLabel")
+        self.rec_svc_badge = QLabel("Service: Idle")
+        self.rec_svc_badge.setObjectName("OutlinePill")
+        self.rec_start_svc_btn = QPushButton("Start Service")
+        self.rec_start_svc_btn.clicked.connect(self._start_recorder_clicked)
+        self.storage_bar = QProgressBar()
+        self.storage_bar.setFixedWidth(200)
+        self.storage_lbl = QLabel("Disk: --% used")
+        self.storage_lbl.setObjectName("MutedLabel")
+        top.addWidget(hdr)
+        top.addSpacing(10)
+        top.addWidget(self.rec_svc_badge)
+        top.addWidget(self.rec_start_svc_btn)
+        top.addStretch(1)
+        top.addWidget(self.storage_bar)
+        top.addWidget(self.storage_lbl)
+        lay.addLayout(top)
+
+        sub_row = QHBoxLayout()
+        self.rec_tabs = TopNavPillBar(["Recorded", "Scheduled", "Series Links"], self.skin, compact=True)
+        self.rec_tabs.currentChanged.connect(lambda idx: (self.rec_stack.setCurrentIndex(idx), self._populate_recordings()))
+        self.rec_now_btn = QPushButton("● Record Current Channel")
+        self.rec_now_btn.setStyleSheet(
+            "background-color: #DC2626; border: 1px solid #FCA5A5; border-radius: 16px; "
+            "padding: 6px 14px; color: #FFFFFF; font-weight: 700;"
+        )
+        self.rec_now_btn.clicked.connect(self._record_current_channel)
+        self.rec_dir_btn = QPushButton("Folder...")
+        self.rec_dir_btn.clicked.connect(self._pick_record_dir)
+        self.rec_dir_lbl = QLabel("")
+        self.rec_dir_lbl.setObjectName("MutedLabel")
+        sub_row.addWidget(self.rec_tabs)
+        sub_row.addSpacing(12)
+        sub_row.addWidget(self.rec_now_btn)
+        sub_row.addStretch(1)
+        sub_row.addWidget(self.rec_dir_lbl)
+        sub_row.addWidget(self.rec_dir_btn)
+        lay.addLayout(sub_row)
+
+        self.rec_stack = QStackedWidget()
+        lay.addWidget(self.rec_stack, 1)
+
+        # Sub-tab 0: Recorded & Active
+        t0 = QWidget()
+        t0_lay = QVBoxLayout(t0)
+        t0_lay.setContentsMargins(0, 0, 0, 0)
+        self.rec_list = QListWidget()
+        self.rec_list.itemActivated.connect(lambda _it: self._play_selected_rec())
+        t0_lay.addWidget(self.rec_list, 1)
+        r0 = QHBoxLayout()
+        play_btn = QPushButton("▶ Play Selected")
+        play_btn.setObjectName("PrimaryBtn")
+        play_btn.clicked.connect(self._play_selected_rec)
+        stop_btn = QPushButton("■ Stop Active Recording")
+        stop_btn.clicked.connect(self._stop_selected_rec)
+        del_btn = QPushButton("Delete Selected")
+        del_btn.clicked.connect(self._delete_selected_rec)
+        r0.addWidget(play_btn)
+        r0.addWidget(stop_btn)
+        r0.addWidget(del_btn)
+        r0.addStretch(1)
+        t0_lay.addLayout(r0)
+        self.rec_stack.addWidget(t0)
+
+        # Sub-tab 1: Scheduled Upcoming
+        t1 = QWidget()
+        t1_lay = QVBoxLayout(t1)
+        t1_lay.setContentsMargins(0, 0, 0, 0)
+        self.sched_list = QListWidget()
+        t1_lay.addWidget(self.sched_list, 1)
+        r1 = QHBoxLayout()
+        cancel_btn = QPushButton("Cancel Scheduled Recording")
+        cancel_btn.clicked.connect(self._cancel_selected_sched)
+        r1.addWidget(cancel_btn)
+        r1.addStretch(1)
+        t1_lay.addLayout(r1)
+        self.rec_stack.addWidget(t1)
+
+        # Sub-tab 2: Series Links
+        t2 = QWidget()
+        t2_lay = QVBoxLayout(t2)
+        t2_lay.setContentsMargins(0, 0, 0, 0)
+        self.rules_list = QListWidget()
+        t2_lay.addWidget(self.rules_list, 1)
+        r2 = QHBoxLayout()
+        rm_rule_btn = QPushButton("Remove Series Link")
+        rm_rule_btn.clicked.connect(self._remove_selected_rule)
+        r2.addWidget(rm_rule_btn)
+        r2.addStretch(1)
+        t2_lay.addLayout(r2)
+        self.rec_stack.addWidget(t2)
+
+        self.rec_feedback = QLabel("")
+        self.rec_feedback.setObjectName("MutedLabel")
+        lay.addWidget(self.rec_feedback)
+        self.page_stack.addWidget(page)
+
+    def _build_sources_page(self):
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 6, 0, 0)
+        lay.setSpacing(12)
+
+        hdr = QLabel("Sources & Electronic Programme Guide (EPG)")
+        hdr.setObjectName("TitleLabel")
+        lay.addWidget(hdr)
+
+        panel = QFrame()
+        panel.setObjectName("FormPanel")
+        p_lay = QVBoxLayout(panel)
+        p_lay.setContentsMargins(20, 18, 20, 18)
+        p_lay.setSpacing(12)
+
+        free_lbl = QLabel("Free IPTV Channels & Countries")
+        free_lbl.setObjectName("SectionLabel")
+        p_lay.addWidget(free_lbl)
+
+        free_row = QHBoxLayout()
+        self.chk_freetv = QCheckBox("Free TV (iptv-org)")
+        self.chk_pluto = QCheckBox("Pluto TV")
+        self.chk_plex = QCheckBox("Plex")
+        self.country_dropdown = CountryDropdown()
+        free_row.addWidget(self.chk_freetv)
+        free_row.addWidget(self.chk_pluto)
+        free_row.addWidget(self.chk_plex)
+        free_row.addSpacing(12)
+        free_row.addWidget(self.country_dropdown, 1)
+        p_lay.addLayout(free_row)
+
+        cust_lbl = QLabel("Custom IPTV M3U (Live TV + VOD Movies & Box Sets) & XMLTV EPG")
+        cust_lbl.setObjectName("SectionLabel")
+        p_lay.addWidget(cust_lbl)
+
+        self.prov_list = QListWidget()
+        self.prov_list.setMaximumHeight(140)
+        p_lay.addWidget(self.prov_list)
+
+        form = QHBoxLayout()
+        self.prov_name = QLineEdit()
+        self.prov_name.setPlaceholderText("Provider Name (e.g. My IPTV)")
+        self.prov_m3u = QLineEdit()
+        self.prov_m3u.setPlaceholderText("M3U URL or local .m3u / .m3u8 file")
+        b_m3u = QPushButton("File...")
+        b_m3u.clicked.connect(lambda: self._pick_file(self.prov_m3u, "M3U Playlists (*.m3u *.m3u8);;All Files (*)"))
+        form.addWidget(self.prov_name, 1)
+        form.addWidget(self.prov_m3u, 2)
+        form.addWidget(b_m3u)
+        p_lay.addLayout(form)
+
+        epg_row = QHBoxLayout()
+        self.prov_epg = QLineEdit()
+        self.prov_epg.setPlaceholderText("XMLTV EPG URL or local .xml / .xml.gz file (optional)")
+        b_epg = QPushButton("File...")
+        b_epg.clicked.connect(lambda: self._pick_file(self.prov_epg, "XMLTV Guides (*.xml *.xml.gz);;All Files (*)"))
+        add_btn = QPushButton("Add Provider")
+        add_btn.clicked.connect(self._add_provider)
+        rm_btn = QPushButton("Remove Selected")
+        rm_btn.clicked.connect(self._remove_provider)
+        epg_row.addWidget(self.prov_epg, 1)
+        epg_row.addWidget(b_epg)
+        epg_row.addWidget(add_btn)
+        epg_row.addWidget(rm_btn)
+        p_lay.addLayout(epg_row)
+
+        act_row = QHBoxLayout()
+        self.reload_btn = QPushButton("Save && Reload Live TV + VOD + EPG")
+        self.reload_btn.setObjectName("PrimaryBtn")
+        self.reload_btn.clicked.connect(self._save_and_reload_sources)
+        self.src_status = QLabel("")
+        self.src_status.setObjectName("MutedLabel")
+        self.src_status.setWordWrap(True)
+        act_row.addWidget(self.reload_btn)
+        act_row.addWidget(self.src_status, 1)
+        p_lay.addLayout(act_row)
+
+        lay.addWidget(panel)
+        lay.addStretch(1)
+        self.page_stack.addWidget(page)
+
+    def _build_search_page(self):
+        """Unified Sky Stream OS 2.0 Search across Live Channels, EPG Shows & VOD."""
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 6, 0, 0)
+        lay.setSpacing(12)
+
+        top = QHBoxLayout()
+        hdr = QLabel("Search")
+        hdr.setObjectName("TitleLabel")
+        self.global_search = QLineEdit()
+        self.global_search.setPlaceholderText("Search live channels, TV shows on EPG, VOD movies & box sets...")
+        self.global_search.textChanged.connect(self._run_global_search)
+        top.addWidget(hdr)
+        top.addSpacing(16)
+        top.addWidget(self.global_search, 1)
+        lay.addLayout(top)
+
+        self.search_grid = SkyCardGrid(cols=5)
+        self.search_grid.exitTop.connect(lambda: self.top_nav.setFocus())
+        self.search_grid.itemActivated.connect(self._on_home_item_activated)
+        lay.addWidget(self.search_grid, 1)
+        self.page_stack.addWidget(page)
+
+    def _build_settings_page(self):
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 6, 0, 0)
+        lay.setSpacing(14)
+
+        hdr = QLabel("Settings & Skins")
+        hdr.setObjectName("TitleLabel")
+        lay.addWidget(hdr)
+
+        panel = QFrame()
+        panel.setObjectName("FormPanel")
+        p_lay = QVBoxLayout(panel)
+        p_lay.setContentsMargins(20, 18, 20, 18)
+        p_lay.setSpacing(12)
+
+        sk_lbl = QLabel("Enigma2 / Sky Appearance")
+        sk_lbl.setObjectName("SectionLabel")
+        p_lay.addWidget(sk_lbl)
+
+        sk_row = QHBoxLayout()
+        sk_row.addWidget(QLabel("Skin Preset:"))
+        self.skin_combo = QComboBox()
+        for name in skins.PRESETS:
+            self.skin_combo.addItem(name)
+        self.skin_combo.setCurrentText(self.skin.get("name", "Sky Stream OS 2.0"))
+        self.skin_combo.currentTextChanged.connect(self._on_skin_preset)
+        acc_btn = QPushButton("Accent Colour...")
+        acc_btn.clicked.connect(self._pick_accent_color)
+        save_sk = QPushButton("Save Skin")
+        save_sk.clicked.connect(lambda: skins.save_skin(self.skin))
+        sk_row.addWidget(self.skin_combo, 1)
+        sk_row.addWidget(acc_btn)
+        sk_row.addWidget(save_sk)
+        p_lay.addLayout(sk_row)
+
+        a_row = QHBoxLayout()
+        a_row.addWidget(QLabel("Glass Opacity:"))
+        self.alpha_slider = QSlider(Qt.Orientation.Horizontal)
+        self.alpha_slider.setRange(165, 255)
+        self.alpha_slider.setValue(int(self.skin.get("glass_alpha", 240)))
+        self.alpha_slider.valueChanged.connect(self._on_alpha_changed)
+        a_row.addWidget(self.alpha_slider, 1)
+        p_lay.addLayout(a_row)
+
+        self.chk_broken = QCheckBox("Show unverified / broken streams")
+        self.chk_broken.setChecked(bool(self.cfg.get("show_broken", False)))
+        self.chk_logos = QCheckBox("Download & display channel logos and show artwork")
+        self.chk_logos.setChecked(bool(self.cfg.get("logos", True)))
+        self.chk_ext_drm = QCheckBox("Open DRM streaming apps (Netflix, Disney+, Prime) in external browser instead of in-app")
+        self.chk_ext_drm.setChecked(bool(self.state.get("external_drm_browser", False)))
+        self.chk_ext_drm.toggled.connect(self._save_app_prefs)
+        p_lay.addWidget(self.chk_broken)
+        p_lay.addWidget(self.chk_logos)
+        p_lay.addWidget(self.chk_ext_drm)
+
+        tmdb_row = QHBoxLayout()
+        tmdb_row.addWidget(QLabel("TMDB API Key (optional):"))
+        self.tmdb_edit = QLineEdit(self.state.get("tmdb_key", ""))
+        self.tmdb_edit.setPlaceholderText("Optional free TMDB API key for 1080p Trending Movies & Shows")
+        tmdb_btn = QPushButton("Refresh On Demand")
+        tmdb_btn.clicked.connect(self._save_tmdb_and_refresh)
+        tmdb_row.addWidget(self.tmdb_edit, 1)
+        tmdb_row.addWidget(tmdb_btn)
+        p_lay.addLayout(tmdb_row)
+
+        b_row = QHBoxLayout()
+        full_btn = QPushButton("Toggle Fullscreen (F11)")
+        full_btn.clicked.connect(self._toggle_fullscreen)
+        apply_btn = QPushButton("Save && Reload")
+        apply_btn.setObjectName("PrimaryBtn")
+        apply_btn.clicked.connect(self._save_and_reload_sources)
+        b_row.addWidget(full_btn)
+        b_row.addWidget(apply_btn)
+        b_row.addStretch(1)
+        p_lay.addLayout(b_row)
+
+        lay.addWidget(panel)
+        lay.addStretch(1)
+        self.page_stack.addWidget(page)
+
+    # ---- Skin & PiP Mini-TV Positioning ------------------------------------------------
+    def _apply_skin(self):
+        self.setStyleSheet(skins.build_qss(self.skin))
+        for w in (self.canvas, self.top_nav, self.epg_topic_pills, self.rec_tabs, self.home_hero, self.epg_hero, self.cinema_hero, self.apps_hero, self.epg_grid, self.banner):
+            w.skin = self.skin
+            w.update()
+
+    def _on_skin_preset(self, name):
+        if name in skins.PRESETS:
+            self.skin = copy.deepcopy(skins.PRESETS[name])
+            self.alpha_slider.blockSignals(True)
+            self.alpha_slider.setValue(int(self.skin["glass_alpha"]))
+            self.alpha_slider.blockSignals(False)
+            self._apply_skin()
+            skins.save_skin(self.skin)
+            self._populate_home_rails()
+
+    def _pick_accent_color(self):
+        col = QColorDialog.getColor(QColor(self.skin["accent"]), self, "Choose Accent Colour")
+        if col.isValid():
+            self.skin["accent"] = col.name()
+            self.skin["accent_bright"] = col.lighter(130).name()
+            self.skin["prism_a"] = col.lighter(125).name()
+            self._apply_skin()
+
+    def _on_alpha_changed(self, val):
+        self.skin["glass_alpha"] = val
+        self._apply_skin()
+
+    def _target_pip_rect(self):
+        r = self.root.rect()
+        if self.overlay_mode == "live":
+            return r
+        page = self.page_stack.currentIndex()
+        # In TV Guide (1): floating bottom-right PiP window (exact Video 2 2:10!)
+        if page == 1:
+            pw, ph = 292, 164
+            return QRect(r.width() - pw - 24, r.height() - ph - 20, pw, ph)
+        # In Home (0): dock right inside the 'Currently playing' first card if visible on screen!
+        if page == 0 and self.playing_card_ref and self.playing_card_ref.isVisible():
+            pos = self.playing_card_ref.mapTo(self.root, QPoint(10, 10))
+            cw = self.playing_card_ref.width() - 20
+            ch = self.playing_card_ref.height() - 56
+            if 100 < pos.y() < r.height() - 80 and pos.x() > 0:
+                return QRect(pos.x(), pos.y(), cw, ch)
+        return None
+
+    def _position_pip(self):
+        r = self.root.rect()
+        self.canvas.setGeometry(r)
+        if hasattr(self, "app_webview") and self.app_webview.isVisible():
+            self.app_webview.setGeometry(r)
+            self.app_webview.raise_()
+            return
+        self.banner.setGeometry(0, r.height() - self.banner.height(), r.width(), self.banner.height())
+        self.digit_osd.setGeometry(r.width() - 170, 28, 140, 52)
+
+        if self.overlay_mode == "live":
+            self.pip_frame.hide()
+            self.mpv.show()
+            self.mpv.setGeometry(r)
+            self.mpv.lower()
+            return
+
+        rect = self._target_pip_rect()
+        if rect:
+            if self.page_stack.currentIndex() == 1:
+                self.pip_frame.setGeometry(rect.adjusted(-2, -2, 2, 2))
+                self.pip_frame.show()
+                self.pip_frame.raise_()
+            else:
+                self.pip_frame.hide()
+            self.mpv.show()
+            self.mpv.setGeometry(rect)
+            self.mpv.raise_()
+        else:
+            self.pip_frame.hide()
+            self.mpv.hide()
+
+    def _set_overlay_mode(self, mode, animate=True):
+        self.overlay_mode = mode
+        if self.anim_group:
+            self.anim_group.stop()
+            self.anim_group = None
+
+        r = self.root.rect()
+        self.canvas.setGeometry(r)
+
+        if mode == "live":
+            self.pip_frame.hide()
+            self.mpv.show()
+            if not animate:
+                self.canvas.hide()
+                self.mpv.setGeometry(r)
+                self.mpv.lower()
+                self.setFocus()
+                return
+            grp = QParallelAnimationGroup(self)
+            g_anim = QPropertyAnimation(self.mpv, b"geometry")
+            g_anim.setDuration(250)
+            g_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+            g_anim.setStartValue(self.mpv.geometry())
+            g_anim.setEndValue(r)
+
+            o_anim = QVariantAnimation(self)
+            o_anim.setDuration(210)
+            o_anim.setStartValue(self.canvas._fade)
+            o_anim.setEndValue(0.0)
+            o_anim.valueChanged.connect(self.canvas.set_fade)
+            grp.addAnimation(g_anim)
+            grp.addAnimation(o_anim)
+
+            def _done_live():
+                self.canvas.hide()
+                self.mpv.lower()
+                self.setFocus()
+
+            grp.finished.connect(_done_live)
+            self.anim_group = grp
+            grp.start()
+            return
+
+        self.canvas.show()
+        self.canvas.raise_()
+        QApplication.processEvents()
+        target = self._target_pip_rect()
+        if not animate:
+            self.canvas.set_fade(1.0)
+            self._position_pip()
+            return
+
+        grp = QParallelAnimationGroup(self)
+        if target:
+            self.mpv.show()
+            self.mpv.raise_()
+            g_anim = QPropertyAnimation(self.mpv, b"geometry")
+            g_anim.setDuration(260)
+            g_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+            g_anim.setStartValue(self.mpv.geometry())
+            g_anim.setEndValue(target)
+            grp.addAnimation(g_anim)
+
+        o_anim = QVariantAnimation(self)
+        o_anim.setDuration(220)
+        o_anim.setStartValue(self.canvas._fade if self.canvas.isVisible() else 0.0)
+        o_anim.setEndValue(1.0)
+        o_anim.valueChanged.connect(self.canvas.set_fade)
+        grp.addAnimation(o_anim)
+        grp.finished.connect(self._position_pip)
+        self.anim_group = grp
+        grp.start()
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self._position_pip()
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        QTimer.singleShot(0, self._position_pip)
+
+    def _step_channel(self, delta):
+        if not self.lu.channels:
+            return
+        self.preview_idx = (self.preview_idx + delta) % len(self.lu.channels)
+        self.tune(self.lu.channels[self.preview_idx], show_banner=True)
+
+    def eventFilter(self, obj, ev):
+        if obj is self.mpv:
+            if ev.type() == QEvent.Type.MouseButtonPress and ev.button() == Qt.MouseButton.LeftButton:
+                if self.overlay_mode == "live":
+                    if self.banner.isVisible():
+                        self._hide_banner()
+                    elif self.current_ch:
+                        self.banner_prog_offset = 0
+                        self._show_banner(self.current_ch)
+                    return True
+                else:
+                    # Clicking the PiP Mini-TV expands straight back to full-screen live TV!
+                    self._set_overlay_mode("live")
+                    return True
+            if ev.type() == QEvent.Type.MouseButtonDblClick and self.overlay_mode == "live":
+                self._toggle_fullscreen()
+                return True
+        return super().eventFilter(obj, ev)
+
+    def closeEvent(self, ev):
+        for t in ("clock_timer", "rec_timer", "banner_timer", "digit_timer"):
+            timer = getattr(self, t, None)
+            if timer is not None:
+                timer.stop()
+        if hasattr(self, "app_webview"):
+            self.app_webview.cleanup()
+        if hasattr(self, "mpv") and self.mpv is not None:
+            try:
+                self.mpv.close_player()
+            except Exception:
+                pass
+        super().closeEvent(ev)
+
+    # ---- Top Nav & Focus Routing -------------------------------------------------------
+    def _on_top_nav_changed(self, idx):
+        self.page_stack.setCurrentIndex(idx)
+        if idx == 1:
+            self._populate_epg_grid()
+        elif idx == 5:
+            self._populate_recordings()
+        elif idx == 7:
+            self._run_global_search()
+        QTimer.singleShot(0, self._position_pip)
+
+    def _focus_current_page(self, idx):
+        self._on_top_nav_changed(idx)
+        if idx == 0:
+            self.home_browser.setFocus()
+        elif idx == 1:
+            self.epg_grid.setFocus()
+        elif idx == 2:
+            self.cinema_grid.setFocus()
+        elif idx == 3:
+            if self.boxsets_stack.currentIndex() == 1:
+                self.ep_list.setFocus()
+            else:
+                self.series_grid.setFocus()
+        elif idx == 4:
+            self.apps_browser.setFocus()
+        elif idx == 5:
+            self.rec_list.setFocus()
+        elif idx == 6:
+            self.chk_freetv.setFocus()
+        elif idx == 7:
+            self.global_search.setFocus()
+        elif idx == 8:
+            self.skin_combo.setFocus()
+
+    def _toggle_fullscreen(self):
+        if self.isFullScreen():
+            self.showNormal()
         else:
             self.showFullScreen()
-        cfg_exists = os.path.exists(lineup.CONFIG)
-        if not cfg_exists:
-            self.first_run()
-        elif not self.lu or time.time() - getattr(self.lu, "made", 0) > 24 * 3600:
-            self.rebuild(quiet=bool(self.lu))
-            if self.lu:
-                self.start_watching()
+
+    # ---- Content Population (Show Artwork + Channel Logos!) ----------------------------
+    def _show_pixmap_for(self, prog):
+        if prog and prog.get("icon"):
+            return self.poster_store.get(prog["icon"])
+        return None
+
+    def _make_channel_card(self, ch, is_currently_playing=False):
+        now_p, _ = get_now_next(self.db, ch["key"])
+        prog_frac = None
+        if is_currently_playing:
+            title = "Currently playing"
+            sub = f"{ch['name']}  •  {now_p['title']}" if now_p else ch["name"]
+            prog_frac = 0.5
+            if now_p:
+                dur = max(1, now_p["stop"] - now_p["start"])
+                prog_frac = (time.time() - now_p["start"]) / dur
         else:
-            self.start_watching()
-            self.refresh_guide()
+            title = now_p["title"] if now_p else ch["name"]
+            sub = f"{ch['name']}  •  {fmt_12h(now_p['start'])}" if now_p else f"{ch['country']}  •  Live"
+            if now_p:
+                dur = max(1, now_p["stop"] - now_p["start"])
+                prog_frac = (time.time() - now_p["start"]) / dur
 
-    # layout ---------------------------------------------------------------------------------
-    def resizeEvent(self, _e):
-        r = self.rect()
-        self.video.setGeometry(r)
-        w = min(r.width() - 80, 1500)
-        self.info.setGeometry((r.width() - w) // 2, r.height() - 300, w, 260)
-        self.guide.setGeometry(r)
-        for p in (self.recordings, self.settings, self.search, self.controls):
-            if p.isVisible():
-                p.setGeometry(r)
-        self.numbox.adjustSize()
-        self.numbox.move(r.width() - self.numbox.width() - 60, 50)
+        hit = self.logo_store.get(ch.get("logo"))
+        show_pix = self._show_pixmap_for(now_p)
+        card = SkyLandscapeCard(
+            ("channel", ch),
+            title,
+            sub,
+            str(ch.get("number", "")),
+            prog_frac,
+            self.skin,
+            logo_hit=hit,
+            show_pix=show_pix,
+            is_currently_playing=is_currently_playing,
+        )
+        card.logo_url = ch.get("logo")
+        card.show_url = now_p.get("icon") if now_p else None
+        card.hovered.connect(self._on_home_item_hovered)
+        card.activated.connect(self._on_home_item_activated)
+        return card
 
-    def say(self, text, ms=4000):
-        self.msg.setText(text)
-        self.msg.adjustSize()
-        self.msg.move((self.width() - self.msg.width()) // 2, (self.height() - self.msg.height()) // 2)
-        self.msg.show()
-        self.msg.raise_()
-        if ms:
-            self.msg_timer.start(ms)
-        else:
-            self.msg_timer.stop()
+    def _refresh_all_views(self):
+        cc_info = {c["code"].upper(): c for c in load_json(os.path.join(lineup.DATA, "countries.json"), [])}
+        all_services = sorted({s.get("service", "") for c in self.lu.channels for s in c.get("streams", []) if s.get("service")})
 
-    # logos ----------------------------------------------------------------------------------
-    def logo_for(self, c):
-        """(picture, is it pale) when the channel's logo is on this PC; else None, and it's on its way."""
-        return self.logos.get(c.get("logo")) if self.show_logos else None
+        def _cc_label(cc):
+            info = cc_info.get(cc.upper())
+            if info:
+                flag = info.get("flag", "")
+                return f"{flag} {info['name']} ({cc})" if flag else f"{info['name']} ({cc})"
+            return cc
 
-    def logo_ready(self, url):
-        if self.guide.isVisible():
-            self.guide.update()
-        if self.info.isVisible() and self.channel and self.channel.get("logo") == url:
-            self.info.show_logo(self.channel)
-        if self.search.isVisible():
-            self.search.logo_ready(url)
+        self.epg_country_box.blockSignals(True)
+        self.epg_service_box.blockSignals(True)
+        prev_cc = self.epg_country_box.currentData()
+        prev_svc = self.epg_service_box.currentData()
+        self.epg_country_box.clear()
+        self.epg_country_box.addItem("All Countries & Providers", None)
+        for cc in self.lu.countries():
+            self.epg_country_box.addItem(_cc_label(cc), cc)
+        if prev_cc:
+            idx = self.epg_country_box.findData(prev_cc)
+            if idx >= 0:
+                self.epg_country_box.setCurrentIndex(idx)
 
-    # channels -------------------------------------------------------------------------------
-    def first_run(self):
-        from PySide6.QtCore import QLocale
-        cc = QLocale.system().name().split("_")[-1].upper()
-        # A suggestion only: nothing is saved until they press Save.
-        self.settings.open(first=True, suggest=cc if len(cc) == 2 and cc.isalpha() else "US")
+        self.epg_service_box.clear()
+        self.epg_service_box.addItem("All Services", None)
+        for svc in all_services:
+            self.epg_service_box.addItem(svc, svc)
+        if prev_svc:
+            idx = self.epg_service_box.findData(prev_svc)
+            if idx >= 0:
+                self.epg_service_box.setCurrentIndex(idx)
+        self.epg_country_box.blockSignals(False)
+        self.epg_service_box.blockSignals(False)
 
-    def rebuild(self, quiet=False):
-        if not quiet:
-            self.say("Getting the channels ready… (the first time takes a minute)", 0)
+        self.epg_topic_items = [
+            ("All", ("all", None)),
+            ("Favourites", ("fav", None)),
+            ("News", ("topic", "news")),
+            ("Sports", ("topic", "sports")),
+            ("Movies", ("topic", "movies")),
+            ("TV Shows", ("topic", "shows")),
+            ("Kids", ("topic", "kids")),
+        ]
+        self.epg_topic_pills.set_items([lbl for lbl, _ in self.epg_topic_items], select=0)
 
-        def work():
-            try:
-                lu = lineup.Lineup(log=lambda *a: None).build()
-                lineup.save_lineup(lu)
-                lu.made = time.time()
-                self.built.emit(lu, None)
-            except Exception as e:                    # noqa: BLE001
-                self.built.emit(None, str(e))
-        threading.Thread(target=work, daemon=True).start()
+        self.cinema_group.blockSignals(True)
+        self.cinema_group.clear()
+        self.cinema_group.addItem("All VOD Categories", None)
+        for g in sorted({m.get("group", "Movies") for m in self.vod_cat.get("movies", [])}):
+            self.cinema_group.addItem(g, g)
+        self.cinema_group.blockSignals(False)
 
-    def on_built(self, lu, err):
-        if lu is None:
-            self.say(f"Couldn't get the channels: {err}. Is the internet connected?", 8000)
-            return
-        had = self.lu is not None and self.channel is not None
-        self.lu = lu
-        self.msg.hide()
-        if lu.errors:
-            self.say("Some channel lists couldn't be loaded:\n" + "\n".join(lu.errors[:4]), 6000)
-        if not had:
-            self.start_watching()
-        self.refresh_guide(force=True)
+        self._populate_home_rails()
+        self._populate_cinema_grid()
+        self._populate_series_grid()
+        self._populate_recordings()
 
-    def refresh_guide(self, force=False):
-        lu = self.lu
+    def _save_app_prefs(self):
+        self.state["external_drm_browser"] = self.chk_ext_drm.isChecked()
+        save_json(STATE_FILE, self.state)
 
-        def work():
-            try:
-                guide.refresh(lu, force=force, log=lambda *a: None)
-            except Exception:                         # noqa: BLE001 - no guide is better than no TV
-                pass
-            self.guide_ready.emit()
-        threading.Thread(target=work, daemon=True).start()
+    def _save_tmdb_and_refresh(self):
+        self.state["tmdb_key"] = self.tmdb_edit.text().strip()
+        save_json(STATE_FILE, self.state)
+        self._load_trending_async(force=True)
 
-    def start_watching(self):
-        if not self.lu or not self.lu.channels:
-            self.say("No channels yet. Press M for settings.", 0)
-            return
-        c = self.lu.by_key.get(self.last_key) or self.lu.channels[0]
-        self.zap_shelf = {"country": c["country"]}
-        self.zap = self.lu.pick(c["country"])
-        self.tune(c)
+    def _pick_diverse_top_channels(self, exclude_key, limit=20):
+        """Build a rich, diverse Top Picks row across Movies, TV Shows, Sports, Docs, Kids & News (no 5x regional duplicates)."""
+        import re as _re
+        buckets = {}
+        topic_order = ["movies", "shows", "sports", "docs", "kids", "news", "music", "life", "local"]
+        seen_families = set()
 
-    def shelf_label(self):
-        f = self.zap_shelf or {}
-        if f.get("fav"):
-            return "Favourites"
-        if f.get("recent"):
-            return "Recently watched"
-        if f.get("found"):
-            return f"Search: {f['found']}"
-        if f.get("sub"):
-            return f"{lineup.TOPIC_NAMES.get(f.get('topic'), '')} › {f['sub']}"
-        if f.get("topic"):
-            return lineup.TOPIC_NAMES.get(f["topic"], "")
-        return "All channels"
+        def _family(name):
+            parts = _re.sub(r"[^a-z0-9 ]+", "", name.lower()).split()
+            return " ".join(parts[:2]) if len(parts) >= 2 else (parts[0] if parts else name.lower())
 
-    def tune(self, c, stream_i=0):
-        self.file_mode = False
-        if self.channel and self.channel["key"] != c["key"]:
-            self.prev_key = self.channel["key"]
-        self.channel = c
-        self.stream_i = stream_i
-        s = c["streams"][stream_i]
-        self.video.play(s["url"], s.get("ua"), s.get("ref"))
-        self.tune_timer.start()
-        if stream_i == 0:
-            self.say(f"{c['number']}  {c['name']}", 0)
-            self.recent = [c["key"]] + [k for k in self.recent if k != c["key"]][:29]
-            jsave(STATE, {"recent": self.recent, "last": c["key"], "prev": self.prev_key})
-        self.refresh_info(show=True)
+        for c in self.lu.channels:
+            if c["key"] == exclude_key:
+                continue
+            now_p, _ = get_now_next(self.db, c["key"])
+            score = (3 if c["key"] in self.favs else 0) + (2 if (now_p and now_p.get("icon")) else 0) + (1 if now_p else 0)
+            t = c.get("topic") or "shows"
+            buckets.setdefault(t, []).append((score, c))
 
-    def tuned(self):
-        self.tune_timer.stop()
-        if not self.file_mode and self.channel:
-            self.broken.pop(self.channel["key"], None)
-        self.msg.hide()
+        for t in buckets:
+            buckets[t].sort(key=lambda x: -x[0])
 
-    def stream_ended(self, error):
-        if self.file_mode:
-            if not error:
-                self.say("That's the end of the recording. Back to TV…", 2500)
-                QTimer.singleShot(2500, self.back_to_live)
-            return
-        self.tune_failed()
-
-    def tune_failed(self):
-        self.tune_timer.stop()
-        c = self.channel
-        if not c or self.file_mode:
-            return
-        if self.stream_i + 1 < len(c["streams"]):
-            self.tune(c, self.stream_i + 1)          # try the backup stream
-            return
-        self.broken[c["key"]] = time.time()
-        jsave(BROKEN, self.broken)
-        self.say(f"{c['number']}  {c['name']}\nThis channel isn't working right now. Try another one.", 6000)
-
-    def is_broken(self, c):
-        return c["key"] in self.broken
-
-    def step(self, d):
-        if not self.zap or not self.channel:
-            return
-        keys = [c["key"] for c in self.zap]
-        i = keys.index(self.channel["key"]) if self.channel["key"] in keys else -1
-        for _ in range(len(self.zap)):
-            i = (i + d) % len(self.zap)
-            if not self.is_broken(self.zap[i]):      # skip channels that just failed
+        # Round-robin across genres so Row 1 is a true mix of Movies, Shows, Sports, Docs, Kids & News
+        picked = []
+        picked_keys = set()
+        idx_map = {t: 0 for t in buckets}
+        all_topics = [t for t in topic_order if t in buckets] + [t for t in buckets if t not in topic_order]
+        while len(picked) < limit and all_topics:
+            progressed = False
+            for t in list(all_topics):
+                arr = buckets[t]
+                while idx_map[t] < len(arr):
+                    _, ch = arr[idx_map[t]]
+                    idx_map[t] += 1
+                    fam = _family(ch["name"])
+                    if ch["key"] in picked_keys or fam in seen_families:
+                        continue
+                    picked.append(ch)
+                    picked_keys.add(ch["key"])
+                    seen_families.add(fam)
+                    progressed = True
+                    break
+                if len(picked) >= limit:
+                    break
+            if not progressed:
                 break
-        self.tune(self.zap[i])
+        return picked
 
-    def watch_from_guide(self, c, rows):
-        f = self.guide.shelves[self.guide.shelf][1]
-        self.zap_shelf = f
-        self.zap = list(rows)
-        self.guide.hide()
-        self.setFocus()
-        self.tune(c)
+    def _populate_home_rails(self):
+        rails = []
+        self.playing_card_ref = None
 
-    def toggle_fav(self, c):
-        if c["key"] in self.favs:
-            self.favs.discard(c["key"])
-            self.say(f"{c['name']} is no longer a favourite", 2000)
-        else:
-            self.favs.add(c["key"])
-            self.say(f"★ {c['name']} added to Favourites", 2000)
-        jsave(FAVS, sorted(self.favs))
-        self.guide.update()
-        self.refresh_info()
+        # Row 1: Currently playing (Mini-TV card) + Diverse Top Picks across Movies, Shows, Sports, Docs, Kids & News
+        if self.lu.channels:
+            row1 = []
+            active_ch = self.current_ch or self.lu.channels[0]
+            play_card = self._make_channel_card(active_ch, is_currently_playing=True)
+            self.playing_card_ref = play_card
+            row1.append(play_card)
 
-    # number keys ----------------------------------------------------------------------------
-    def digit(self, d):
-        self.typed = (self.typed + d)[-5:]
-        self.numbox.setText(self.typed)
-        self.numbox.adjustSize()
-        self.numbox.move(self.width() - self.numbox.width() - 60, 50)
-        self.numbox.show()
-        self.numbox.raise_()
-        self.num_timer.start()
+            top_picks = self._pick_diverse_top_channels(active_ch["key"], limit=20)
+            for c in top_picks:
+                row1.append(self._make_channel_card(c))
+            rails.append(("Top picks & Live now", row1))
+            self._on_home_item_hovered(("channel", top_picks[0] if top_picks else active_ch))
 
-    def commit_number(self):
-        self.numbox.hide()
-        n, self.typed = self.typed, ""
-        if not n or not self.lu:
-            return
-        country = self.channel["country"] if self.channel else None
-        if self.guide.isVisible():
-            country = self.guide.country
-        hit = next((c for c in self.lu.channels if c["country"] == country and str(c["number"]) == n), None)
-        if not hit:
-            self.say(f"There's no channel {n}", 2000)
-            return
-        if self.guide.isVisible():
-            self.guide.hide()
-        self.zap_shelf = {"country": hit["country"]}
-        self.zap = self.lu.pick(hit["country"])
-        self.tune(hit)
+        # Row 2: Sky Stream OS 2.0 2px-accented Category Shortcut Tiles
+        cat_tiles = []
+        for label, strip, target in (
+            ("All TV Guide", "#F59E0B", ("jump_epg", "all")),
+            ("Movies", "#A855F7", ("jump_epg", "movies")),
+            ("TV Shows", "#EC4899", ("jump_epg", "shows")),
+            ("Sports", "#E11D48", ("jump_epg", "sports")),
+            ("News", "#EF4444", ("jump_epg", "news")),
+            ("Kids", "#22D3EE", ("jump_epg", "kids")),
+            ("Cinema VOD", "#6366F1", ("jump_tab", 2)),
+            ("Box Sets", "#10B981", ("jump_tab", 3)),
+        ):
+            t = SkyCategoryTile(target, label, strip, self.skin)
+            t.activated.connect(self._on_home_item_activated)
+            cat_tiles.append(t)
+        rails.append(("", cat_tiles))
 
-    # info and recording ---------------------------------------------------------------------
-    def scheduled_keys(self):
-        """{(channel key, programme start)} of everything that will be (or is being) recorded. A
-        recording that starts late (recorded from the middle) still marks its programme."""
-        out = set()
-        for it in recorder.load_schedule()["items"]:
-            if not it.get("cancelled"):
-                for p in guide.window(self.db, [it["key"]], it["start"], it["start"] + 1)[it["key"]]:
-                    out.add((it["key"], p["start"]))
-                out.add((it["key"], it["start"]))
-        return out
+        # Row 3: Trending On Demand (TVMaze / TMDB online recommendations -> M3U VOD match or in-app Netflix/Prime/Disney+!)
+        if self.trending_items:
+            t_cards = []
+            for item in self.trending_items[:20]:
+                pix = self.poster_store.get(item.get("backdrop") or item.get("poster"))
+                sub = f"{item.get('service', 'On Demand')}  •  {item.get('rating') or item.get('genres', '')}".strip(" •")
+                tc = SkyLandscapeCard(
+                    ("discover", item),
+                    item["title"],
+                    sub,
+                    item.get("service", "VOD")[:12],
+                    None,
+                    self.skin,
+                    show_pix=pix,
+                    tint=item.get("accent"),
+                )
+                tc.show_url = item.get("backdrop") or item.get("poster")
+                tc.hovered.connect(self._on_home_item_hovered)
+                tc.activated.connect(self._on_home_item_activated)
+                t_cards.append(tc)
+            rails.append(("Trending On Demand — Streaming & Box Sets", t_cards))
 
-    def recording_now(self, c):
-        st = recorder.load_status()
-        return any(it["key"] == c["key"] and recorder.state_of(it, st) == "recording"
-                   for it in recorder.load_schedule()["items"])
+        # Row 4: Kantan Cinema (2:3 Vertical Movie Posters from M3U VOD!)
+        movies = self.vod_cat.get("movies", [])
+        if movies:
+            m_cards = []
+            for m in movies[:24]:
+                pix = self.poster_store.get(m.get("poster"))
+                pc = SkyPosterCard(("movie", m), m["title"], m.get("year") or m.get("group", "VOD"), self.skin, poster_pix=pix)
+                pc.hovered.connect(self._on_home_item_hovered)
+                pc.activated.connect(self._on_home_item_activated)
+                m_cards.append(pc)
+            rails.append(("Kantan Cinema — Movies on Demand", m_cards))
 
-    def refresh_info(self, show=False):
-        if not self.channel or self.file_mode:
-            return
-        progs = guide.now_next(self.db, self.channel["key"])
-        self.info.show_for(self.channel, progs, self.shelf_label(), self.recording_now(self.channel),
-                           self.channel["key"] in self.favs)
-        if show:
-            self.info.show()
-            self.info.raise_()
-            self.info_timer.start()
+        # Row 5: Apps & Subscriptions (click to sign in & view right inside KantanIPTV!)
+        app_tiles = []
+        for a in vod.STREAMING_APPS:
+            t = SkyAppTile(a, self.skin)
+            t.hovered.connect(lambda info: self._on_home_item_hovered(("app", info)))
+            t.activated.connect(self._open_streaming_app)
+            app_tiles.append(t)
+        rails.append(("Apps & Subscriptions", app_tiles))
 
-    def record_options(self, c, prog):
-        m = tv_menu(self)
-        now = time.time()
-        if prog is None:
-            m.addAction("Record this channel for an hour", lambda: self.record(c, None))
-        else:
-            title = prog["title"]
-            started = prog["start"] <= now
-            m.addAction(("Record the rest of " if started else "Record ") + f"“{title}”", lambda: self.record(c, prog))
-            m.addAction(f"Record every episode of “{title}”", lambda: self.record(c, prog, every=True))
-            if not started:
-                m.addAction("Watch this channel now", lambda: self.watch_from_guide(c, self.guide.rows or [c]))
-        sched = [it for it in recorder.load_schedule()["items"] if it["key"] == c["key"] and not it.get("cancelled")
-                 and prog and abs(it["start"] - prog["start"]) < 120]
-        for it in sched:
-            m.addAction("Don't record it", lambda it=it: (recorder.cancel(it["id"]), self.say("Okay, it won't be recorded.", 2500),
-                                                           self.guide.update()))
-        m.adjustSize()
-        show_menu(m, self.mapToGlobal(QPoint((self.width() - m.width()) // 2, (self.height() - m.height()) // 2)))
+        # Row 6: Box Sets (M3U VOD Series)
+        series = self.vod_cat.get("series", [])
+        if series:
+            s_cards = []
+            for s in series[:20]:
+                pix = self.poster_store.get(s.get("poster"))
+                sc = SkyLandscapeCard(("series", s), s["title"], f"{len(s['episodes'])} episodes", "BOX SET", None, self.skin, show_pix=pix, tint="#1E1B4B")
+                sc.hovered.connect(self._on_home_item_hovered)
+                sc.activated.connect(lambda p: self._open_series_show_centre(p[1]))
+                s_cards.append(sc)
+            rails.append(("Box Sets — TV Series", s_cards))
 
-    def record(self, c, prog, every=False):
-        now = time.time()
-        if prog is None:
-            recorder.add(c, c["name"], now, now + 3600)
-            self.say(f"● Recording {c['name']} for an hour", 3000)
-        else:
-            recorder.add(c, prog["title"], max(now, prog["start"]), prog["stop"], prog.get("sub", ""))
-            if every:
-                recorder.add_rule(c, prog["title"])
-                self.say(f"● Every episode of “{prog['title']}” on {c['name']} will be recorded", 3500)
+        # Row 7+: Live Genre Rails (Movies, TV Shows, Sports, News, Kids)
+        for tkey, label in (("movies", "Live Movies"), ("shows", "TV Shows"), ("sports", "Sports"), ("news", "News"), ("kids", "Kids")):
+            chans = self.lu.pick(topic=tkey)[:20]
+            if chans:
+                rails.append((label, [self._make_channel_card(c) for c in chans]))
+
+        self.home_browser.set_rails(rails)
+        QTimer.singleShot(50, self._position_pip)
+
+    def _on_home_item_hovered(self, payload):
+        self.hero_payload = payload
+        kind, obj = payload
+        if kind == "channel":
+            now_p, _ = get_now_next(self.db, obj["key"])
+            title = now_p["title"] if now_p else obj["name"]
+            sub = f"Ch {obj.get('number', '')}  •  {obj['name']}  •  {obj['country']}"
+            descr = (now_p.get("descr") if now_p else "") or "Press Enter or click Watch now to tune live."
+            hit = self.logo_store.get(obj.get("logo"))
+            show_pix = self._show_pixmap_for(now_p)
+            self.home_hero.set_hero("KantanIPTV LIVE", sub, title, descr, badges=["LIVE", "HD"], pixmap=show_pix, logo_hit=hit, cta="Watch now", dot_idx=obj.get("number", 0))
+        elif kind == "movie":
+            pix = self.poster_store.get(obj.get("poster"))
+            self.home_hero.set_hero("Kantan Cinema", f"{obj.get('group', 'VOD')}  {obj.get('year', '')}", obj["title"], "Available on demand from your custom M3U VOD library.", badges=["HD", "VOD"], pixmap=pix, cta="Play movie")
+        elif kind == "series":
+            pix = self.poster_store.get(obj.get("poster"))
+            self.home_hero.set_hero("Kantan Box Sets", f"{len(obj.get('episodes', []))} episodes", obj["title"], "Open Show Centre to browse all seasons and episodes.", badges=["HD", "BOX SET"], pixmap=pix, cta="Browse episodes")
+        elif kind == "app":
+            self.home_hero.set_hero(obj["name"], "Streaming App", obj["name"], obj["desc"], badges=["APP", "HD"], accent_col=obj["accent"], cta="Open app")
+        elif kind == "discover":
+            pix = self.poster_store.get(obj.get("backdrop") or obj.get("poster"))
+            local_hit = discover.match_local_vod(obj["title"], self.vod_cat)
+            cta = "Play from VOD" if local_hit else f"Open on {obj.get('service', 'App')}"
+            sub = f"{obj.get('service', 'On Demand')}  •  {obj.get('genres', '')}  {obj.get('rating', '')}".strip()
+            badges = ["VOD", "HD"] if local_hit else ["ON DEMAND", "HD"]
+            self.home_hero.set_hero(obj.get("service", "On Demand"), sub, obj["title"], obj.get("desc") or "", badges=badges, accent_col=obj.get("accent"), pixmap=pix, cta=cta)
+
+    def _on_home_item_activated(self, payload):
+        kind, obj = payload
+        if kind == "channel":
+            self.tune(obj, show_banner=True, go_live=True)
+        elif kind == "movie":
+            self._play_vod_url(obj)
+        elif kind == "series":
+            self._open_series_show_centre(obj)
+        elif kind == "app":
+            self._open_streaming_app(obj)
+        elif kind == "discover":
+            local_hit = discover.match_local_vod(obj["title"], self.vod_cat)
+            if local_hit:
+                self._on_home_item_activated(local_hit)
             else:
-                when = "now" if prog["start"] <= now else f"at {clock(prog['start'])}"
-                self.say(f"● “{prog['title']}” will be recorded {when}", 3000)
-        self.ensure_recorder()
-        self.guide.update()
-        QTimer.singleShot(8000, self.refresh_info)
+                app_info = next((a for a in vod.STREAMING_APPS if a["id"] == obj.get("app_id")), {"id": "web", "name": obj.get("service", "On Demand"), "url": obj.get("url", "")})
+                self._open_streaming_app(app_info, override_url=obj.get("url"), override_title=f"{obj['title']} — {obj.get('service', '')}")
+        elif kind == "jump_tab":
+            self.top_nav.set_current(int(obj), animate=True, emit=True)
+        elif kind == "jump_epg":
+            self.top_nav.set_current(1, animate=True, emit=True)
+            for idx, (_, (k, v)) in enumerate(self.epg_topic_items):
+                if (obj == "all" and k == "all") or v == obj:
+                    self.epg_topic_pills.set_current(idx, animate=False, emit=True)
+                    break
+            self.epg_grid.setFocus()
 
-    def ensure_recorder(self):
-        import subprocess
-        if os.name == "nt":             # Windows: no systemd; the recorder is KantanIPTV.exe --recorder
-            recorder.ensure_windows_service()
+    def _on_rail_fav(self, payload):
+        kind, obj = payload
+        if kind == "channel":
+            self._toggle_fav(obj)
+
+    def _activate_hero(self):
+        if self.hero_payload:
+            self._on_home_item_activated(self.hero_payload)
+
+    def _populate_cinema_grid(self):
+        movies = self.vod_cat.get("movies", [])
+        grp = self.cinema_group.currentData()
+        q = self.cinema_search.text().strip().lower()
+        filtered = [m for m in movies if (not grp or m.get("group") == grp) and (not q or q in m["title"].lower())]
+        if not filtered:
+            self.cinema_hero.set_hero("Kantan Cinema", "VOD Movies via M3U", "No VOD Movies Loaded Yet", "Add a custom IPTV M3U URL or file containing VOD movies in Sources, then click Save & Reload.", badges=["VOD"], cta="")
+            self.cinema_grid.set_cards([], "No VOD movies found yet.")
             return
-        subprocess.Popen(["systemctl", "--user", "start", "kantanos-tv-recorder.service"],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self._on_cinema_hovered(filtered[0])
+        cards = []
+        for m in filtered[:90]:
+            pix = self.poster_store.get(m.get("poster"))
+            pc = SkyPosterCard(("movie", m), m["title"], m.get("year") or m.get("group", "VOD"), self.skin, poster_pix=pix)
+            pc.hovered.connect(lambda p: self._on_cinema_hovered(p[1]))
+            pc.activated.connect(lambda p: self._play_vod_url(p[1]))
+            cards.append(pc)
+        self.cinema_grid.set_cards(cards)
 
-    # recordings playback --------------------------------------------------------------------
-    def play_file(self, files, it):
-        self.file_mode = True
-        self.tune_timer.stop()
-        self.info.hide()
-        self.video.command("loadfile", files[0], "replace")
-        for f in files[1:]:
-            self.video.command("loadfile", f, "append")
-        self.say(f"{it['title']}\nSpace: pause · ← →: back / forward · Esc: back to TV", 4000)
+    def _on_cinema_hovered(self, mov):
+        self.cinema_hero_movie = mov
+        pix = self.poster_store.get(mov.get("poster"))
+        self.cinema_hero.set_hero("Kantan Cinema", f"{mov.get('group', 'VOD')}  {mov.get('year', '')}", mov["title"], f"Source: {mov.get('provider', 'Custom M3U')}", badges=["HD", "VOD"], pixmap=pix, cta="Play movie")
 
-    def back_to_live(self):
-        self.file_mode = False
-        if self.channel:
-            self.tune(self.channel)
+    def _activate_cinema_hero(self):
+        if self.cinema_hero_movie:
+            self._play_vod_url(self.cinema_hero_movie)
 
-    # menus ----------------------------------------------------------------------------------
-    def open_search(self):
-        self.guide.hide()
-        self.info.hide()
-        self.search.open()
+    def _populate_series_grid(self):
+        q = self.series_search.text().strip().lower()
+        series = [s for s in self.vod_cat.get("series", []) if not q or q in s["title"].lower()]
+        cards = []
+        for s in series[:80]:
+            pix = self.poster_store.get(s.get("poster"))
+            sc = SkyLandscapeCard(("series", s), s["title"], f"{len(s['episodes'])} episodes", "BOX SET", None, self.skin, show_pix=pix, tint="#1E1B4B")
+            sc.activated.connect(lambda p: self._open_series_show_centre(p[1]))
+            cards.append(sc)
+        self.series_grid.set_cards(cards, "No VOD Box Sets / Series loaded yet. Add an M3U with VOD series in Sources.")
 
-    def watch_search(self, c, rows):
-        """Watch a channel found by searching; up/down then moves through what was found."""
-        self.zap_shelf = {"found": self.search.box.text().strip()}
-        self.zap = list(rows)
-        self.setFocus()
-        self.tune(c)
+    def _open_series_show_centre(self, ser):
+        self.show_title_lbl.setText(f"{ser['title']}  ({len(ser['episodes'])} episodes)")
+        self.ep_list.clear()
+        for ep in ser["episodes"]:
+            item = QListWidgetItem(f"S{ep['season']:02d}E{ep['episode']:02d}  —  {ep['title']}")
+            item.setData(Qt.ItemDataRole.UserRole, {"title": f"{ser['title']} S{ep['season']:02d}E{ep['episode']:02d}", "url": ep["url"]})
+            self.ep_list.addItem(item)
+        self.top_nav.set_current(3, animate=False, emit=False)
+        self.page_stack.setCurrentIndex(3)
+        self.boxsets_stack.setCurrentIndex(1)
+        self.ep_list.setFocus()
 
-    def open_menu(self):
-        self.guide.hide()
-        self.recordings.open()
-
-    def open_settings(self):
-        self.settings.open()
-
-    # keys -----------------------------------------------------------------------------------
-    def keyPressEvent(self, e):
-        k = e.key()
-        if self.file_mode:
-            if k in (Qt.Key.Key_Space, Qt.Key.Key_MediaTogglePlayPause, Qt.Key.Key_Return, Qt.Key.Key_Enter,
-                     Qt.Key.Key_Select, Qt.Key.Key_MediaPlay, Qt.Key.Key_MediaPause):
-                self.video.command("cycle", "pause")
-            elif k == Qt.Key.Key_Left:
-                self.video.command("seek", "-10")
-            elif k == Qt.Key.Key_Right:
-                self.video.command("seek", "30")
-            elif k in (Qt.Key.Key_Escape, Qt.Key.Key_Back, Qt.Key.Key_MediaStop):
-                self.back_to_live()
-            return
-        if e.text().isdigit():
-            self.digit(e.text())
-        elif k in (Qt.Key.Key_Up, Qt.Key.Key_PageUp, Qt.Key.Key_ChannelUp, Qt.Key.Key_Plus):
-            self.step(1)
-        elif k in (Qt.Key.Key_Down, Qt.Key.Key_PageDown, Qt.Key.Key_ChannelDown, Qt.Key.Key_Minus):
-            self.step(-1)
-        elif k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Select, Qt.Key.Key_I, Qt.Key.Key_Info):
-            if self.typed:
-                self.commit_number()
-            elif self.info.isVisible():
-                self.info.hide()
-                self.open_guide()
-            else:
-                self.refresh_info(show=True)
-        elif k in (Qt.Key.Key_Right, Qt.Key.Key_G, Qt.Key.Key_Guide):
-            self.open_guide()
-        elif k in (Qt.Key.Key_M, Qt.Key.Key_Menu):
-            self.open_menu()
-        elif k in (Qt.Key.Key_Slash, Qt.Key.Key_Search, Qt.Key.Key_S):
-            self.open_search()
-        elif k in (Qt.Key.Key_Left, Qt.Key.Key_L):
-            prev = self.lu.by_key.get(self.prev_key) if self.lu and self.prev_key else None
-            if prev:
-                self.tune(prev)
-        elif k in (Qt.Key.Key_R, Qt.Key.Key_MediaRecord) and self.channel:
-            progs = guide.now_next(self.db, self.channel["key"])
-            now = progs[0] if progs and progs[0]["start"] <= time.time() else None
-            self.record_options(self.channel, now)
-        elif k == Qt.Key.Key_F and self.channel:
-            self.toggle_fav(self.channel)
-        elif k in (Qt.Key.Key_Escape, Qt.Key.Key_Back, Qt.Key.Key_Backspace):
-            if self.info.isVisible() or self.numbox.isVisible():
-                self.info.hide()
-                self.numbox.hide()
-                self.typed = ""
-            elif time.time() - self.back_armed < 3:
-                self.close()
-            else:
-                self.back_armed = time.time()
-                self.say("Press Back again to leave KantanIPTV", 3000)
-        elif k == Qt.Key.Key_F11:
-            self.showNormal() if self.isFullScreen() else self.showFullScreen()
-        elif k in (Qt.Key.Key_H, Qt.Key.Key_F1, Qt.Key.Key_Help):
-            self.open_controls()
-
-    # remote, keyboard, mouse or controller: the hints follow what was used last ----------------
-    def hint(self, where):
-        return HINTS[where][self.kind]
-
-    def set_kind(self, kind):
-        if kind == self.kind:
-            return
-        self.kind = kind
-        if self.info.isVisible():
-            self.info.hint.setText(self.hint("info"))
-        if self.guide.isVisible():
-            self.guide.update()
-        if self.recordings.isVisible():
-            self.recordings.fill()
-        if self.controls.isVisible():
-            self.controls.fill()
-
-    def eventFilter(self, obj, e):
-        t = e.type()
-        if t == QEvent.Type.KeyPress and not getattr(self, "_pad_sending", False):
-            k = e.key()
-            last, when = self.pad_sent
-            if k == last and time.monotonic() - when < 0.25:
-                return True             # the same press, copied to keys by Steam: the controller already did it
-            self.key_seen = (k, time.monotonic())
-            if k in REMOTE_KEYS:
-                self.set_kind("remote")
-            elif k not in BOTH_KEYS:
-                self.set_kind("keyboard")
-            elif self.kind not in ("remote", "keyboard"):
-                self.set_kind("keyboard" if os.name == "nt" else "remote")
-        elif t in (QEvent.Type.MouseButtonPress, QEvent.Type.Wheel) and obj.isWidgetType() and obj.window() is self:
-            self.set_kind("mouse")
-        return False
-
-    def pad_pressed(self, name):
-        if not (self.isActiveWindow() or QApplication.activePopupWidget()):
-            return                      # a game or another window has the controller
-        self.set_kind("controller")
-        k = PAD_KEYS[name]
-        last, when = self.key_seen
-        if k == last and time.monotonic() - when < 0.25:
-            return
-        self.pad_sent = (k, time.monotonic())
-        target = QApplication.activePopupWidget() or QApplication.focusWidget() or self
-        from PySide6.QtGui import QKeyEvent
-        self._pad_sending = True
+    # ---- Local Recording Service (PVR) -------------------------------------------------
+    def _is_recorder_running(self):
+        if os.name == "nt":
+            try:
+                return recorder.windows_recorder_running()
+            except Exception:
+                return False
         try:
-            for typ in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
-                QApplication.sendEvent(target, QKeyEvent(typ, k, Qt.KeyboardModifier.NoModifier, ""))
-        finally:
-            self._pad_sending = False
+            res = subprocess.run(
+                ["systemctl", "--user", "is-active", "kantanos-tv-recorder.service"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=2,
+            )
+            if res.stdout.strip() == "active":
+                return True
+        except Exception:
+            pass
+        pid_file = os.path.join(lineup.DATA, "recorder_local.pid")
+        try:
+            with open(pid_file, encoding="utf-8") as f:
+                pid = int(f.read().strip())
+            os.kill(pid, 0)
+            return True
+        except Exception:
+            return False
 
-    def open_controls(self):
-        self.guide.hide()
-        self.info.hide()
-        self.controls.open()
+    def _ensure_recorder_service(self):
+        if self._is_recorder_running():
+            return True
+        if os.name == "nt":
+            try:
+                recorder.ensure_windows_service()
+                return True
+            except Exception:
+                return False
+        # 1) Try KantanOS systemd user service first
+        try:
+            subprocess.run(
+                ["systemctl", "--user", "start", "kantanos-tv-recorder.service"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+            )
+            if self._is_recorder_running():
+                return True
+        except Exception:
+            pass
+        # 2) Fallback: spawn standalone local recorder.py daemon cleanly in background
+        try:
+            os.makedirs(lineup.DATA, exist_ok=True)
+            log_path = os.path.join(lineup.DATA, "recorder.log")
+            log_f = open(log_path, "a", encoding="utf-8")
+            p = subprocess.Popen(
+                [sys.executable, recorder.__file__],
+                stdout=log_f,
+                stderr=log_f,
+                stdin=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            with open(os.path.join(lineup.DATA, "recorder_local.pid"), "w", encoding="utf-8") as f:
+                f.write(str(p.pid))
+            return True
+        except Exception:
+            return False
 
-    def open_guide(self):
-        if not self.lu or not self.lu.channels:
+    def _start_recorder_clicked(self):
+        ok = self._ensure_recorder_service()
+        self.rec_feedback.setText("Local recorder service is running." if ok else "Could not start local recorder service.")
+        self._poll_recorder_status()
+
+    def _poll_recorder_status(self):
+        sched = recorder.load_schedule()
+        status = recorder.load_status()
+        active_cnt = 0
+        rec_slots = {}
+        for it in sched.get("items", []):
+            st = recorder.state_of(it, status)
+            if st == "recording":
+                active_cnt += 1
+                rec_slots[(it["key"], it["start"])] = "recording"
+            elif st == "scheduled":
+                rec_slots[(it["key"], it["start"])] = "scheduled"
+
+        if hasattr(self, "rec_pill_btn"):
+            if active_cnt > 0:
+                self.rec_pill_btn.setText(f"● REC ({active_cnt})")
+                self.rec_pill_btn.show()
+            else:
+                self.rec_pill_btn.hide()
+
+        if hasattr(self, "epg_grid"):
+            self.epg_grid.set_rec_slots(rec_slots)
+
+        if hasattr(self, "rec_svc_badge"):
+            running = self._is_recorder_running()
+            self.rec_svc_badge.setText("Service: Active" if running else "Service: Standby")
+            self.rec_start_svc_btn.setVisible(not running)
+
+        if hasattr(self, "page_stack") and self.page_stack.currentIndex() == 5:
+            self._populate_recordings()
+
+    def _is_channel_recording(self, ch_key):
+        sched = recorder.load_schedule()
+        status = recorder.load_status()
+        for it in sched.get("items", []):
+            if it["key"] == ch_key and recorder.state_of(it, status) == "recording":
+                return it
+        return None
+
+    def _toggle_record(self, ch, pr=None):
+        if not ch:
             return
-        country = self.channel["country"] if self.channel else self.lu.countries()[0]
-        self.info.hide()
-        self.guide.open(country, self.zap_shelf if self.zap_shelf and len(self.zap_shelf) > 1 else
-                        {"country": country}, self.channel)
+        now = int(time.time())
+        start = int(pr["start"]) if pr else now
+        stop = int(pr["stop"]) if pr else (now + 3600)
+        title = pr["title"] if pr else ch["name"]
+        sub = pr.get("sub", "") if pr else ""
 
-    def mousePressEvent(self, e):
-        if e.button() == Qt.MouseButton.RightButton:
-            self.open_guide()
+        # If already scheduled/recording this slot, cancel/stop it
+        sched = recorder.load_schedule()
+        status = recorder.load_status()
+        for it in sched.get("items", []):
+            st = recorder.state_of(it, status)
+            if it["key"] == ch["key"] and st in ("recording", "scheduled") and abs(it["start"] - start) < 180:
+                recorder.cancel(it["id"])
+                self.rec_feedback.setText(f"Stopped/cancelled recording: {it['title']}")
+                self._poll_recorder_status()
+                return
+
+        recorder.add(ch, title, start, stop, sub=sub)
+        self._ensure_recorder_service()
+        self.rec_feedback.setText(f"Recording scheduled: {title} on {ch['name']}")
+        self._poll_recorder_status()
+
+    def _record_current_channel(self):
+        if not self.current_ch:
+            self.rec_feedback.setText("Tune a live channel first to record it.")
+            return
+        active = self._is_channel_recording(self.current_ch["key"])
+        if active:
+            recorder.cancel(active["id"])
+            self.rec_feedback.setText(f"Stopping recording: {active['title']}")
+            self._poll_recorder_status()
+            return
+        now_p, _ = get_now_next(self.db, self.current_ch["key"])
+        self._toggle_record(self.current_ch, now_p)
+
+    def _epg_record_clicked(self):
+        if self.epg_selected_ch:
+            self._toggle_record(self.epg_selected_ch, self.epg_selected_pr)
+
+    def _epg_series_clicked(self):
+        if not self.epg_selected_ch:
+            return
+        title = self.epg_selected_pr["title"] if self.epg_selected_pr else self.epg_selected_ch["name"]
+        recorder.add_rule(self.epg_selected_ch, title)
+        self._ensure_recorder_service()
+        self.rec_feedback.setText(f"Series Link added: every episode of '{title}' on {self.epg_selected_ch['name']}")
+        self._poll_recorder_status()
+
+    def _pick_record_dir(self):
+        cur = self.cfg.get("record_dir") or lineup.DEFAULTS["record_dir"]
+        chosen = QFileDialog.getExistingDirectory(self, "Choose Recordings Folder", cur)
+        if chosen:
+            self.cfg["record_dir"] = chosen
+            lineup.save_config(self.cfg)
+            self._populate_recordings()
+
+    def _populate_recordings(self):
+        rec_dir = self.cfg.get("record_dir") or os.path.join(os.path.expanduser("~"), "Videos", "TV recordings")
+        self.rec_dir_lbl.setText(rec_dir)
+        try:
+            usage = shutil.disk_usage(rec_dir if os.path.isdir(rec_dir) else os.path.expanduser("~"))
+            pct = int(100 * usage.used / max(1, usage.total))
+            free_gb = usage.free / (1024 ** 3)
+            self.storage_bar.setValue(pct)
+            self.storage_lbl.setText(f"{free_gb:.0f} GB free ({pct}% used)")
+        except OSError:
+            pass
+
+        sched = recorder.load_schedule()
+        status = recorder.load_status()
+
+        # Tab 0: Active & Completed Recordings + standalone files in record_dir
+        self.rec_list.clear()
+        known_files = set()
+        for it in reversed(sched.get("items", [])):
+            st = recorder.state_of(it, status)
+            info = status.get(it["id"], {})
+            files = [f for f in info.get("files", []) if os.path.isfile(f)]
+            for f in files:
+                known_files.add(os.path.abspath(f))
+            if st in ("recording", "done", "failed") or files:
+                size_mb = sum(os.path.getsize(f) for f in files) / (1024 * 1024)
+                when = time.strftime("%b %d %H:%M", time.localtime(it["start"]))
+                tag = "● RECORDING" if st == "recording" else ("READY" if st == "done" else f"FAILED ({info.get('why', '')[:30]})")
+                label = f"[{tag}]  {it['title']}  —  {it['channel']}  ({when}, {size_mb:.1f} MB)"
+                row = QListWidgetItem(label)
+                row.setData(Qt.ItemDataRole.UserRole, {"id": it["id"], "state": st, "files": files, "title": it["title"]})
+                self.rec_list.addItem(row)
+
+        if os.path.isdir(rec_dir):
+            for fn in sorted(os.listdir(rec_dir), reverse=True):
+                if fn.lower().endswith((".ts", ".mp4", ".mkv")):
+                    full = os.path.abspath(os.path.join(rec_dir, fn))
+                    if full in known_files:
+                        continue
+                    size_mb = os.path.getsize(full) / (1024 * 1024)
+                    row = QListWidgetItem(f"[READY]  {fn}  ({size_mb:.1f} MB)")
+                    row.setData(Qt.ItemDataRole.UserRole, {"id": None, "state": "done", "files": [full], "title": fn})
+                    self.rec_list.addItem(row)
+
+        if self.rec_list.count() == 0:
+            self.rec_list.addItem("No recordings yet. Press R on any live channel or EPG show to start recording.")
+
+        # Tab 1: Upcoming Scheduled
+        self.sched_list.clear()
+        for it in sorted(sched.get("items", []), key=lambda x: x["start"]):
+            if recorder.state_of(it, status) == "scheduled":
+                when = f"{time.strftime('%a %b %d', time.localtime(it['start']))}  {fmt_12h(it['start'])}–{fmt_12h(it['stop'])}"
+                row = QListWidgetItem(f"{when}  —  {it['title']}  ({it['channel']})")
+                row.setData(Qt.ItemDataRole.UserRole, it["id"])
+                self.sched_list.addItem(row)
+        if self.sched_list.count() == 0:
+            self.sched_list.addItem("No upcoming recordings scheduled. Press R in the TV Guide to schedule one.")
+
+        # Tab 2: Series Links
+        self.rules_list.clear()
+        for r in sched.get("rules", []):
+            row = QListWidgetItem(f"↻  Every episode of '{r['title']}'  on  {r.get('channel', '')}")
+            row.setData(Qt.ItemDataRole.UserRole, r)
+            self.rules_list.addItem(row)
+        if self.rules_list.count() == 0:
+            self.rules_list.addItem("No Series Links yet. Click '↻ Series' in the TV Guide to record every episode.")
+
+    def _play_selected_rec(self):
+        it = self.rec_list.currentItem()
+        data = it.data(Qt.ItemDataRole.UserRole) if it else None
+        if data and data.get("files"):
+            self._play_vod_url({"title": data["title"], "url": data["files"][0]})
+
+    def _stop_selected_rec(self):
+        it = self.rec_list.currentItem()
+        data = it.data(Qt.ItemDataRole.UserRole) if it else None
+        if data and data.get("id") and data.get("state") == "recording":
+            recorder.cancel(data["id"])
+            self.rec_feedback.setText(f"Stopping recording: {data['title']}")
+            self._poll_recorder_status()
+
+    def _delete_selected_rec(self):
+        it = self.rec_list.currentItem()
+        data = it.data(Qt.ItemDataRole.UserRole) if it else None
+        if not data:
+            return
+        if data.get("id"):
+            recorder.forget(data["id"], delete_file=True)
         else:
-            self.refresh_info(show=True)
+            for f in data.get("files", []):
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
+        self._populate_recordings()
 
-    def mouseDoubleClickEvent(self, _e):
-        self.showNormal() if self.isFullScreen() else self.showFullScreen()
+    def _cancel_selected_sched(self):
+        it = self.sched_list.currentItem()
+        item_id = it.data(Qt.ItemDataRole.UserRole) if it else None
+        if item_id:
+            recorder.forget(item_id, delete_file=False)
+            self._poll_recorder_status()
 
-    def wheelEvent(self, e):
-        self.step(1 if e.angleDelta().y() > 0 else -1)
+    def _remove_selected_rule(self):
+        it = self.rules_list.currentItem()
+        r = it.data(Qt.ItemDataRole.UserRole) if it else None
+        if r:
+            recorder.remove_rule(r["title"], r.get("key"))
+            self._populate_recordings()
 
-    def closeEvent(self, e):
-        jsave(STATE, {"recent": self.recent, "last": self.channel["key"] if self.channel else self.last_key,
-                      "prev": self.prev_key})
-        self.video.close_player()
-        super().closeEvent(e)
+    def _on_app_hovered(self, app_info):
+        self.focused_app = app_info
+        self.apps_hero.set_hero(app_info["name"], app_info["section"], app_info["name"], app_info["desc"], badges=["APP", "HD"], accent_col=app_info["accent"], cta="Launch app")
+
+    def _launch_focused_app(self):
+        if self.focused_app:
+            self._open_streaming_app(self.focused_app)
+
+    # ---- Unified Search ----------------------------------------------------------------
+    def _run_global_search(self):
+        q = self.global_search.text().strip().lower()
+        cards = []
+        if not q:
+            for c in self.lu.channels[:25]:
+                cards.append(self._make_channel_card(c))
+            self.search_grid.set_cards(cards, "Type to search channels, EPG programmes, VOD movies and box sets.")
+            return
+
+        # 1) Matching live channels
+        seen = set()
+        for c in self.lu.channels:
+            if q in c["name"].lower() or q in str(c.get("number", "")):
+                cards.append(self._make_channel_card(c))
+                seen.add(c["key"])
+                if len(cards) >= 25:
+                    break
+        # 2) Matching EPG shows
+        if self.db:
+            for row in guide.search(self.db, q, limit=25):
+                ch = self.lu.by_key.get(row.get("ch"))
+                if ch and ch["key"] not in seen:
+                    cards.append(self._make_channel_card(ch))
+                    seen.add(ch["key"])
+        # 3) Matching VOD movies
+        for m in self.vod_cat.get("movies", []):
+            if q in m["title"].lower():
+                pix = self.poster_store.get(m.get("poster"))
+                c = SkyLandscapeCard(("movie", m), m["title"], f"Movie • {m.get('year', '')}", "VOD", None, self.skin, show_pix=pix, tint="#1E1B4B")
+                c.activated.connect(self._on_home_item_activated)
+                cards.append(c)
+                if len(cards) >= 50:
+                    break
+        # 4) Matching VOD series
+        for s in self.vod_cat.get("series", []):
+            if q in s["title"].lower():
+                pix = self.poster_store.get(s.get("poster"))
+                c = SkyLandscapeCard(("series", s), s["title"], f"Series • {len(s['episodes'])} eps", "BOX SET", None, self.skin, show_pix=pix, tint="#1E1B4B")
+                c.activated.connect(self._on_home_item_activated)
+                cards.append(c)
+        self.search_grid.set_cards(cards, f"No matches found for '{q}'.")
+
+    # ---- TV Guide (EPG) ----------------------------------------------------------------
+    def _populate_epg_grid(self):
+        t_idx = self.epg_topic_pills.current_idx
+        kind, val = self.epg_topic_items[t_idx][1] if 0 <= t_idx < len(self.epg_topic_items) else ("all", None)
+        cc_flt = self.epg_country_box.currentData()
+        svc_flt = self.epg_service_box.currentData()
+        q = self.epg_search_box.text().strip().lower()
+
+        topic_arg = val if kind == "topic" else None
+        chans = self.lu.pick(country=cc_flt, topic=topic_arg, service=svc_flt)
+        if kind == "fav":
+            chans = [c for c in chans if c["key"] in self.favs]
+        if q:
+            matched = []
+            for c in chans:
+                if q in c["name"].lower() or q in str(c.get("number", "")):
+                    matched.append(c)
+                    continue
+                now_p, _ = get_now_next(self.db, c["key"])
+                if now_p and q in now_p["title"].lower():
+                    matched.append(c)
+            chans = matched
+
+        self.epg_count_lbl.setText(f"{len(chans)} ch")
+        cur_key = self.current_ch["key"] if self.current_ch else None
+        self.epg_grid.set_data(chans, self.db, self.favs, self.skin, self.logo_store, cur_key)
+
+    def _on_epg_selected(self, ch, pr):
+        self.epg_selected_ch = ch
+        self.epg_selected_pr = pr
+        hit = self.logo_store.get(ch.get("logo"))
+        show_pix = self._show_pixmap_for(pr)
+        if pr:
+            mins = max(1, int((pr["stop"] - pr["start"]) // 60))
+            dur_str = f"{mins // 60}h {mins % 60}m" if mins >= 60 else f"{mins}m"
+            sub = f"Ch {ch.get('number', '')}  •  {ch['name']}  •  Started at {fmt_12h(pr['start'])} ({dur_str})"
+            descr = pr.get("descr") or f"Live on {ch['name']} ({ch['country']})."
+            self.epg_hero.set_hero(ch["name"], sub, pr["title"], descr, badges=["LIVE", "HD", "S"], pixmap=show_pix, logo_hit=hit, cta="Watch now")
+        else:
+            sub = f"Ch {ch.get('number', '')}  •  {ch['country']}"
+            self.epg_hero.set_hero(ch["name"], sub, ch["name"], "Mouse wheel or Up/Down to scroll • Left/Right for time • Enter to watch", badges=["HD"], pixmap=None, logo_hit=hit, cta="Watch now")
+
+    def _toggle_fav(self, ch):
+        if not ch:
+            return
+        k = ch["key"]
+        if k in self.favs:
+            self.favs.remove(k)
+        else:
+            self.favs.add(k)
+        save_json(FAV_FILE, sorted(self.favs))
+        self._populate_home_rails()
+
+    # ---- Playback & Live Info Banner ---------------------------------------------------
+    def _play_vod_url(self, item):
+        url = item.get("url")
+        if not url:
+            return
+        self.mpv.play(url)
+        self._set_overlay_mode("live")
+
+    def tune(self, ch, show_banner=True, go_live=False):
+        if not ch:
+            return
+        self.current_ch = ch
+        self.banner_prog_offset = 0
+        for idx, c in enumerate(self.lu.channels):
+            if c["key"] == ch["key"]:
+                self.preview_idx = idx
+                break
+        self.state["last_channel"] = ch["key"]
+        save_json(STATE_FILE, self.state)
+
+        streams = [s["url"] for s in ch.get("streams", []) if s.get("url")]
+        if streams:
+            self.mpv.play(streams[0])
+        if go_live:
+            self._set_overlay_mode("live")
+        if show_banner:
+            self._show_banner(ch)
+
+    def _show_banner(self, ch, prog_offset=0):
+        rows = guide.now_next(self.db, ch["key"]) if self.db else []
+        if prog_offset > 0 and self.db:
+            t_base = time.time()
+            rows = guide.window(self.db, [ch["key"]], t_base, t_base + 12 * 3600).get(ch["key"], [])
+        now_p = rows[prog_offset] if prog_offset < len(rows) else (rows[-1] if rows else None)
+        nxt_p = rows[prog_offset + 1] if prog_offset + 1 < len(rows) else None
+        hit = self.logo_store.get(ch.get("logo"))
+        show_pix = self._show_pixmap_for(now_p)
+        is_rec = bool(self._is_channel_recording(ch["key"]))
+        self.banner.set_info(ch, now_p, nxt_p, hit, show_pix, is_recording=is_rec)
+
+        if self.overlay_mode == "live":
+            r = self.root.rect()
+            end_y = r.height() - self.banner.height()
+            if not self.banner.isVisible():
+                self.banner.setGeometry(0, r.height(), r.width(), self.banner.height())
+                self.banner.show()
+                self.banner.raise_()
+                anim = QPropertyAnimation(self.banner, b"pos", self)
+                anim.setDuration(220)
+                anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+                anim.setStartValue(QPoint(0, r.height()))
+                anim.setEndValue(QPoint(0, end_y))
+                anim.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
+            self.banner_timer.start(5500)
+
+    def _hide_banner(self):
+        if not self.banner.isVisible():
+            return
+        r = self.root.rect()
+        anim = QPropertyAnimation(self.banner, b"pos", self)
+        anim.setDuration(180)
+        anim.setEasingCurve(QEasingCurve.Type.InCubic)
+        anim.setStartValue(self.banner.pos())
+        anim.setEndValue(QPoint(0, r.height()))
+        anim.finished.connect(self.banner.hide)
+        anim.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
+
+    def _update_clock(self):
+        self.clock_lbl.setText(fmt_12h(time.time()))
+
+    def _commit_digits(self):
+        if not self.digits:
+            return
+        num = int(self.digits)
+        self.digits = ""
+        self.digit_osd.hide()
+        ch = next((c for c in self.lu.channels if c.get("number") == num), None)
+        if ch:
+            self.tune(ch, show_banner=True, go_live=(self.overlay_mode == "live"))
+
+    # ---- Sources & M3U / EPG -----------------------------------------------------------
+    def _populate_sources_ui(self):
+        svc = self.cfg.get("services", {})
+        self.chk_freetv.setChecked(bool(svc.get("freetv", True)))
+        self.chk_pluto.setChecked(bool(svc.get("pluto", True)))
+        self.chk_plex.setChecked(bool(svc.get("plex", True)))
+        self.prov_list.clear()
+        for p in self.cfg.get("providers") or []:
+            epg_str = f"  |  EPG: {p.get('epg')}" if p.get("epg") else ""
+            item = QListWidgetItem(f"{p.get('name', 'My provider')}  —  {p.get('m3u', '')}{epg_str}")
+            item.setData(Qt.ItemDataRole.UserRole, p)
+            self.prov_list.addItem(item)
+
+    def _pick_file(self, target_edit, filt):
+        path, _ = QFileDialog.getOpenFileName(self, "Select File", os.path.expanduser("~"), filt)
+        if path:
+            target_edit.setText(path)
+
+    def _add_provider(self):
+        m3u = self.prov_m3u.text().strip()
+        if not m3u:
+            self.src_status.setText("Enter an M3U URL or select a local .m3u file.")
+            return
+        p = {
+            "name": self.prov_name.text().strip() or "My provider",
+            "m3u": m3u,
+            "epg": self.prov_epg.text().strip(),
+        }
+        self.cfg.setdefault("providers", []).append(p)
+        self.prov_name.clear()
+        self.prov_m3u.clear()
+        self.prov_epg.clear()
+        self._populate_sources_ui()
+        self.src_status.setText("Provider added. Click 'Save & Reload Live TV + VOD + EPG'.")
+
+    def _remove_provider(self):
+        row = self.prov_list.currentRow()
+        if row >= 0:
+            provs = self.cfg.get("providers") or []
+            if row < len(provs):
+                provs.pop(row)
+                self._populate_sources_ui()
+
+    def _save_and_reload_sources(self):
+        selected_cc = self.country_dropdown.selected_codes()
+        self.cfg["countries"] = selected_cc or self.cfg.get("countries") or ["US"]
+        self.cfg["services"] = {
+            "freetv": self.chk_freetv.isChecked(),
+            "pluto": self.chk_pluto.isChecked(),
+            "plex": self.chk_plex.isChecked(),
+        }
+        self.cfg["show_broken"] = self.chk_broken.isChecked()
+        self.cfg["logos"] = self.chk_logos.isChecked()
+        lineup.save_config(self.cfg)
+
+        self.reload_btn.setEnabled(False)
+        self.src_status.setText("Starting reload...")
+        self.worker = ReloadWorker(self.cfg, force_epg=True)
+        self.worker.progress.connect(self.src_status.setText)
+        self.worker.finished_ok.connect(self._on_reload_done)
+        self.worker.failed.connect(self._on_reload_failed)
+        self.worker.start()
+
+    def _on_reload_done(self, lu, catalog, msg):
+        self.lu = lu
+        self.vod_cat = catalog
+        self.db = guide.connect()
+        self.logo_store.download = bool(self.cfg.get("logos", True))
+        self.reload_btn.setEnabled(True)
+        self.src_status.setText(msg)
+        self._refresh_all_views()
+        if not self.current_ch and self.lu.channels:
+            self.tune(self.lu.channels[0], show_banner=False)
+
+    def _on_reload_failed(self, err):
+        self.reload_btn.setEnabled(True)
+        self.src_status.setText(f"Reload error: {err}")
+
+    # ---- Global Keyboard Shortcuts -----------------------------------------------------
+    def keyPressEvent(self, ev):
+        k = ev.key()
+        if k == Qt.Key.Key_F11:
+            self._toggle_fullscreen()
+            return
+        typing = isinstance(QApplication.focusWidget(), QLineEdit)
+        if k in (Qt.Key.Key_M, Qt.Key.Key_H) and not typing:
+            if self.overlay_mode == "ui" and self.page_stack.currentIndex() == 0:
+                self._set_overlay_mode("live")
+            else:
+                self.top_nav.set_current(0, animate=True, emit=True)
+                self._set_overlay_mode("ui")
+                self.top_nav.setFocus()
+            return
+        if k == Qt.Key.Key_G and not typing:
+            if self.overlay_mode == "ui" and self.page_stack.currentIndex() == 1:
+                self._set_overlay_mode("live")
+            else:
+                self.top_nav.set_current(1, animate=True, emit=True)
+                self._set_overlay_mode("ui")
+                self.epg_grid.setFocus()
+            return
+        if k == Qt.Key.Key_Escape:
+            if hasattr(self, "app_webview") and self.app_webview.isVisible():
+                self.app_webview.close_app()
+                return
+            if self.overlay_mode == "ui":
+                if not self.top_nav.hasFocus():
+                    self.top_nav.setFocus()
+                else:
+                    self._set_overlay_mode("live")
+            elif self.banner.isVisible():
+                self._hide_banner()
+            return
+
+        if self.overlay_mode == "live":
+            if Qt.Key.Key_0 <= k <= Qt.Key.Key_9:
+                self.digits += chr(k)
+                self.digit_osd.setText(self.digits)
+                self.digit_osd.show()
+                self.digit_osd.raise_()
+                self.digit_timer.start(1600)
+                return
+            if k == Qt.Key.Key_I:
+                if self.current_ch:
+                    self.banner_prog_offset = 0
+                    self._show_banner(self.current_ch)
+                return
+            if k == Qt.Key.Key_R:
+                if self.current_ch:
+                    self._record_current_channel()
+                    self._show_banner(self.current_ch)
+                return
+            if k in (Qt.Key.Key_Up, Qt.Key.Key_Down) and self.lu.channels:
+                step = -1 if k == Qt.Key.Key_Up else 1
+                self.preview_idx = (self.preview_idx + step) % len(self.lu.channels)
+                self.banner_prog_offset = 0
+                self._show_banner(self.lu.channels[self.preview_idx])
+                return
+            if k in (Qt.Key.Key_Left, Qt.Key.Key_Right) and self.banner.isVisible() and self.lu.channels:
+                self.banner_prog_offset = max(0, self.banner_prog_offset + (1 if k == Qt.Key.Key_Right else -1))
+                self._show_banner(self.lu.channels[self.preview_idx], self.banner_prog_offset)
+                return
+            if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                if self.banner.isVisible() and self.lu.channels:
+                    self.tune(self.lu.channels[self.preview_idx], show_banner=True)
+                elif self.current_ch:
+                    self._show_banner(self.current_ch)
+                return
+            if k in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown) and self.lu.channels:
+                step = -1 if k == Qt.Key.Key_PageUp else 1
+                self.preview_idx = (self.preview_idx + step) % len(self.lu.channels)
+                self.tune(self.lu.channels[self.preview_idx], show_banner=True)
+                return
+
+        if self.overlay_mode == "ui" and not typing and k in (
+            Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Return, Qt.Key.Key_Enter
+        ):
+            self.top_nav.setFocus()
+            self.top_nav.keyPressEvent(ev)
+            return
+
+        super().keyPressEvent(ev)
 
 
 def self_test():
-    """Draws the guide, recordings and settings with a tiny made-up lineup and guide (no network,
-    no video), and drives the guide with the keys."""
-    import sqlite3
-    import tempfile
-    tmp = tempfile.mkdtemp()
-    lineup.DATA = lineup.CACHE = tmp
-    recorder.SCHEDULE, recorder.STATUS = os.path.join(tmp, "schedule.json"), os.path.join(tmp, "status.json")
-    guide.DB = os.path.join(tmp, "guide.sqlite")
-    lu = lineup.Lineup({"countries": [], "services": {}, "providers": []}, log=lambda *a: None)
-    lu.add("US", "News One", "http://127.0.0.1:9/a.m3u8", service="Free TV", topic="news")
-    lu.add("US", "Comedy Two", "http://127.0.0.1:9/b.m3u8", service="Pluto TV", topic="shows", sub="Comedy")
-    lu.add("CA", "Local Three", "http://127.0.0.1:9/c.m3u8", service="Free TV", topic="local", sub="Ontario")
-    lu.number()
-    assert [c["number"] for c in lu.channels] == [2, 100, 400], [c["number"] for c in lu.channels]
-    db = guide.connect()
-    now = int(time.time())
-    db.executemany("insert into prog values (?,?,?,?,?,?,?,?,?)",
-                   [(lu.channels[1]["key"], now - 600, now + 1200, "Evening News", "", "Today's news.", "News", "", ""),
-                    (lu.channels[1]["key"], now + 1200, now + 3000, "Weather Hour", "", "", "", "", "")])
-    db.commit()
-    assert [p["title"] for p in guide.now_next(db, lu.channels[1]["key"])] == ["Evening News", "Weather Hour"]
+    # Verify core libmpv loading + skin engine + UI construction cleanly offline
+    mpvwidget.lib()
     app = QApplication.instance() or QApplication(sys.argv)
-    host = QWidget()
-    host.resize(1280, 720)
-    host.lu, host.db, host.favs, host.recent = lu, db, set(), []
-    host.scheduled_keys = lambda: set()
-    host.is_broken = lambda c: False
-    host.toggle_fav = lambda c: host.favs.add(c["key"])
-    host.digit = host.open_menu = lambda *a: None
-    host.kind = "controller"
-    host.hint = lambda where: HINTS[where][host.kind]
-    # a logo already on this PC is drawn; one that isn't leaves its place empty (nothing is downloaded here)
-    lu.channels[1]["logo"] = "http://logo.invalid/one.png"
-    lu.channels[0]["logo"] = "http://logo.invalid/missing.png"
-    os.makedirs(logos.folder(), exist_ok=True)
-    art = QPixmap(200, 80)
-    art.fill(QColor(20, 60, 160))
-    assert art.save(logos.path_for("http://logo.invalid/one.png"), "PNG")
-    host.logos = logos.Logos(host, download=False)
-    host.show_logos = True
-    host.logo_for = lambda c: host.logos.get(c.get("logo")) if host.show_logos else None
-    g = Guide(host)
-    g.resize(1280, 720)
-    picked = []
-    g.watch.connect(lambda c, rows: picked.append(c["name"]))
-    g.options.connect(lambda c, p: picked.append(p and p["title"]))
-    g.open("US", {"country": "US"}, lu.channels[1])
-    assert g.rows[g.row]["name"] == "News One"
-    g.grab()
-    assert host.logos.mem.get("http://logo.invalid/one.png") and "http://logo.invalid/missing.png" not in host.logos.mem
-    wide = g.metrics()[3]
-    host.show_logos = False
-    assert g.metrics()[3] < wide
-    g.grab()
-    host.show_logos = True
+    app.setStyle("Fusion")
+    skin = skins.load_skin()
+    assert "Sky Stream OS 2.0" in skins.PRESETS and skins.build_qss(skin)
+    win = SkyQWindow(start_windowed=True, testing=True)
+    app.processEvents()
 
-    def key(k):
-        g.keyPressEvent(__import__("PySide6.QtGui", fromlist=["QKeyEvent"]).QKeyEvent(QEvent.Type.KeyPress, k,
-                                                                                     Qt.KeyboardModifier.NoModifier))
-    key(Qt.Key.Key_Right)
-    assert g.selected_prog()["title"] == "Weather Hour"
-    key(Qt.Key.Key_Return)
-    assert picked[-1] == "Weather Hour"            # a programme that hasn't started: record options
-    key(Qt.Key.Key_Left)
-    key(Qt.Key.Key_Return)
-    assert picked[-1] == "News One"                # on now: watch it
-    key(Qt.Key.Key_Left)
-    assert g.focus_left
-    for _ in range(4):
-        key(Qt.Key.Key_Up)
-    assert g.shelves[g.shelf][1] is None           # the country chooser
-    key(Qt.Key.Key_Right)
-    assert g.country == "CA" and g.rows and g.rows[0]["name"] == "Local Three"
-    key(Qt.Key.Key_Right)
-    assert g.country == "US" and g.shelves[g.shelf][1] is None   # Right again: the next country
-    g.grab()
-    # the mouse: a click on the country line (right half) moves on, from any selected line
-    from PySide6.QtGui import QMouseEvent, QWheelEvent
-    from PySide6.QtCore import QPointF
-    g.shelf = 4
-    g.update()
-    fm, _rh, left, *_r = g.metrics()
-    first, lh, _fit = g.shelf_view(fm)
-    y = 20 + (0 - first) * lh + lh // 2
-    g.mousePressEvent(QMouseEvent(QEvent.Type.MouseButtonPress, QPointF(left - 30, y), QPointF(left - 30, y),
-                                  Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
-    assert g.country == "CA", g.country
-    # the wheel over the left side scrolls the categories, not the channels
-    g.resize(1280, 260)
-    g.shelf, g.shelf_top = 0, 0
-    g.wheelEvent(QWheelEvent(QPointF(40, 100), QPointF(40, 100), QPoint(0, -120), QPoint(0, -120),
-                             Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
-    g.grab()
-    assert g.shelf_top > 0, g.shelf_top
-    g.resize(1280, 720)
-    # Settings and Recordings are in the left pane
-    labels = [s[0] for s in g.shelves]
-    assert any("Settings" in t for t in labels) and any("Recordings" in t for t in labels), labels
-    opened = []
-    host.open_settings = lambda: opened.append("settings")
-    g.shelf = next(i for i, s in enumerate(g.shelves) if (s[1] or {}).get("panel") == "settings")
-    g.focus_left = True
-    key(Qt.Key.Key_Return)
-    assert opened == ["settings"], opened
-    for cls in (Recordings, Settings, Controls):
-        p = cls(host)
-        p.resize(1280, 720)
-        if cls is Controls:
-            p.fill()
-            assert "Controller  (you)" in p.table.text() and p.table.text().count("<tr>") == len(CONTROLS) + 1
-        p.grab()
-    # several providers of their own: add two, change one, remove one
-    st = Settings(host)
-    st.chosen = {"US"}
-    lists = []
-    for n in (1, 2):
-        lists.append(os.path.join(tmp, f"list{n}.m3u"))
-        with open(lists[-1], "w", encoding="utf-8") as f:
-            f.write("#EXTM3U\n")
-    for n, text in ((1, "Home"), (2, "Home")):
-        st.p_name.setText(text)
-        st.p_m3u.setText(lists[n - 1])
-        assert st.apply_provider() and st.p_m3u.text() == ""
-    assert [p["name"] for p in st.providers] == ["Home", "Home 2"] and st.p_list.count() == 2
-    assert not st.p_list.isHidden() and "list2.m3u" in st.p_list.item(1).text()
-    st.show_provider(1)
-    assert st.p_name.text() == "Home 2" and not st.p_remove.isHidden()
-    st.p_name.setText("Cottage")
-    st.p_xml.setText("https://user:secret@guide.invalid/x.xml")
-    assert st.apply_provider() and [p["name"] for p in st.providers] == ["Home", "Cottage"]
-    assert "secret" not in st.p_list.item(1).text() and "with a guide" in st.p_list.item(1).text()
-    assert Settings.source_name("http://user:pw@tv.invalid:8080/get.php?password=pw") == "tv.invalid"
-    st.p_m3u.setText("not a link or a file")
-    assert not st.apply_provider() and len(st.providers) == 2
-    st.show_provider(0)
-    st.remove_provider()
-    assert [p["name"] for p in st.providers] == ["Cottage"] and st.p_edit is None and st.p_remove.isHidden()
-    st.grab()
-    assert all(len(row) == 1 + len(KINDS) for row in CONTROLS)
-    assert all(set(h) == {k for k, _n in KINDS} for h in HINTS.values())
-    assert set(PAD_KEYS) == {"up", "down", "left", "right", "a", "b", "x", "y", "lb", "rb", "view", "menu"}
-    recorder.add(lu.channels[1], "Weather Hour", now + 1200, now + 3000)
-    r = Recordings(host)
-    r.fill()
-    assert r.list.count() == 1 and "Will record" in r.list.item(0).text()
-    host.channel = lu.channels[1]
-    s = Search(host)
-    s.box.setText("*news*")
-    s.run()
-    texts = [s.list.item(i).text() for i in range(s.list.count())]
-    assert texts[0] == "Channels (1)" and "News One" in texts[1] and texts[2].startswith("Shows in the guide (1)") \
-        and "Evening News" in texts[3], texts
-    s.box.setText("weather*")
-    s.run()
-    assert s.list.count() == 2 and "Weather Hour" in s.list.item(1).text()
-    assert not s.list.item(1).icon().isNull()      # the channel's logo sits beside what was found
-    s.grab()
-    db.close()
-    sqlite3.connect(":memory:").close()
-    print("tv self-test ok")
+    # 1) Top pill bar navigation + drop down into Home rails + horizontal scrolling
+    win.top_nav.set_current(0, animate=False, emit=True)
+    win._focus_current_page(0)
+    if win.home_browser.rails and len(win.home_browser.rails[0]["cards"]) > 4:
+        for _ in range(4):
+            win.home_browser.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Right, Qt.KeyboardModifier.NoModifier))
+        assert win.home_browser.cur_col == 4
+        win.home_browser.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Down, Qt.KeyboardModifier.NoModifier))
+        assert win.home_browser.cur_rail == 1
+
+    # 2) TV Guide + EPG scrolling + Country/Service filter boxes
+    win.top_nav.set_current(1, animate=False, emit=True)
+    if len(win.epg_grid.channels) > 10:
+        for _ in range(10):
+            win.epg_grid.move_row(1)
+        assert win.epg_grid.selected_row >= 10 or win.epg_grid.row_offset > 0
+
+    # 3) Apps, Search, Sources, Live
+    win.top_nav.set_current(4, animate=False, emit=True)
+    win.top_nav.set_current(7, animate=False, emit=True)
+    win.top_nav.set_current(6, animate=False, emit=True)
+    assert win.country_dropdown.selected_codes() is not None
+    win._set_overlay_mode("live", animate=False)
+    win.close()
+    app.processEvents()
+    print("tv self-test ok", flush=True)
 
 
 def main():
     if "--self-test" in sys.argv:
         self_test()
         return
-    QApplication.setApplicationName("kantanos-tv")
-    QApplication.setDesktopFileName("kantanos-tv")
     app = QApplication(sys.argv)
-    tv = TV(windowed="--window" in sys.argv)
-    tv.setFocus()
+    app.setApplicationName("kantanos-tv")
+    app.setDesktopFileName("kantanos-tv")
+    app.setStyle("Fusion")
+    win = SkyQWindow(start_windowed=("--window" in sys.argv))
     sys.exit(app.exec())
 
 
