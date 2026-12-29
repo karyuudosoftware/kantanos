@@ -389,11 +389,54 @@ class PosterStore(QObject):
             self.threads.append(t)
             t.start()
 
+    @staticmethod
+    def _sniff_format(data):
+        head = bytes(data[:64])
+        if head.startswith(b"\xff\xd8\xff"):
+            return b"jpeg"
+        if head.startswith(b"\x89PNG\r\n\x1a\n"):
+            return b"png"
+        if head.startswith(b"RIFF") and head[8:12] == b"WEBP":
+            return b"webp"
+        if head.startswith((b"GIF87a", b"GIF89a")):
+            return b"gif"
+        if head.startswith(b"BM"):
+            return b"bmp"
+        if len(head) >= 12 and head[4:8] == b"ftyp" and head[8:12] in (b"avif", b"avis", b"mif1"):
+            return b"avif"
+        return b""
+
     def _fetch_image(self, url):
+        import tempfile
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QImageReader
+
         req = urllib.request.Request(url, headers={"User-Agent": lineup.UA, "Accept": "image/*"})
         with urllib.request.urlopen(req, timeout=15) as r:
             data = r.read(12 * 1024 * 1024)
-        img = QImage.fromData(data)
+        if not data:
+            return None
+        fmt = self._sniff_format(data)
+        if not fmt:
+            return None
+        # Decode via a temp file path with explicit format (QImageReader(path, fmt)) instead of
+        # QImage.fromData(data): in PySide6 6.12+, QImage.fromData() holds the Python GIL while
+        # locking Qt's global image-handler mutex, which can AB-BA deadlock concurrent decoders.
+        os.makedirs(POSTER_DIR, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix="poster_", dir=POSTER_DIR)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            reader = QImageReader(tmp_path, fmt)
+            size = reader.size()
+            if size.isValid() and size.width() > 1920:
+                reader.setScaledSize(size.scaled(1920, 1080, Qt.AspectRatioMode.KeepAspectRatio))
+            img = reader.read()
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
         return None if img.isNull() else img
 
     def _work(self):

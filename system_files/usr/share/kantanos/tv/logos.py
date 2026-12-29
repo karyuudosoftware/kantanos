@@ -9,11 +9,12 @@ Only channels that are actually shown get their logo fetched.
 import collections
 import hashlib
 import os
+import tempfile
 import threading
 import time
 import urllib.request
 
-from PySide6.QtCore import QBuffer, QByteArray, QObject, QSize, Qt, Signal
+from PySide6.QtCore import QBuffer, QObject, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QImageReader, QPixmap
 
 import lineup
@@ -34,16 +35,55 @@ def path_for(url):
     return os.path.join(folder(), hashlib.sha1(url.encode()).hexdigest()[:20] + ".png")
 
 
+def _sniff_format(data):
+    """Identify standard web image formats from magic bytes so Qt never probes exotic plugins (like kimg_raw) on HTML 404s."""
+    head = bytes(data[:64])
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return b"png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return b"jpeg"
+    if head.startswith(b"RIFF") and head[8:12] == b"WEBP":
+        return b"webp"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return b"gif"
+    if head.startswith(b"BM"):
+        return b"bmp"
+    if head.startswith(b"\x00\x00\x01\x00"):
+        return b"ico"
+    if len(head) >= 12 and head[4:8] == b"ftyp" and head[8:12] in (b"avif", b"avis", b"mif1"):
+        return b"avif"
+    low = head.lstrip().lower()
+    if low.startswith(b"<svg") or (low.startswith(b"<?xml") and b"<svg" in bytes(data[:512]).lower()):
+        return b"svg"
+    return b""
+
+
 def shrink(data):
-    """Picture bytes (PNG, JPEG, WebP, SVG, ...) -> a QImage that fits BOX, or None."""
-    buf = QBuffer()
-    buf.setData(QByteArray(data))
-    buf.open(QBuffer.OpenModeFlag.ReadOnly)
-    reader = QImageReader(buf)
-    size = reader.size()
-    if size.isValid() and (size.width() > BOX.width() or size.height() > BOX.height() or reader.format() == b"svg"):
-        reader.setScaledSize(size.scaled(BOX, Qt.AspectRatioMode.KeepAspectRatio))
-    img = reader.read()
+    """Picture bytes (PNG, JPEG, WebP, SVG, ...) -> a QImage that fits BOX, or None.
+
+    Decodes via a temp file path (pure C++ QFile inside QImageReader) with an explicit sniffed format
+    rather than a Python-wrapped QBuffer, preventing Qt imageformat plugins from re-entering Shiboken
+    or probing unrelated plugins while holding Qt's global image-handler mutex.
+    """
+    if not data:
+        return None
+    fmt = _sniff_format(data)
+    if not fmt:
+        return None
+    fd, tmp_path = tempfile.mkstemp(prefix="kantan_logo_")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        reader = QImageReader(tmp_path, fmt)
+        size = reader.size()
+        if size.isValid() and (size.width() > BOX.width() or size.height() > BOX.height() or fmt == b"svg"):
+            reader.setScaledSize(size.scaled(BOX, Qt.AspectRatioMode.KeepAspectRatio))
+        img = reader.read()
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
     if img.isNull():
         return None
     if img.width() > BOX.width() or img.height() > BOX.height():
@@ -126,7 +166,10 @@ class Logos(QObject):
                 self.fetch(url)
             except Exception:                   # noqa: BLE001 - a logo is never worth a crash
                 pass
-            self.ready.emit(url)
+            try:
+                self.ready.emit(url)
+            except RuntimeError:
+                return
 
     def fetch(self, url):
         path = path_for(url)
