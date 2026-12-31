@@ -267,3 +267,19 @@ kantan-firewall STATE="status":
             echo "Change with: ujust kantan-firewall strict   or   ujust kantan-firewall open"
             ;;
     esac
+
+# Bluetooth adapters: "status" (list adapters and which are on/off) or "window" (choose which to use)
+kantan-bluetooth ACTION="status":
+    #!/usr/bin/bash
+    case "{{ ACTION }}" in
+        window) nohup setsid /usr/libexec/kantanos/bluetooth-adapter >/dev/null 2>&1 & ;;
+        *)
+            /usr/libexec/kantanos/bluetooth-adapter-apply status | jq -r '
+                if (.adapters | length) == 0 then
+                    "No Bluetooth adapters found."
+                else
+                    .adapters[] | "  \(.name) [\(.id)]: \(if .enabled then "on" else "off" end)\(if .default then " (default)" else "" end)"
+                end'
+            echo "Change these in the app menu → Bluetooth adapters, or: ujust kantan-bluetooth window"
+            ;;
+    esac

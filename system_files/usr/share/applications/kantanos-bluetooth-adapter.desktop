@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Bluetooth adapters
+Comment=Choose which Bluetooth adapter to use, or turn off built-in Bluetooth when using a USB adapter
+Exec=/usr/libexec/kantanos/bluetooth-adapter
+Icon=preferences-system-bluetooth
+Categories=Settings;HardwareSettings;
+Keywords=bluetooth;adapter;dongle;usb;radio;internal;controller;headphones;range;

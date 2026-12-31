@@ -202,6 +202,8 @@ doc += screen("Tools", "Disk space and system helpers", "".join([
            "nohup setsid /usr/libexec/kantanos/cloud-folders >&/dev/null"),
     action("printers", "Add a printer or scanner", "Find a printer or scanner on Wi-Fi or USB, set it up with one click and print a test page.",
            "nohup setsid /usr/libexec/kantanos/printer-setup >&/dev/null"),
+    action("bluetooth", "Bluetooth adapters", "If you plugged in a USB Bluetooth adapter (for example on an extension cable for better range), turn off the built-in Bluetooth here so controllers, headphones and keyboards use the USB adapter instead. Wi-Fi is not affected.",
+           "nohup setsid /usr/libexec/kantanos/bluetooth-adapter >&/dev/null"),
     action("virusscan", "Scan Downloads for viruses", "Checks your Downloads folder with ClamAV. To check anything else, right-click it in Files and choose Scan for viruses.",
            "nohup setsid /usr/libexec/kantanos/virus-scan >&/dev/null"),
     action("viruswatch", "Check new downloads for viruses", "Off unless you turn it on. Each time something finishes downloading it is checked with ClamAV, and you only hear about it when a virus is found. Each check briefly uses about 1 GB of memory, which can slow down an older PC. Here you can turn it on or off.",

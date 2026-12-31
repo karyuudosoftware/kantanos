@@ -487,6 +487,11 @@ screens:
         description: "Find a printer or scanner on Wi-Fi or USB, set it up with one click and print a test page."
         default: false
         script: "nohup setsid /usr/libexec/kantanos/printer-setup >&/dev/null"
+      - id: "bluetooth"
+        title: "Bluetooth adapters"
+        description: "If you plugged in a USB Bluetooth adapter (for example on an extension cable for better range), turn off the built-in Bluetooth here so controllers, headphones and keyboards use the USB adapter instead. Wi-Fi is not affected."
+        default: false
+        script: "nohup setsid /usr/libexec/kantanos/bluetooth-adapter >&/dev/null"
       - id: "virusscan"
         title: "Scan Downloads for viruses"
         description: "Checks your Downloads folder with ClamAV. To check anything else, right-click it in Files and choose Scan for viruses."

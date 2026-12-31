@@ -1,0 +1,44 @@
+#!/usr/bin/python3 -I
+"""KantanOS Bluetooth adapters: the privileged helper (pkexec from the window, or ujust).
+
+  bluetooth-adapter-apply status     list Bluetooth adapters as JSON (anyone)
+  bluetooth-adapter-apply set        read {"disabled": ["vvvv:pppp", ...]} from stdin and apply (root)
+"""
+import json
+import os
+import sys
+
+sys.path.insert(0, "/usr/share/kantanos/bluetooth")
+import adapters  # noqa: E402
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if cmd == "status":
+        print(json.dumps(adapters.status_report()))
+        return 0
+    if cmd != "set":
+        print("usage: bluetooth-adapter-apply status | set", file=sys.stderr)
+        return 2
+    if os.geteuid() != 0:
+        print("This needs the PC's password: open Bluetooth adapters from the app menu.", file=sys.stderr)
+        return 1
+    try:
+        payload = json.loads(sys.stdin.read(65536))
+    except ValueError:
+        print("Those Bluetooth adapter settings couldn't be read.", file=sys.stderr)
+        return 2
+    if not isinstance(payload, dict) or not isinstance(payload.get("disabled"), list):
+        print("Those Bluetooth adapter settings couldn't be read.", file=sys.stderr)
+        return 2
+    try:
+        report = adapters.apply_disabled(payload["disabled"])
+    except (ValueError, OSError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    print(json.dumps(report))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

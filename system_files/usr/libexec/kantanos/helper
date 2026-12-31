@@ -105,6 +105,11 @@ FIXES = {
         "why": "Fixes a controller, headphones or keyboard that won't connect.",
         "undo": "Nothing changes permanently. Asks for the admin password.",
         "cmd": ["pkexec", "systemctl", "restart", "bluetooth.service"]},
+    "choose-bluetooth": {
+        "title": "Choose which Bluetooth adapter to use",
+        "why": "Opens Bluetooth adapters, where you can turn off built-in Bluetooth so a plugged-in USB Bluetooth adapter is used instead (for better range). Wi-Fi stays on.",
+        "undo": "You can turn the built-in adapter back on in the same window at any time.",
+        "cmd": ["/usr/libexec/kantanos/bluetooth-adapter"], "background": True},
     "repair-apps": {
         "title": "Repair installed apps",
         "why": "Fixes apps that won't start after an interrupted install or update: checks every app's files and downloads damaged ones again, then installs app updates.",
@@ -152,6 +157,7 @@ KEYWORDS = [
     (r"sound|audio|speaker|hdmi|receiver|volume|crackl|mute", ["restart-sound"]),
     (r"internet|network|wi-?fi|online|connect", ["restart-network"]),
     (r"dock|top bar|panel|taskbar|desktop|icons? (are )?gone", ["restart-desktop", "reset-dock"]),
+    (r"bluetooth.*(dongle|adapter|usb|range|internal|built-?in|two|switch)|usb bluetooth|bluetooth dongle", ["choose-bluetooth", "restart-bluetooth"]),
     (r"bluetooth|controller|headphone|earbud", ["restart-bluetooth"]),
     (r"space|full|storage|disk", ["free-space"]),
     (r"frozen|freez|not respond|stuck|hang", ["force-quit"]),
@@ -517,6 +523,7 @@ FIX_TOPICS = {
     "restart-sound": r"sound|audio|speaker|hdmi|receiver|volume|crackl|mute|pipewire|wireplumber|microphone|\bmic\b",
     "restart-network": r"internet|network|wi-?fi|online|connect|NetworkManager|dns|offline",
     "restart-bluetooth": r"bluetooth|bluez|controller|headphone|earbud|pair",
+    "choose-bluetooth": r"bluetooth|bluez|dongle|adapter|range|controller|headphone|earbud|pair",
     "restart-desktop": r"dock|top bar|panel|taskbar|desktop|plasmashell|icons? (are )?gone",
     "reset-dock": r"dock|taskbar|icons? (are )?gone",
     "free-space": r"space|full|storage|disk",

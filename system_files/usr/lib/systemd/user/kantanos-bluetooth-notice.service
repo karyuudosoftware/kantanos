@@ -1,0 +1,10 @@
+[Unit]
+Description=Offer to choose a Bluetooth adapter when two or more are active
+Documentation=file:///usr/libexec/kantanos/bluetooth-adapter
+After=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/kantanos/bluetooth-adapter --notify-if-multiple
+TimeoutStartSec=90
+Nice=5

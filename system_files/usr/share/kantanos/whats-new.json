@@ -1,5 +1,10 @@
 [
   {
+    "id": "2026-12-31-bluetooth-adapters",
+    "title": "Choose which Bluetooth adapter to use",
+    "text": "If you plug in a USB Bluetooth adapter (for example on an extension cable for better range), open Bluetooth adapters from the app menu or KantanOS Tools to turn off the built-in Bluetooth radio with one click — without affecting Wi-Fi. When two Bluetooth adapters are connected at once, KantanOS also offers a gentle notification so you can pick the one you want."
+  },
+  {
     "id": "2026-12-26-darling-macos-nightlies",
     "title": "Mac apps (Experimental): official Darling nightly builds",
     "text": "KantanOS now includes an opt-in Mac apps helper (kantan-macos) that installs and verifies official Darling nightly builds from downloads.darlinghq.org into /opt/darling and checks daily for newer nightlies once you set it up."

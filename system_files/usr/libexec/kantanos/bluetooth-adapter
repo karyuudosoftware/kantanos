@@ -1,0 +1,481 @@
+#!/usr/bin/python3
+"""KantanOS: Choose which Bluetooth adapter this PC uses.
+
+Lists every Bluetooth radio on the PC — including ones that are turned off — so a person
+using a USB Bluetooth adapter on an extension cable for better range can turn off the
+built-in Bluetooth radio without affecting Wi-Fi, and turn it back on anytime.
+
+  bluetooth-adapter                      open the window
+  bluetooth-adapter --notify-if-multiple offer a one-click notification if 2+ adapters are active
+  bluetooth-adapter --self-test          prints "ok" (for image checks)
+"""
+import json
+import os
+import pwd
+import subprocess
+import sys
+import time
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+for _cand in (
+    "/usr/share/kantanos/bluetooth",
+    os.path.normpath(os.path.join(_HERE, "..", "..", "share", "kantanos", "bluetooth")),
+):
+    if os.path.isdir(_cand) and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+import adapters  # noqa: E402
+
+TITLE = "Bluetooth adapters"
+APPLY = "/usr/libexec/kantanos/bluetooth-adapter-apply"
+SELF = "/usr/libexec/kantanos/bluetooth-adapter"
+NOTICE_STATE = os.path.join(
+    os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
+    "kantanos",
+    "bluetooth-notice.json",
+)
+
+
+def _load_notice_state(path=NOTICE_STATE):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+            return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_notice_state(data, path=NOTICE_STATE):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=1)
+    except OSError:
+        pass
+
+
+def _notifications_ready():
+    try:
+        r = subprocess.run(
+            [
+                "gdbus", "call", "--session",
+                "--dest", "org.freedesktop.DBus",
+                "--object-path", "/org/freedesktop/DBus",
+                "--method", "org.freedesktop.DBus.NameHasOwner",
+                "org.freedesktop.Notifications",
+            ],
+            capture_output=True, text=True, timeout=2,
+        )
+        return "true" in (r.stdout or "").lower()
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def notify_if_multiple(sys_root="/sys", etc_root="/etc", state_path=NOTICE_STATE):
+    """Show a gentle notification when 2+ controllable Bluetooth adapters are active at once."""
+    try:
+        if pwd.getpwuid(os.getuid()).pw_name == "plasma-setup":
+            return 0
+    except KeyError:
+        pass
+
+    found = adapters.discover_adapters(sys_root=sys_root, etc_root=etc_root, probe_bluez=False)
+    active = [a for a in found if a["enabled"] and a["controllable"]]
+    if len(active) < 2:
+        return 0
+
+    sig = sorted(a["id"] for a in active)
+    state = _load_notice_state(state_path)
+    if sig in (state.get("dismissed") or []):
+        return 0
+
+    # Wait briefly if the desktop session is still starting up after sign-in
+    deadline = time.monotonic() + 20.0
+    while not _notifications_ready() and time.monotonic() < deadline:
+        time.sleep(1.0)
+    if not _notifications_ready():
+        return 0
+
+    count_word = "Two" if len(active) == 2 else str(len(active))
+    title = f"{count_word} Bluetooth adapters are connected"
+    body = (
+        "If you plugged in a USB Bluetooth adapter for better range, "
+        "you can turn off the built-in one so devices use the USB adapter instead."
+    )
+    try:
+        r = subprocess.run(
+            [
+                "notify-send",
+                "--app-name=KantanOS",
+                "--icon=preferences-system-bluetooth",
+                "--urgency=normal",
+                "--expire-time=60000",
+                "--action=choose=Choose adapter",
+                "--action=later=Not now",
+                "--action=never=Don't ask again",
+                title,
+                body,
+            ],
+            capture_output=True, text=True, timeout=70,
+        )
+        choice = (r.stdout or "").strip()
+    except (OSError, subprocess.SubprocessError):
+        return 0
+
+    if choice == "choose":
+        try:
+            subprocess.Popen(
+                ["systemd-run", "--user", "--collect", "--quiet", SELF],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            pass
+    elif choice == "never":
+        dismissed = list(state.get("dismissed") or [])
+        if sig not in dismissed:
+            dismissed.append(sig)
+        state["dismissed"] = dismissed[-10:]
+        _save_notice_state(state, state_path)
+    return 0
+
+
+def _build_window_class():
+    from PySide6.QtCore import QProcess, Qt
+    from PySide6.QtGui import QFont, QIcon
+    from PySide6.QtWidgets import (
+        QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton,
+        QScrollArea, QVBoxLayout, QWidget,
+    )
+
+    class Window(QWidget):
+        def __init__(self, sys_root="/sys", etc_root="/etc", usb_ids_path="/usr/share/hwdata/usb.ids", probe_bluez=None):
+            super().__init__()
+            self.sys_root = sys_root
+            self.etc_root = etc_root
+            self.usb_ids_path = usb_ids_path
+            self.probe_bluez = probe_bluez
+            self.proc = None
+            self.adapters_list = []
+            self.initial_disabled = set()
+            self.boxes = {}
+
+            self.setWindowTitle(TITLE)
+            self.setWindowIcon(
+                QIcon.fromTheme("preferences-system-bluetooth", QIcon.fromTheme("bluetooth-active"))
+            )
+            f = self.font()
+            f.setPointSizeF(max(f.pointSizeF() * 1.2, 12))
+            self.setFont(f)
+            self.resize(740, 560)
+
+            outer = QVBoxLayout(self)
+            outer.setContentsMargins(0, 0, 0, 0)
+
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.NoFrame)
+            outer.addWidget(scroll, 1)
+
+            page = QWidget()
+            scroll.setWidget(page)
+            self.page_layout = QVBoxLayout(page)
+            self.page_layout.setContentsMargins(28, 24, 28, 12)
+            self.page_layout.setSpacing(12)
+
+            title = QLabel(TITLE)
+            tf = QFont(f)
+            tf.setPointSizeF(f.pointSizeF() * 1.5)
+            tf.setBold(True)
+            title.setFont(tf)
+            self.page_layout.addWidget(title)
+
+            intro = self._note(
+                "Choose which Bluetooth adapters this PC uses. If you plugged in a USB Bluetooth "
+                "adapter on an extension cable for better range, turn off the built-in one so your "
+                "controllers, headphones and keyboards connect to the USB adapter instead. "
+                "Your Wi-Fi is not affected."
+            )
+            self.page_layout.addWidget(intro)
+
+            self.cards_host = QWidget()
+            self.cards_layout = QVBoxLayout(self.cards_host)
+            self.cards_layout.setContentsMargins(0, 4, 0, 4)
+            self.cards_layout.setSpacing(10)
+            self.page_layout.addWidget(self.cards_host)
+
+            self.warning = QLabel("")
+            self.warning.setWordWrap(True)
+            self.warning.setFont(self._bold(f))
+            self.warning.hide()
+            self.page_layout.addWidget(self.warning)
+
+            self.hint = self._note(
+                "Tip: When you switch to a different adapter, devices you already paired to the "
+                "old adapter will need to be paired again."
+            )
+            self.page_layout.addWidget(self.hint)
+            self.page_layout.addStretch(1)
+
+            bar = QHBoxLayout()
+            bar.setContentsMargins(28, 8, 28, 18)
+            self.refresh_btn = QPushButton(QIcon.fromTheme("view-refresh"), "Refresh")
+            self.refresh_btn.clicked.connect(self.reload_adapters)
+            bar.addWidget(self.refresh_btn)
+
+            self.message = QLabel("")
+            self.message.setWordWrap(True)
+            bar.addWidget(self.message, 1)
+
+            self.save_btn = QPushButton(QIcon.fromTheme("dialog-ok-apply"), "Save")
+            self.save_btn.setDefault(True)
+            self.save_btn.clicked.connect(self.save_now)
+            bar.addWidget(self.save_btn)
+
+            close_btn = QPushButton(QIcon.fromTheme("window-close"), "Close")
+            close_btn.clicked.connect(self.close)
+            bar.addWidget(close_btn)
+            outer.addLayout(bar)
+
+            self.reload_adapters()
+
+        @staticmethod
+        def _bold(f):
+            b = QFont(f)
+            b.setBold(True)
+            return b
+
+        def _note(self, text, indent=False):
+            label = QLabel(text)
+            label.setWordWrap(True)
+            label.setFont(self.font())
+            label.setStyleSheet(
+                "color: palette(placeholder-text);" + (" margin-left: 28px;" if indent else "")
+            )
+            label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            return label
+
+        def _clear_cards(self):
+            self.boxes.clear()
+            while self.cards_layout.count():
+                item = self.cards_layout.takeAt(0)
+                w = item.widget()
+                if w is not None:
+                    w.deleteLater()
+
+        def reload_adapters(self):
+            self.adapters_list = adapters.discover_adapters(
+                sys_root=self.sys_root,
+                etc_root=self.etc_root,
+                usb_ids_path=self.usb_ids_path,
+                probe_bluez=self.probe_bluez,
+            )
+            self.initial_disabled = {
+                a["id"] for a in self.adapters_list if a["controllable"] and not a["enabled"]
+            }
+            self._clear_cards()
+
+            controllable = [a for a in self.adapters_list if a["controllable"]]
+            enabled_count = sum(1 for a in self.adapters_list if a["enabled"])
+
+            if not self.adapters_list:
+                empty = self._note(
+                    "No Bluetooth adapters were found on this PC. Plug in a USB Bluetooth adapter "
+                    "and press Refresh."
+                )
+                self.cards_layout.addWidget(empty)
+            else:
+                for rec in self.adapters_list:
+                    card = QFrame()
+                    card.setFrameShape(QFrame.StyledPanel)
+                    card.setStyleSheet(
+                        "QFrame { border: 1px solid palette(mid); border-radius: 8px; }"
+                        "QLabel, QCheckBox { border: none; }"
+                    )
+                    cl = QVBoxLayout(card)
+                    cl.setContentsMargins(14, 12, 14, 12)
+                    cl.setSpacing(4)
+
+                    top = QHBoxLayout()
+                    box = QCheckBox(rec["name"])
+                    box.setFont(self._bold(self.font()))
+                    box.setChecked(rec["enabled"])
+                    box.setEnabled(rec["controllable"])
+                    if rec["controllable"]:
+                        box.toggled.connect(self.changed)
+                        self.boxes[rec["id"]] = box
+                    top.addWidget(box, 1)
+
+                    if rec["controllable"] and len(controllable) >= 2:
+                        only_btn = QPushButton("Use only this one")
+                        only_btn.clicked.connect(lambda _checked=False, aid=rec["id"]: self.use_only(aid))
+                        top.addWidget(only_btn)
+                    cl.addLayout(top)
+
+                    if not rec["controllable"]:
+                        status_text = "On — built into the PC's board and can't be turned off separately here."
+                    elif rec["enabled"]:
+                        if enabled_count == 1:
+                            status_text = "On — currently in use."
+                        elif rec.get("default"):
+                            status_text = "On — currently the default adapter."
+                        else:
+                            status_text = "On — active."
+                    else:
+                        status_text = "Off — turned off."
+
+                    if rec.get("count", 1) > 1:
+                        status_text += f" ({rec['count']} identical adapters plugged in)"
+                    if rec.get("external_rules"):
+                        files = ", ".join(rec["external_rules"])
+                        status_text += f" Also turned off by another rule file ({files})."
+
+                    cl.addWidget(self._note(status_text, indent=True))
+                    self.cards_layout.addWidget(card)
+
+                if len(controllable) == 1:
+                    self.cards_layout.addWidget(
+                        self._note(
+                            "Only one Bluetooth adapter was found. If you plug in a USB Bluetooth "
+                            "adapter later, press Refresh and you can switch to it here."
+                        )
+                    )
+
+            self.changed()
+
+        def wanted_disabled(self):
+            return {aid for aid, box in self.boxes.items() if not box.isChecked()}
+
+        def use_only(self, target_id):
+            for aid, box in self.boxes.items():
+                box.setChecked(aid == target_id)
+            self.changed()
+
+        def changed(self, *_):
+            wanted = self.wanted_disabled()
+            dirty = wanted != self.initial_disabled
+            self.save_btn.setEnabled(dirty and self.proc is None and bool(self.boxes))
+
+            # Warn gently if the user turns off every Bluetooth adapter on the PC
+            any_on = any(box.isChecked() for box in self.boxes.values()) or any(
+                not a["controllable"] and a["enabled"] for a in self.adapters_list
+            )
+            if self.adapters_list and not any_on:
+                self.warning.setText(
+                    "All Bluetooth adapters are turned off — Bluetooth devices won't be able to "
+                    "connect until at least one adapter is turned back on."
+                )
+                self.warning.show()
+            else:
+                self.warning.hide()
+
+            if dirty and self.proc is None:
+                self.message.setText("Not saved yet.")
+            elif self.message.text() == "Not saved yet.":
+                self.message.setText("")
+
+        def save_now(self):
+            if self.proc is not None:
+                return
+            payload = json.dumps({"disabled": sorted(self.wanted_disabled())})
+            self.message.setText("Saving…")
+            self.save_btn.setEnabled(False)
+            self.refresh_btn.setEnabled(False)
+            self.proc = QProcess(self)
+            self.proc.finished.connect(self._apply_done)
+            self.proc.errorOccurred.connect(lambda _e: self._apply_done(1))
+            self.proc.start("pkexec", [APPLY, "set"])
+            self.proc.write(payload.encode("utf-8"))
+            self.proc.closeWriteChannel()
+
+        def _apply_done(self, code, *_):
+            proc, self.proc = self.proc, None
+            if proc is None:
+                return
+            err = bytes(proc.readAllStandardError()).decode(errors="replace").strip()
+            proc.deleteLater()
+            self.refresh_btn.setEnabled(True)
+            if code in (126, 127):
+                text = "Nothing was changed: the PC's password wasn't given."
+            elif code != 0:
+                text = "Couldn't save: " + (err.splitlines()[-1] if err else "something stopped it.")
+            else:
+                text = "Saved. Changes took effect right away."
+            self.reload_adapters()
+            self.message.setText(text)
+
+    return Window
+
+
+def _self_test():
+    import tempfile
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    Window = _build_window_class()
+    with tempfile.TemporaryDirectory() as root:
+        sys_root = os.path.join(root, "sys")
+        etc_root = os.path.join(root, "etc")
+        ids_path = os.path.join(root, "usb.ids")
+        with open(ids_path, "w", encoding="utf-8") as fh:
+            fh.write("8087  Intel Corp.\n\t0029  AX200 Bluetooth\n2357  TP-Link\n")
+        for name, vid, pid, auth, prod in (
+            ("3-5", "8087", "0029", "1", ""),
+            ("5-3.1.3", "2357", "0604", "1", "TP-Link Bluetooth USB Adapter"),
+        ):
+            d = os.path.join(sys_root, "bus", "usb", "devices", name)
+            os.makedirs(d, exist_ok=True)
+            for k, v in (
+                ("idVendor", vid), ("idProduct", pid),
+                ("bDeviceClass", "e0"), ("bDeviceSubClass", "01"), ("bDeviceProtocol", "01"),
+                ("authorized", auth),
+            ):
+                with open(os.path.join(d, k), "w", encoding="utf-8") as f:
+                    f.write(v + "\n")
+            if prod:
+                with open(os.path.join(d, "product"), "w", encoding="utf-8") as f:
+                    f.write(prod + "\n")
+
+        w = Window(sys_root=sys_root, etc_root=etc_root, usb_ids_path=ids_path, probe_bluez=False)
+        assert len(w.boxes) == 2
+        assert not w.save_btn.isEnabled()
+        assert w.warning.isHidden()
+
+        # Quick button selects only the USB dongle
+        w.use_only("2357:0604")
+        assert w.wanted_disabled() == {"8087:0029"}
+        assert w.save_btn.isEnabled()
+        assert w.warning.isHidden()
+
+        # Unchecking both triggers the plain-English warning
+        w.boxes["2357:0604"].setChecked(False)
+        assert w.wanted_disabled() == {"8087:0029", "2357:0604"}
+        assert not w.warning.isHidden()
+
+        # Re-checking both restores clean state
+        w.boxes["8087:0029"].setChecked(True)
+        w.boxes["2357:0604"].setChecked(True)
+        assert not w.save_btn.isEnabled()
+        assert w.warning.isHidden()
+
+    print("ok")
+
+
+def main():
+    if "--self-test" in sys.argv:
+        _self_test()
+        return
+    if "--notify-if-multiple" in sys.argv:
+        sys.exit(notify_if_multiple())
+
+    from PySide6.QtWidgets import QApplication
+    app = QApplication(sys.argv)
+    app.setApplicationName("kantanos-bluetooth-adapter")
+    app.setDesktopFileName("kantanos-bluetooth-adapter")
+    Window = _build_window_class()
+    w = Window()
+    w.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
