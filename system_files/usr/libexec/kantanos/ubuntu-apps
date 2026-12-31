@@ -87,6 +87,9 @@ def run(cmd, log, plain, timeout=1800):
                                    "target not found", "unmet dependencies", "depends:")):
             raise Failed(plain + " It needs other parts that couldn't be found. Its maker may have "
                          "a different download (an AppImage, Flatpak or .rpm) that works.")
+        if "must be owned by uid 0" in text or "sudo.conf is owned by uid" in text:
+            raise Failed(plain + " The helper's permissions are damaged (this can happen after copying "
+                         "a home folder from another PC). Removing and recreating the helper fixes it.")
         raise Failed(plain)
     return "\n".join(out)
 
@@ -529,9 +532,13 @@ def main():
     if a[:1] == ["installed"]:
         return 0 if (a[1:2] == ["claude"] and claude_installed()) else 1
     if a[:1] == ["update"]:
+        lines = []
         try:
-            update(lambda _l: None)
-        except Failed:
+            update(lines.append)
+        except Failed as e:
+            print(e.plain, file=sys.stderr)
+            for ln in lines[-30:]:
+                print(ln, file=sys.stderr)
             return 1
         return 0
     if a[:1] == ["claude"]:

@@ -5,6 +5,8 @@ ConditionPathExists=%h/.local/share/kantanos/ubuntu-apps.json
 
 [Service]
 Type=oneshot
+# Wait for the next turn if offline, instead of showing a service failure
+ExecCondition=/usr/libexec/kantanos/online-check
 ExecStart=/usr/libexec/kantanos/ubuntu-apps update
 Nice=19
 IOSchedulingClass=idle
