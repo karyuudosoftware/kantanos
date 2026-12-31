@@ -1964,6 +1964,19 @@ class AppWebView(QWidget):
         self.host.setContentsMargins(0, 0, 0, 0)
         lay.addLayout(self.host, 1)
 
+    def _ua_for_url(self, url):
+        """Use QtWebEngine's honest native UA on YouTube/Google (so BotGuard & Google Sign-In
+        don't reject a mismatched Chrome UA), and a matching Chrome UA on other streaming sites."""
+        import re
+        u = str(url or "")
+        if re.search(
+            r"(^https?://)?([^/]*\.)?(youtube\.com|youtube-nocookie\.com|youtu\.be|accounts\.google\.com|google\.com)(/|$)",
+            u,
+            re.IGNORECASE,
+        ):
+            return self._default_ua
+        return self._chrome_ua
+
     def _ensure_engine(self):
         if self.view is not None:
             return True
@@ -1974,26 +1987,40 @@ class AppWebView(QWidget):
         except Exception:
             return False
 
-        import os, sys
+        import os, re
         os.makedirs(self.profile_dir, exist_ok=True)
         self.profile = QWebEngineProfile("KantanIPTV-Apps", self)
         self.profile.setPersistentStoragePath(self.profile_dir)
         self.profile.setCachePath(os.path.join(self.profile_dir, "cache"))
         self.profile.setPersistentCookiesPolicy(QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies)
-        if os.name == "nt":
-            ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-        elif sys.platform == "darwin":
-            ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-        else:
-            ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-        self.profile.setHttpUserAgent(ua)
 
-        self.page = QWebEnginePage(self.profile, self)
+        # Keep QtWebEngine's honest native UA (exact Chromium version + QtWebEngine token) for YouTube/Google,
+        # and derive a matching Chrome UA (same real Chromium version, without QtWebEngine token) for other apps.
+        self._default_ua = self.profile.httpUserAgent()
+        self._chrome_ua = re.sub(r"\s*QtWebEngine/[^\s]+", "", self._default_ua).strip()
+        self.profile.setHttpUserAgent(self._chrome_ua)
+
+        host_view = self
+
+        class _AppWebPage(QWebEnginePage):
+            def acceptNavigationRequest(self, qurl, nav_type, is_main_frame):
+                if is_main_frame:
+                    want_ua = host_view._ua_for_url(qurl.toString())
+                    if host_view.profile and host_view.profile.httpUserAgent() != want_ua:
+                        host_view.profile.setHttpUserAgent(want_ua)
+                return super().acceptNavigationRequest(qurl, nav_type, is_main_frame)
+
+            def createWindow(self, win_type):
+                # Allow OAuth / Google Sign-In popups to navigate cleanly inside the embedded viewer
+                return self
+
+        self.page = _AppWebPage(self.profile, self)
         st = self.page.settings()
         st.setAttribute(QWebEngineSettings.WebAttribute.FullScreenSupportEnabled, True)
         st.setAttribute(QWebEngineSettings.WebAttribute.PlaybackRequiresUserGesture, False)
         st.setAttribute(QWebEngineSettings.WebAttribute.LocalStorageEnabled, True)
         st.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, True)
+        st.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, True)
 
         self.view = QWebEngineView(self)
         self.view.setPage(self.page)
@@ -2009,6 +2036,7 @@ class AppWebView(QWidget):
             self._open_external()
             return False
         from PySide6.QtCore import QUrl
+        self.profile.setHttpUserAgent(self._ua_for_url(url))
         self.view.setUrl(QUrl(url))
         self.show()
         self.raise_()

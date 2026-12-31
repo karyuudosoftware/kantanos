@@ -61,7 +61,7 @@ STREAMING_APPS = [
         "id": "youtube",
         "name": "YouTube",
         "section": "Featured",
-        "url": "https://www.youtube.com/tv",
+        "url": "https://www.youtube.com",
         "bg": "#181818",
         "bg2": "#3D0A0A",
         "accent": "#FF0000",
