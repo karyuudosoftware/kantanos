@@ -192,7 +192,7 @@ def providers(cfg):
             n += 1
             name = f"{base} {n}"
         taken.add(name.upper())
-        out.append({"name": name, "m3u": m3u, "xmltv": (p.get("xmltv") or "").strip()})
+        out.append({"name": name, "m3u": m3u, "xmltv": (p.get("xmltv") or p.get("epg") or "").strip()})
     return out
 
 
@@ -230,10 +230,13 @@ def fetch(url, max_age=24 * 3600, timeout=60):
     except OSError:
         pass
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": UA})
+        req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Encoding": "gzip"})
         with urllib.request.urlopen(req, timeout=timeout) as r:
             data = r.read()
-        if url.endswith(".gz") or data[:2] == b"\x1f\x8b":
+            ce = (r.headers.get("Content-Encoding") or "").lower()
+        if (ce == "gzip" or url.endswith(".gz")) and data[:2] == b"\x1f\x8b":
+            data = gzip.decompress(data)
+        elif data[:2] == b"\x1f\x8b":
             data = gzip.decompress(data)
         os.makedirs(CACHE, exist_ok=True)
         with open(path + ".tmp", "wb") as f:
@@ -243,6 +246,52 @@ def fetch(url, max_age=24 * 3600, timeout=60):
     except OSError:
         with open(path, "rb") as f:             # old copy, or OSError if there isn't one
             return f.read()
+
+
+def fetch_file(url, max_age=24 * 3600, timeout=120):
+    """Ensure url is available as a local file path, streaming large downloads directly to disk
+    (keeping gzip bytes compressed so huge XMLTV feeds never blow up RAM). Falls back to a stale
+    cached copy on OSError; raises OSError if neither is available."""
+    if not is_link(url):
+        return os.path.expanduser(url[7:] if url.startswith("file://") else url)
+    path = cache_path(url)
+    try:
+        if time.time() - os.path.getmtime(path) < max_age and os.path.getsize(path) > 0:
+            return path
+    except OSError:
+        pass
+    tmp = path + ".tmp"
+    try:
+        os.makedirs(CACHE, exist_ok=True)
+        req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Encoding": "gzip"})
+        with urllib.request.urlopen(req, timeout=timeout) as r, open(tmp, "wb") as f:
+            while True:
+                chunk = r.read(256 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+        os.replace(tmp, path)
+        return path
+    except OSError:
+        try:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        except OSError:
+            pass
+        if os.path.isfile(path) and os.path.getsize(path) > 0:
+            return path
+        raise
+
+
+def open_maybe_gzip(path):
+    """Open a local file for binary reading, transparently decompressing if it starts with gzip magic."""
+    f = open(path, "rb")
+    magic = f.read(2)
+    if magic == b"\x1f\x8b":
+        f.close()
+        return gzip.open(path, "rb")
+    f.seek(0)
+    return f
 
 
 def fetch_json(name):
@@ -539,32 +588,46 @@ class Lineup:
         name = p.get("name") or "My provider"
         text = fetch(p["m3u"], max_age=0 if self.force_providers else 3 * 3600).decode("utf-8-sig", "replace")
         xmltv = (p.get("xmltv") or p.get("epg") or "").strip()
-        if xmltv:
-            self.guides.append(xmltv)
         n = 0
         info = None
+        extgrp = ""
         for line in text.splitlines():
             line = line.strip()
             if line.startswith("#EXTINF"):
                 info = line
+                extgrp = ""
+            elif line.startswith("#EXTGRP:"):
+                extgrp = line.split(":", 1)[1].strip()
             elif line and not line.startswith("#") and info:
                 attrs = dict(re.findall(r'([\w-]+)="([^"]*)"', info))
                 title = info.rsplit(",", 1)[-1].strip() or attrs.get("tvg-name", "").strip()
-                if not title:
-                    info = None
-                    continue
                 group = attrs.get("group-title", "")
+                cur_extgrp = extgrp
                 info = None
-                if re.search(r"\bvod\b|movies? vod|series vod|24/7 vod", group, re.I) or re.search(r"\.(mp4|mkv|avi)$", line):
-                    continue                                # films on demand aren't live channels
+                extgrp = ""
+                if not title:
+                    continue
+                tvg_type = (attrs.get("tvg-type") or "").strip().lower()
+                if (
+                    tvg_type in ("movie", "series", "vod")
+                    or re.search(r"/(movie|series|vod)/", line, re.I)
+                    or re.search(r"\bvod\b|movies? vod|series vod|24/7 vod", group, re.I)
+                    or re.search(r"\bvod\b", cur_extgrp, re.I)
+                    or re.search(r"\.(mp4|mkv|avi|mov|m4v|webm)(\?|$)", line, re.I)
+                    or re.search(r"\bS\d{1,2}\s*E\d{1,3}\b", title)
+                ):
+                    continue                                # films/series on demand aren't live channels
                 topic, sub = classify(title, (), None, group)
                 logo = attrs.get("tvg-logo", "").strip()
                 if not is_link(logo):
                     logo = self.logo_names.get(norm(title), "")
+                tvg_id = (attrs.get("tvg-id") or "").strip()
                 c = self.add(name, title, line, service=name, logo=logo, topic=topic,
-                             sub=sub or group or None, epg=(xmltv, attrs.get("tvg-id")) if (xmltv and attrs.get("tvg-id")) else None)
+                             sub=sub or group or None, epg=(xmltv, tvg_id) if xmltv else None)
                 c["group"] = group
                 n += 1
+        if xmltv and n > 0 and xmltv not in self.guides:
+            self.guides.append(xmltv)
         self.log(f"{name}: {n} channels")
 
     # sorting and numbers ---------------------------------------------------------------------
@@ -763,6 +826,11 @@ def check_providers_changed(cfg):
         except OSError:
             if src in old_hashes:
                 new_hashes[src] = old_hashes[src]
+        epg_key = f"epg:{src}"
+        epg_val = (p.get("xmltv") or "").strip()
+        new_hashes[epg_key] = epg_val
+        if old_hashes.get(epg_key) != epg_val:
+            changed = True
 
     if set(new_hashes.keys()) != set(old_hashes.keys()):
         changed = True
@@ -828,6 +896,7 @@ def self_test():
     ps = providers({"countries": ["US"], "providers": [{"name": "Home", "m3u": "http://a/1"}, {"name": " home ", "m3u": "b"},
                                                          {"m3u": "c"}, {"name": "Gone", "m3u": " "}, {"name": "us", "m3u": "d"}]})
     assert [p["name"] for p in ps] == ["Home", "home 2", "My provider", "us TV"], ps
+    assert providers({"providers": [{"name": "P", "m3u": "http://x/a", "epg": "http://x/g.xml"}]})[0]["xmltv"] == "http://x/g.xml"
     assert pick_logos([{"channel": "a", "feed": "x", "format": "PNG", "url": "http://l/feed.png"},
                        {"channel": "a", "feed": None, "format": "SVG", "url": "http://l/a.svg"},
                        {"channel": "a", "feed": None, "format": "PNG", "tags": ["white"], "url": "http://l/w.png"},
@@ -838,7 +907,9 @@ def self_test():
         lists = []
         for i, body in enumerate(('#EXTM3U\n#EXTINF:-1 tvg-id="n1" tvg-logo="http://l/n.png" group-title="News",News One\n'
                                   'http://s/1.ts\n#EXTINF:-1 group-title="Sports",Sports Two\nhttp://s/2.ts\n'
-                                  '#EXTINF:-1 group-title="Movies VOD",A Film\nhttp://s/f.mp4\n',
+                                  '#EXTINF:-1 group-title="Movies VOD",A Film\nhttp://s/f.mp4\n'
+                                  '#EXTINF:0 tvg-type="series" group-title="Show X",Show X S01E01 [1080p]\nhttp://s/ep1\n'
+                                  '#EXTINF:0 group-title="Drama",Another Ep\n#EXTGRP:TV VOD\nhttp://s/series/abc\n',
                                   '\ufeff#EXTM3U\n#EXTINF:-1 tvg-name="Kids Three" tvg-logo="n.png",\nhttp://t/3.ts\n')):
             lists.append(os.path.join(d, f"{i}.m3u"))
             with open(lists[-1], "w", encoding="utf-8") as f:
@@ -851,6 +922,7 @@ def self_test():
         assert [(c["country"], c["name"], c["logo"]) for c in lu.channels] == [
             ("One", "News One", "http://l/n.png"), ("One", "Sports Two", "http://l/s.png"), ("Two", "Kids Three", "")], lu.channels
         assert lu.guides == ["http://g/x.xml"] and lu.channels[0]["epg"] == [("http://g/x.xml", "n1")]
+        assert lu.channels[1]["epg"] == [("http://g/x.xml", "")]
     print("lineup self-test ok")
 
 

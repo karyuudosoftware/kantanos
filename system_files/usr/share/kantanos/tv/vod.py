@@ -18,10 +18,71 @@ POSTER_DIR = os.path.join(lineup.CACHE, "vod_posters_hd")
 
 ATTR_RE = re.compile(r'([a-zA-Z0-9_-]+)="([^"]*)"')
 SERIES_RE = re.compile(r"^(.*?)\s+[Ss](\d{1,2})\s*[Ee](\d{1,3})\b(.*)$")
+DATE_EP_RE = re.compile(r"^(.*?)\s+((?:19|20)\d{2})[-.\s](\d{2})[-.\s](\d{2})\b(.*)$")
 YEAR_RE = re.compile(r"\((19\d\d|20\d\d)\)")
+QUALITY_RE = re.compile(r"\b(2160p|4k|uhd|1080p|720p|480p)\b", re.I)
+GENERIC_VOD_GROUP_RE = re.compile(r"^(tv vod|movie vod|movies? vod|series vod|vod|box ?sets?|series|movies?)$", re.I)
+RELEASE_NOISE_RE = re.compile(
+    r"\s*\b(2160p|1080p|720p|480p|4k|uhd|hdr|hdr10|dv|bluray|bdrip|brrip|webrip|web-dl|webdl|hdtv|hevc|x265|x264|h264|h265|aac|dts|ac3|ddp5\.1|multi|remux|repack)\b.*$",
+    re.I,
+)
 VOD_EXT_RE = re.compile(r"\.(mp4|mkv|avi|mov|m4v|webm)(\?|$)", re.I)
 SERIES_GROUP_RE = re.compile(r"\b(series|box ?set|tv ?show|episodes?|season)\b", re.I)
 MOVIE_GROUP_RE = re.compile(r"\b(vod|movie|film|cinema|4k|uhd|netflix|prime|disney|hbo|apple)\b", re.I)
+
+
+def _extract_quality(text):
+    m = QUALITY_RE.search(text or "")
+    if not m:
+        return ""
+    tok = m.group(1).lower()
+    if tok in ("2160p", "4k", "uhd"):
+        return "4K"
+    if tok == "1080p":
+        return "1080p"
+    if tok == "720p":
+        return "720p"
+    return ""
+
+
+SOURCE_TAG_RE = re.compile(r"\b(remux|bluray|blu-ray|bdrip|brrip|web-dl|webdl|webrip|hdtv|hdr10|hdr|dolby ?vision|dv|hevc|x265|h265|x264|h264)\b", re.I)
+
+
+def _quality_rank(q):
+    return {"4K": 0, "1080p": 1, "720p": 2}.get(q or "", 3)
+
+
+def _extract_stream_label(raw_title, quality):
+    tags = []
+    seen = set()
+    for m in SOURCE_TAG_RE.finditer(raw_title or ""):
+        tok = m.group(1)
+        low = tok.lower()
+        norm_tok = (
+            "BluRay" if low in ("bluray", "blu-ray")
+            else "WEB-DL" if low in ("web-dl", "webdl")
+            else "WEBRip" if low == "webrip"
+            else "HDR" if low in ("hdr", "hdr10")
+            else "DV" if low in ("dolby vision", "dv")
+            else "HEVC" if low in ("hevc", "x265", "h265")
+            else "x264" if low in ("x264", "h264")
+            else "Remux" if low == "remux"
+            else tok.upper()
+        )
+        if norm_tok not in seen:
+            seen.add(norm_tok)
+            tags.append(norm_tok)
+        if len(tags) >= 2:
+            break
+    parts = [p for p in [quality or "HD", *tags] if p]
+    return " • ".join(parts)
+
+
+def _clean_release_text(text):
+    t = re.sub(r"\[[^\]]*\]", " ", text or "")
+    t = RELEASE_NOISE_RE.sub("", t)
+    t = re.sub(r"\s+", " ", t).strip(" -|:/._")
+    return t
 
 STREAMING_APPS = [
     {
@@ -197,9 +258,9 @@ def _read_m3u_text(source, max_age=3600):
 
 
 def parse_m3u_vod(cfg, log=lambda _m: None, max_age=0):
-    """Parse VOD movies & series from all configured custom M3U providers."""
-    movies = []
-    series_map = collections.defaultdict(lambda: {"title": "", "group": "", "poster": "", "provider": "", "episodes": []})
+    """Parse VOD movies (deduplicated with multi-quality streams & IMDb IDs) & series from custom M3U providers."""
+    movie_map = {}
+    series_map = collections.defaultdict(lambda: {"title": "", "group": "", "poster": "", "provider": "", "tvg_id": "", "episodes": []})
     seen_urls = set()
 
     for prov in lineup.providers(cfg):
@@ -215,6 +276,7 @@ def parse_m3u_vod(cfg, log=lambda _m: None, max_age=0):
             continue
 
         cur = None
+        extgrp = ""
         for raw in text.splitlines():
             line = raw.strip()
             if not line:
@@ -226,21 +288,46 @@ def parse_m3u_vod(cfg, log=lambda _m: None, max_age=0):
                     "title": title or attrs.get("tvg-name", "Untitled"),
                     "group": attrs.get("group-title", "").strip(),
                     "poster": attrs.get("tvg-logo", "").strip(),
+                    "tvg_type": (attrs.get("tvg-type") or "").strip().lower(),
+                    "tvg_id": (attrs.get("tvg-id") or "").strip(),
                     "provider": pname,
                 }
+                extgrp = ""
+            elif line.startswith("#EXTGRP:"):
+                extgrp = line.split(":", 1)[1].strip()
             elif not line.startswith("#") and cur:
                 url = line
+                cur_extgrp = extgrp
+                extgrp = ""
                 if url in seen_urls:
                     cur = None
                     continue
+                tvg_type = cur["tvg_type"]
+                tvg_id = cur["tvg_id"]
                 is_vod_url = bool(VOD_EXT_RE.search(url) or "/movie/" in url.lower() or "/series/" in url.lower())
-                grp = cur["group"]
+                grp = cur["group"] or cur_extgrp
                 m_ser = SERIES_RE.match(cur["title"])
-                is_series = bool("/series/" in url.lower() or m_ser or SERIES_GROUP_RE.search(grp))
-                is_movie = bool("/movie/" in url.lower() or (is_vod_url and not is_series) or MOVIE_GROUP_RE.search(grp))
+                m_date = None if m_ser else DATE_EP_RE.match(cur["title"])
+                is_series = bool(
+                    tvg_type == "series"
+                    or "/series/" in url.lower()
+                    or m_ser
+                    or m_date
+                    or SERIES_GROUP_RE.search(grp)
+                    or SERIES_GROUP_RE.search(cur_extgrp)
+                )
+                is_movie = bool(
+                    not is_series and (
+                        tvg_type == "movie"
+                        or "/movie/" in url.lower()
+                        or is_vod_url
+                        or MOVIE_GROUP_RE.search(grp)
+                        or MOVIE_GROUP_RE.search(cur_extgrp)
+                    )
+                )
 
                 # Skip live-only streams unless explicitly VOD or series
-                if not (is_vod_url or is_series or (MOVIE_GROUP_RE.search(grp) and not "/live/" in url.lower())):
+                if not (is_vod_url or is_series or (is_movie and "/live/" not in url.lower())):
                     cur = None
                     continue
 
@@ -250,37 +337,87 @@ def parse_m3u_vod(cfg, log=lambda _m: None, max_age=0):
                         show_name = m_ser.group(1).strip(" -|:")
                         season = int(m_ser.group(2))
                         ep_num = int(m_ser.group(3))
-                        ep_tail = m_ser.group(4).strip(" -|:")
+                        clean_tail = _clean_release_text(m_ser.group(4))
+                        ep_title = clean_tail or f"Episode {ep_num}"
+                    elif m_date:
+                        show_name = (grp if (grp and not GENERIC_VOD_GROUP_RE.match(grp)) else m_date.group(1).strip(" -|:"))
+                        year, month, day = m_date.group(2), m_date.group(3), m_date.group(4)
+                        season = int(year)
+                        ep_num = int(month) * 100 + int(day)
+                        guest = _clean_release_text(m_date.group(5))
+                        ep_title = f"{year}-{month}-{day} — {guest}" if guest else f"{year}-{month}-{day}"
+                    elif grp and not GENERIC_VOD_GROUP_RE.match(grp):
+                        show_name = grp
+                        season = 1
+                        ep_num = len(series_map[grp.lower()]["episodes"]) + 1
+                        ep_title = _clean_release_text(cur["title"]) or f"Episode {ep_num}"
                     else:
-                        show_name = cur["title"]
-                        season, ep_num, ep_tail = 1, 1, ""
+                        show_name = _clean_release_text(cur["title"]) or cur["title"]
+                        season, ep_num, ep_title = 1, 1, "Episode 1"
                     skey = show_name.lower()
                     entry = series_map[skey]
                     if not entry["title"]:
                         entry["title"] = show_name
-                        entry["group"] = grp or "Box Sets"
+                        entry["group"] = (
+                            "Box Sets"
+                            if (not grp or grp.lower() == show_name.lower() or GENERIC_VOD_GROUP_RE.match(grp))
+                            else grp
+                        )
                         entry["poster"] = cur["poster"]
                         entry["provider"] = pname
                     elif not entry["poster"] and cur["poster"]:
                         entry["poster"] = cur["poster"]
+                    if not entry["tvg_id"] and tvg_id.isdigit() and tvg_id != "0":
+                        entry["tvg_id"] = tvg_id
                     entry["episodes"].append({
                         "season": season,
                         "episode": ep_num,
-                        "title": ep_tail or f"S{season:02d}E{ep_num:02d}",
+                        "title": ep_title,
                         "url": url,
                         "poster": cur["poster"],
                     })
                 elif is_movie:
+                    quality = _extract_quality(cur["title"])
+                    label = _extract_stream_label(cur["title"], quality)
                     ym = YEAR_RE.search(cur["title"])
-                    movies.append({
-                        "title": cur["title"],
-                        "group": grp or "Movies",
-                        "poster": cur["poster"],
-                        "provider": pname,
-                        "year": ym.group(1) if ym else "",
-                        "url": url,
-                    })
+                    year = ym.group(1) if ym else ""
+                    clean_title = _clean_release_text(YEAR_RE.sub("", cur["title"])).strip(" -|:") or cur["title"]
+                    imdb_id = tvg_id if re.match(r"^tt\d+$", tvg_id, re.I) else ""
+                    if imdb_id:
+                        mkey = imdb_id.lower()
+                    else:
+                        mkey = f"{re.sub(r'[^a-z0-9]+', '', clean_title.lower())}|{year}"
+                    entry = movie_map.get(mkey)
+                    stream_obj = {"url": url, "quality": quality, "label": label}
+                    if entry is None:
+                        movie_map[mkey] = {
+                            "title": clean_title,
+                            "group": grp or "Movies",
+                            "poster": cur["poster"],
+                            "provider": pname,
+                            "year": year,
+                            "imdb_id": imdb_id,
+                            "quality": quality,
+                            "url": url,
+                            "streams": [stream_obj],
+                        }
+                    else:
+                        if not entry["poster"] and cur["poster"]:
+                            entry["poster"] = cur["poster"]
+                        if not entry["year"] and year:
+                            entry["year"] = year
+                        if not entry["imdb_id"] and imdb_id:
+                            entry["imdb_id"] = imdb_id
+                        if url not in {s["url"] for s in entry["streams"]}:
+                            entry["streams"].append(stream_obj)
                 cur = None
+
+    movies = []
+    for entry in movie_map.values():
+        entry["streams"].sort(key=lambda s: (_quality_rank(s["quality"]), s["label"]))
+        entry["url"] = entry["streams"][0]["url"]
+        entry["quality"] = entry["streams"][0]["quality"]
+        movies.append(entry)
 
     series_list = []
     for entry in series_map.values():

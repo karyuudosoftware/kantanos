@@ -145,7 +145,10 @@ class MpvWidget(QOpenGLWidget):
         opts = {"vo": "libmpv", "hwdec": "auto-copy-safe", "keep-open": "no", "idle": "yes",
                 "input-default-bindings": "no", "osc": "no", "terminal": "no", "cache": "yes",
                 "demuxer-max-bytes": "64MiB", "network-timeout": "15", "deinterlace": "auto",
-                "audio-client-name": "KantanOS TV", "ytdl": "no"}
+                "audio-client-name": "KantanOS TV", "ytdl": "no",
+                "sub-auto": "fuzzy", "sub-font-size": "44", "sub-color": "#FFFFFFFF",
+                "sub-border-color": "#CC000000", "sub-border-size": "2.5",
+                "slang": "eng,en", "alang": "eng,en"}
         if os.name == "nt":
             # Windows: the graphics card's decoder (d3d11va/nvdec copy-back) gave garbled
             # pictures on the owner's PC; TV-quality video is easy work for the processor.
@@ -226,6 +229,120 @@ class MpvWidget(QOpenGLWidget):
 
     def stop(self):
         self.command("stop")
+
+    # ---- playback controls & tracks ---------------------------------------------------------
+    def tracks(self, kind=None):
+        """Return libmpv tracks (filtered by 'audio' or 'sub' when given)."""
+        if not self.h:
+            return []
+        try:
+            cnt = int(self.get("track-list/count") or 0)
+        except (TypeError, ValueError):
+            return []
+        out = []
+        for i in range(cnt):
+            ttype = self.get(f"track-list/{i}/type") or ""
+            if kind and ttype != kind:
+                continue
+            tid_raw = self.get(f"track-list/{i}/id")
+            try:
+                tid = int(tid_raw)
+            except (TypeError, ValueError):
+                continue
+            lang = (self.get(f"track-list/{i}/lang") or "").strip()
+            title = (self.get(f"track-list/{i}/title") or "").strip()
+            codec = (self.get(f"track-list/{i}/codec") or "").strip().upper()
+            selected = self.get(f"track-list/{i}/selected") == "yes"
+            external = self.get(f"track-list/{i}/external") == "yes"
+            lang_disp = lang.upper() if lang else ""
+            if title and lang_disp and lang_disp.lower() not in title.lower():
+                label = f"{lang_disp} — {title}"
+            elif title:
+                label = title
+            elif lang_disp:
+                label = lang_disp
+            else:
+                label = f"Track {tid}"
+            if codec:
+                label = f"{label} ({codec})"
+            if external:
+                label = f"{label} [ext]"
+            out.append({
+                "id": tid,
+                "type": ttype,
+                "lang": lang,
+                "title": title,
+                "codec": codec,
+                "selected": selected,
+                "label": label,
+            })
+        return out
+
+    def set_track(self, kind, track_id):
+        if not self.h:
+            return -1
+        prop = "sid" if kind == "sub" else "aid"
+        val = "no" if track_id in (None, "", "no", 0) else str(track_id)
+        return self.set(prop, val)
+
+    def cycle_track(self, kind):
+        """Cycle audio or subtitle tracks (subtitles include Off) and return a user-friendly status label."""
+        items = self.tracks(kind)
+        label_head = "Subtitles" if kind == "sub" else "Audio"
+        if not items:
+            return f"No {label_head.lower()} tracks available"
+        if kind == "sub":
+            cur_idx = -1
+            for i, tr in enumerate(items):
+                if tr["selected"]:
+                    cur_idx = i
+                    break
+            nxt_idx = cur_idx + 1
+            if nxt_idx >= len(items):
+                self.set_track("sub", "no")
+                return "Subtitles: Off"
+            tr = items[nxt_idx]
+            self.set_track("sub", tr["id"])
+            return f"Subtitles: {tr['label']}"
+        # Audio: cycle through available audio tracks
+        cur_idx = -1
+        for i, tr in enumerate(items):
+            if tr["selected"]:
+                cur_idx = i
+                break
+        nxt = items[(cur_idx + 1) % len(items)]
+        self.set_track("audio", nxt["id"])
+        return f"Audio: {nxt['label']}"
+
+    def seek(self, seconds, mode="relative"):
+        if not self.h:
+            return -1
+        return self.command("seek", f"{float(seconds):.2f}", mode)
+
+    def position_duration(self):
+        if not self.h:
+            return 0.0, 0.0
+        try:
+            pos = float(self.get("time-pos") or 0.0)
+        except (TypeError, ValueError):
+            pos = 0.0
+        try:
+            dur = float(self.get("duration") or 0.0)
+        except (TypeError, ValueError):
+            dur = 0.0
+        return max(0.0, pos), max(0.0, dur)
+
+    def is_paused(self):
+        if not self.h:
+            return False
+        return self.get("pause") == "yes"
+
+    def toggle_pause(self):
+        if not self.h:
+            return False
+        paused = self.is_paused()
+        self.set("pause", "no" if paused else "yes")
+        return not paused
 
     # ---- events -----------------------------------------------------------------------------
     def _events(self):

@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 for _candidate in (
@@ -27,6 +28,7 @@ for _candidate in (
 from PySide6.QtCore import (
     QEasingCurve,
     QEvent,
+    QObject,
     QParallelAnimationGroup,
     QPoint,
     QPropertyAnimation,
@@ -55,6 +57,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSlider,
     QStackedWidget,
     QVBoxLayout,
@@ -84,12 +87,15 @@ from widgets_skyq import (
     SkyLandscapeCard,
     SkyPosterCard,
     SkyRailBrowser,
+    SkyVirtualPosterGrid,
+    SkyVodPlayerBar,
     TopNavPillBar,
     fmt_12h,
     get_now_next,
 )
 
 FAV_FILE = os.path.join(lineup.DATA, "favourites.json")
+MY_LIST_FILE = os.path.join(lineup.DATA, "vod_mylist.json")
 STATE_FILE = os.path.join(lineup.DATA, "skyq_state.json")
 
 TOP_NAV_ITEMS = [
@@ -205,37 +211,31 @@ class AutoRefreshWorker(QThread):
 
     def run(self):
         try:
-            if not lineup.check_providers_changed(self.cfg):
+            changed = lineup.check_providers_changed(self.cfg)
+            lu_saved = lineup.load_saved()
+            epg_needed = bool(lu_saved and lu_saved.guides) and (guide.count() == 0 or guide.age() >= guide.MAX_AGE)
+            if not changed and not epg_needed:
                 return
-            lu = lineup.Lineup(self.cfg, log=lambda _m: None, force_providers=True)
-            lu.build()
-            lineup.save_lineup(lu)
-            catalog = vod.parse_m3u_vod(self.cfg, log=lambda _m: None, max_age=0)
-            guide.refresh(lu, force=True, log=lambda _m: None)
-            msg = f"Playlist auto-updated: {len(lu.channels)} channels, {len(catalog['movies'])} movies, {len(catalog['series'])} box sets"
-            self.updated.emit(lu, catalog, msg)
+            if changed or not lu_saved:
+                lu = lineup.Lineup(self.cfg, log=lambda _m: None, force_providers=True)
+                lu.build()
+                lineup.save_lineup(lu)
+                catalog = vod.parse_m3u_vod(self.cfg, log=lambda _m: None, max_age=0)
+                guide.refresh(lu, force=True, log=lambda _m: None)
+                msg = f"Playlist auto-updated: {len(lu.channels)} channels, {len(catalog['movies'])} movies, {len(catalog['series'])} box sets"
+                self.updated.emit(lu, catalog, msg)
+            else:
+                kept = guide.refresh(lu_saved, force=True, log=lambda _m: None)
+                msg = f"EPG guide updated: {kept or 0} programmes"
+                self.updated.emit(lu_saved, vod.load_catalog(), msg)
         except Exception:
             pass
 
 
-class VodMetaWorker(QThread):
-    """Fetches rich Netflix-style metadata (plot, cast/actors, runtime, rating, episodes) asynchronously."""
+class VodMetaBus(QObject):
+    """Thread-safe signal bridge for debounced daemon-thread VOD metadata lookups."""
 
     ready = Signal(str, str, dict)
-
-    def __init__(self, title, kind="movie", year="", tmdb_key=""):
-        super().__init__()
-        self.title = title
-        self.kind = kind
-        self.year = year
-        self.tmdb_key = tmdb_key
-
-    def run(self):
-        try:
-            meta = discover.fetch_vod_metadata(self.title, kind=self.kind, year=self.year, tmdb_key=self.tmdb_key)
-            self.ready.emit(self.kind, self.title, meta)
-        except Exception:
-            pass
 
 
 class SkyQWindow(QMainWindow):
@@ -254,6 +254,11 @@ class SkyQWindow(QMainWindow):
         self.vod_cat = vod.load_catalog()
         self.db = guide.connect()
         self.favs = set(load_json(FAV_FILE, []))
+        self.my_list = load_json(MY_LIST_FILE, {"movies": [], "series": []})
+        self.cinema_letter = ""
+        self.series_letter = ""
+        self.cinema_az_btns = {}
+        self.series_az_btns = {}
         self.state = load_json(STATE_FILE, {})
         self.logo_store = logos.Logos(self, download=bool(self.cfg.get("logos", True)))
         self.poster_store = vod.PosterStore(self)
@@ -261,13 +266,28 @@ class SkyQWindow(QMainWindow):
         self.poster_store.ready.connect(self._on_media_ready)
 
         self.current_ch = None
+        self.prev_ch = None
+        self.playback_kind = "live"   # "live" | "vod"
+        self.current_vod = None
+        self.vod_return_page = None
+        self.vod_next_ep = None
+        self.vod_prev_ep = None
+        self._zoom_fill = False
+        self._vod_interacting = False
         self.hero_payload = None
         self.preview_idx = 0
         self.banner_prog_offset = 0
         self.digits = ""
         self.worker = None
         self.auto_refresh_worker = None
-        self.meta_worker = None
+        self._threads = set()
+        self._meta_bus = VodMetaBus(self)
+        self._meta_bus.ready.connect(self._on_vod_meta_ready)
+        self._meta_inflight = set()
+        self._meta_pending = None
+        self._meta_debounce = QTimer(self)
+        self._meta_debounce.setSingleShot(True)
+        self._meta_debounce.timeout.connect(self._flush_vod_meta_request)
         self.country_worker = None
         self.discover_worker = None
         self.trending_items = discover.load_cached().get("items", [])
@@ -285,6 +305,41 @@ class SkyQWindow(QMainWindow):
         self._exit_dialog_open = False
 
         self._build_ui()
+        # Install targeted event filters on interactive child widgets (NOT QApplication-wide,
+        # which triggers a PySide6 6.12 Shiboken dynamic_cast SIGSEGV on QtWebEngine internal QObjects).
+        for _w in (
+            self.top_nav,
+            self.home_browser,
+            self.epg_grid,
+            self.epg_topic_pills,
+            self.epg_search_box,
+            self.cinema_rails,
+            self.cinema_vgrid,
+            self.cinema_mode_pills,
+            self.cinema_search,
+            self.movie_play_btn,
+            self.movie_mylist_btn,
+            self.movie_back_btn,
+            self.series_rails,
+            self.series_vgrid,
+            self.series_mode_pills,
+            self.series_search,
+            self.ep_list,
+            self.season_pills,
+            self.series_back_btn,
+            self.series_play_first_btn,
+            self.series_mylist_btn,
+            self.apps_browser,
+            self.rec_list,
+            self.sched_list,
+            self.rules_list,
+            self.global_search,
+            self.search_grid,
+            self.vod_bar,
+            self.app_webview,
+        ):
+            _w.installEventFilter(self)
+        self.app_webview.viewCreated.connect(lambda v: v.installEventFilter(self))
         self._apply_skin()
         self._populate_sources_ui()
         if not self._testing:
@@ -314,6 +369,15 @@ class SkyQWindow(QMainWindow):
         self.banner_timer = QTimer(self)
         self.banner_timer.setSingleShot(True)
         self.banner_timer.timeout.connect(self._hide_banner)
+
+        self.vod_bar_timer = QTimer(self)
+        self.vod_bar_timer.setSingleShot(True)
+        self.vod_bar_timer.timeout.connect(self._maybe_hide_vod_bar)
+
+        self.vod_tick_timer = QTimer(self)
+        self.vod_tick_timer.setInterval(500)
+        self.vod_tick_timer.timeout.connect(self._sync_vod_bar)
+        self.mpv.playing.connect(lambda: self._sync_vod_bar() if self.playback_kind == "vod" else None)
 
         self.digit_timer = QTimer(self)
         self.digit_timer.setSingleShot(True)
@@ -377,10 +441,14 @@ class SkyQWindow(QMainWindow):
             self._render_cinema_hero(self.cinema_hero_movie)
         if self.cinema_detail_movie and hasattr(self, "cinema_stack") and self.cinema_stack.currentIndex() == 1:
             self._render_movie_detail(self.cinema_detail_movie)
+        if hasattr(self, "cinema_vgrid"):
+            self.cinema_vgrid.refresh_media(url)
         if self.series_hero_obj:
             self._render_series_hero(self.series_hero_obj)
         if self.current_series and hasattr(self, "boxsets_stack") and self.boxsets_stack.currentIndex() == 1:
             self._render_series_detail(self.current_series, self.current_series_meta)
+        if hasattr(self, "series_vgrid"):
+            self.series_vgrid.refresh_media(url)
         if hasattr(self, "epg_grid"):
             self.epg_grid.update()
         self.update()
@@ -393,20 +461,29 @@ class SkyQWindow(QMainWindow):
         ev = QKeyEvent(QEvent.Type.KeyPress, qt_key, Qt.KeyboardModifier.NoModifier)
         QApplication.sendEvent(target, ev)
 
+    def _track_thread(self, th):
+        self._threads.add(th)
+        th.finished.connect(lambda t=th: self._threads.discard(t))
+        return th
+
     def _load_countries_async(self):
         cached = load_json(os.path.join(lineup.DATA, "countries.json"), [])
         if cached:
             self.country_dropdown.set_countries(cached, self.cfg.get("countries", ["US"]))
         else:
-            self.country_worker = CountryLoader(self)
+            if self.country_worker and self.country_worker.isRunning():
+                return
+            self.country_worker = self._track_thread(CountryLoader(self))
             self.country_worker.loaded.connect(
                 lambda items: self.country_dropdown.set_countries(items, self.cfg.get("countries", ["US"]))
             )
             self.country_worker.start()
 
     def _load_trending_async(self, force=False):
+        if self.discover_worker and self.discover_worker.isRunning():
+            return
         key = self.state.get("tmdb_key", "")
-        self.discover_worker = DiscoverWorker(tmdb_key=key, force=force)
+        self.discover_worker = self._track_thread(DiscoverWorker(tmdb_key=key, force=force))
         self.discover_worker.loaded.connect(self._on_trending_loaded)
         self.discover_worker.start()
 
@@ -484,7 +561,8 @@ class SkyQWindow(QMainWindow):
         self.live_btn.clicked.connect(lambda: self._set_overlay_mode("live"))
         self.refresh_btn = QPushButton("↻")
         self.refresh_btn.setToolTip("Sync remote M3U playlists, VOD & EPG now")
-        self.refresh_btn.setFixedWidth(36)
+        self.refresh_btn.setFixedSize(38, 36)
+        self.refresh_btn.setStyleSheet("padding: 0px; font-size: 16px; font-weight: 700;")
         self.refresh_btn.clicked.connect(self._force_refresh_now)
         self.exit_btn = QPushButton("⏻ Exit")
         self.exit_btn.setToolTip("Exit KantanIPTV (Esc / Power / Ctrl+Q)")
@@ -531,6 +609,22 @@ class SkyQWindow(QMainWindow):
         self.banner.fullscreenClicked.connect(self._toggle_fullscreen)
         self.banner.exitClicked.connect(self._confirm_exit)
         self.banner.hide()
+
+        # Full-width frosted Netflix-style VOD player controls overlay (movies, box sets, recordings)
+        self.vod_bar = SkyVodPlayerBar(self.skin, self.root)
+        self.vod_bar.backClicked.connect(self._exit_vod_to_origin)
+        self.vod_bar.playPauseClicked.connect(self._toggle_vod_pause)
+        self.vod_bar.seekDeltaRequested.connect(self._seek_vod_delta)
+        self.vod_bar.seekRequested.connect(self._seek_vod_abs)
+        self.vod_bar.nextEpisodeClicked.connect(self._play_next_episode)
+        self.vod_bar.audioTrackSelected.connect(self._select_audio_track)
+        self.vod_bar.subTrackSelected.connect(self._select_sub_track)
+        self.vod_bar.muteClicked.connect(lambda: self._adjust_volume(toggle_mute=True))
+        self.vod_bar.volumeChanged.connect(self._set_volume_value)
+        self.vod_bar.fullscreenClicked.connect(self._toggle_fullscreen)
+        self.vod_bar.exitClicked.connect(self._confirm_exit)
+        self.vod_bar.interactionChanged.connect(self._on_vod_interaction)
+        self.vod_bar.hide()
 
         self.digit_osd = QLabel("", self.root)
         self.digit_osd.setObjectName("TitleLabel")
@@ -624,39 +718,87 @@ class SkyQWindow(QMainWindow):
         lay.addWidget(self.epg_grid, 1)
         self.page_stack.addWidget(page)
 
+    def _make_az_bar(self, on_pick):
+        row = QHBoxLayout()
+        row.setSpacing(3)
+        btns = {}
+        labels = ["All", "#"] + [chr(c) for c in range(ord("A"), ord("Z") + 1)]
+        for lbl in labels:
+            b = QPushButton(lbl)
+            b.setCheckable(True)
+            b.setChecked(lbl == "All")
+            b.setFixedHeight(24)
+            b.setMinimumWidth(34 if lbl == "All" else 24)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setStyleSheet(
+                "QPushButton { background: rgba(255,255,255,14); border: 1px solid rgba(255,255,255,26); "
+                "border-radius: 6px; padding: 0px 4px; color: #CBD5E1; font-size: 10px; font-weight: 600; }"
+                "QPushButton:hover { background: rgba(56,232,255,40); color: #FFFFFF; }"
+                "QPushButton:checked { background: rgba(34,211,238,200); border-color: #67F3FF; color: #041022; font-weight: 700; }"
+            )
+            b.clicked.connect(lambda _checked=False, l=lbl: on_pick("" if l == "All" else l))
+            btns[lbl] = b
+            row.addWidget(b)
+        row.addStretch(1)
+        return row, btns
+
     def _build_cinema_page(self):
         page = QWidget()
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(8)
+        lay.setSpacing(6)
 
         self.cinema_stack = QStackedWidget()
         lay.addWidget(self.cinema_stack, 1)
 
-        # View 0: Netflix-style Movies Browse (Hero Billboard + Search/Filter + Horizontal Genre Rails / Search Grid)
+        # View 0: Netflix-style Movies Browse (Hero Billboard + Mode Pills + Search/Sort + A-Z Jump + Rails / Virtualized Full Library Wall)
         browse = QWidget()
         b_lay = QVBoxLayout(browse)
         b_lay.setContentsMargins(0, 0, 0, 0)
-        b_lay.setSpacing(8)
+        b_lay.setSpacing(6)
 
         self.cinema_hero = SkyHeroBanner(self.skin)
+        self.cinema_hero.setMinimumHeight(165)
+        self.cinema_hero.setMaximumHeight(192)
         self.cinema_hero.watch_clicked.connect(self._activate_cinema_hero)
         self.cinema_hero_movie = None
         b_lay.addWidget(self.cinema_hero)
 
-        flt = QHBoxLayout()
-        flt.setSpacing(10)
-        self.cinema_group = QComboBox()
-        self.cinema_group.currentIndexChanged.connect(self._populate_cinema_grid)
-        self.cinema_search = QLineEdit()
-        self.cinema_search.setPlaceholderText("Search Movies on Demand by title, genre, or year...")
-        self.cinema_search.textChanged.connect(self._populate_cinema_grid)
+        self.cinema_mode_items = ["Discover", "Browse All", "My List", "4K UHD", "2026", "2025", "2024", "2020s", "2010s", "Classics"]
+        mode_row = QHBoxLayout()
+        mode_row.setSpacing(10)
+        self.cinema_mode_pills = TopNavPillBar(self.cinema_mode_items, self.skin, compact=True)
+        self.cinema_mode_pills.currentChanged.connect(lambda _i: self._populate_cinema_grid())
+        self.cinema_mode_pills.enterDown.connect(lambda _i: (self.cinema_rails if self.cinema_view_stack.currentIndex() == 0 else self.cinema_vgrid).setFocus())
         self.cinema_count_lbl = QLabel("")
         self.cinema_count_lbl.setObjectName("MutedLabel")
+        mode_row.addWidget(self.cinema_mode_pills)
+        mode_row.addStretch(1)
+        mode_row.addWidget(self.cinema_count_lbl)
+        b_lay.addLayout(mode_row)
+
+        flt = QHBoxLayout()
+        flt.setSpacing(8)
+        self.cinema_group = QComboBox()
+        self.cinema_group.currentIndexChanged.connect(self._populate_cinema_grid)
+        self.cinema_sort = QComboBox()
+        self.cinema_sort.addItems(["Newest First", "A → Z", "Z → A", "4K First", "Most Streams"])
+        self.cinema_sort.currentIndexChanged.connect(self._populate_cinema_grid)
+        self.cinema_search = QLineEdit()
+        self.cinema_search.setPlaceholderText("Search all movies by title, year, or IMDb ID...")
+        self.cinema_search.textChanged.connect(self._populate_cinema_grid)
+        self.cinema_clear_btn = QPushButton("Clear")
+        self.cinema_clear_btn.setMinimumWidth(82)
+        self.cinema_clear_btn.setStyleSheet("padding: 6px 14px; font-size: 12px;")
+        self.cinema_clear_btn.clicked.connect(self._clear_cinema_filters)
         flt.addWidget(self.cinema_group)
         flt.addWidget(self.cinema_search, 1)
-        flt.addWidget(self.cinema_count_lbl)
+        flt.addWidget(self.cinema_sort)
+        flt.addWidget(self.cinema_clear_btn)
         b_lay.addLayout(flt)
+
+        az_row, self.cinema_az_btns = self._make_az_bar(self._on_cinema_letter)
+        b_lay.addLayout(az_row)
 
         self.cinema_view_stack = QStackedWidget()
         self.cinema_rails = SkyRailBrowser()
@@ -664,14 +806,15 @@ class SkyQWindow(QMainWindow):
         self.cinema_rails.itemActivated.connect(lambda p: self._open_movie_detail(p[1]))
         self.cinema_view_stack.addWidget(self.cinema_rails)
 
-        self.cinema_grid = SkyCardGrid(cols=7)
-        self.cinema_grid.exitTop.connect(lambda: self.top_nav.setFocus())
-        self.cinema_grid.itemActivated.connect(lambda p: self._open_movie_detail(p[1]))
-        self.cinema_view_stack.addWidget(self.cinema_grid)
+        self.cinema_vgrid = SkyVirtualPosterGrid(mode="movie")
+        self.cinema_vgrid.exitTop.connect(lambda: self.top_nav.setFocus())
+        self.cinema_vgrid.itemHovered.connect(self._on_cinema_hovered)
+        self.cinema_vgrid.itemActivated.connect(self._open_movie_detail)
+        self.cinema_view_stack.addWidget(self.cinema_vgrid)
         b_lay.addWidget(self.cinema_view_stack, 1)
         self.cinema_stack.addWidget(browse)
 
-        # View 1: Netflix-style Movie Detail Page (Poster + Metadata + Cast/Director + Synopsis + Play Movie)
+        # View 1: Netflix-style Movie Detail Page (Poster + Metadata + Cast/Director + Quality Picker + My List + Play Movie)
         detail = QWidget()
         d_lay = QVBoxLayout(detail)
         d_lay.setContentsMargins(6, 6, 6, 6)
@@ -722,8 +865,16 @@ class SkyQWindow(QMainWindow):
         self.movie_play_btn.setObjectName("PrimaryBtn")
         self.movie_play_btn.setFixedHeight(44)
         self.movie_play_btn.setStyleSheet("padding: 8px 28px; font-size: 15px; font-weight: 700;")
-        self.movie_play_btn.clicked.connect(lambda: self._play_vod_url(self.cinema_detail_movie) if self.cinema_detail_movie else None)
+        self.movie_play_btn.clicked.connect(self._play_selected_movie_stream)
+        self.movie_mylist_btn = QPushButton("★  Add to My List")
+        self.movie_mylist_btn.setFixedHeight(44)
+        self.movie_mylist_btn.clicked.connect(lambda: self._toggle_mylist("movie", self.cinema_detail_movie) if self.cinema_detail_movie else None)
+        self.movie_stream_combo = QComboBox()
+        self.movie_stream_combo.setFixedHeight(40)
+        self.movie_stream_combo.setMinimumWidth(190)
         btn_row.addWidget(self.movie_play_btn)
+        btn_row.addWidget(self.movie_mylist_btn)
+        btn_row.addWidget(self.movie_stream_combo)
         btn_row.addStretch(1)
 
         info_col.addWidget(self.movie_detail_title)
@@ -745,34 +896,58 @@ class SkyQWindow(QMainWindow):
         page = QWidget()
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(8)
+        lay.setSpacing(6)
 
         self.boxsets_stack = QStackedWidget()
         lay.addWidget(self.boxsets_stack, 1)
 
-        # View 0: Netflix-style TV Series / Box Sets Browse (Hero + Search/Filter + Horizontal Rails / Grid)
+        # View 0: Netflix-style TV Series / Box Sets Browse (Hero + Mode Pills + Search/Sort + A-Z Jump + Rails / Virtualized Wall)
         gal = QWidget()
         g_lay = QVBoxLayout(gal)
         g_lay.setContentsMargins(0, 0, 0, 0)
-        g_lay.setSpacing(8)
+        g_lay.setSpacing(6)
 
         self.series_hero = SkyHeroBanner(self.skin)
+        self.series_hero.setMinimumHeight(165)
+        self.series_hero.setMaximumHeight(192)
         self.series_hero.watch_clicked.connect(lambda: self._open_series_show_centre(self.series_hero_obj) if self.series_hero_obj else None)
         g_lay.addWidget(self.series_hero)
 
-        s_flt = QHBoxLayout()
-        s_flt.setSpacing(10)
-        self.series_group = QComboBox()
-        self.series_group.currentIndexChanged.connect(self._populate_series_grid)
-        self.series_search = QLineEdit()
-        self.series_search.setPlaceholderText("Search TV Series & Box Sets...")
-        self.series_search.textChanged.connect(self._populate_series_grid)
+        self.series_mode_items = ["Discover", "Browse All", "My List", "Multi-Season", "Most Episodes", "Limited Series", "Daily & Talk"]
+        sm_row = QHBoxLayout()
+        sm_row.setSpacing(10)
+        self.series_mode_pills = TopNavPillBar(self.series_mode_items, self.skin, compact=True)
+        self.series_mode_pills.currentChanged.connect(lambda _i: self._populate_series_grid())
+        self.series_mode_pills.enterDown.connect(lambda _i: (self.series_rails if self.series_view_stack.currentIndex() == 0 else self.series_vgrid).setFocus())
         self.series_count_lbl = QLabel("")
         self.series_count_lbl.setObjectName("MutedLabel")
+        sm_row.addWidget(self.series_mode_pills)
+        sm_row.addStretch(1)
+        sm_row.addWidget(self.series_count_lbl)
+        g_lay.addLayout(sm_row)
+
+        s_flt = QHBoxLayout()
+        s_flt.setSpacing(8)
+        self.series_group = QComboBox()
+        self.series_group.currentIndexChanged.connect(self._populate_series_grid)
+        self.series_sort = QComboBox()
+        self.series_sort.addItems(["Most Seasons", "Most Episodes", "A → Z", "Z → A"])
+        self.series_sort.currentIndexChanged.connect(self._populate_series_grid)
+        self.series_search = QLineEdit()
+        self.series_search.setPlaceholderText("Search all TV series & box sets...")
+        self.series_search.textChanged.connect(self._populate_series_grid)
+        self.series_clear_btn = QPushButton("Clear")
+        self.series_clear_btn.setMinimumWidth(82)
+        self.series_clear_btn.setStyleSheet("padding: 6px 14px; font-size: 12px;")
+        self.series_clear_btn.clicked.connect(self._clear_series_filters)
         s_flt.addWidget(self.series_group)
         s_flt.addWidget(self.series_search, 1)
-        s_flt.addWidget(self.series_count_lbl)
+        s_flt.addWidget(self.series_sort)
+        s_flt.addWidget(self.series_clear_btn)
         g_lay.addLayout(s_flt)
+
+        s_az_row, self.series_az_btns = self._make_az_bar(self._on_series_letter)
+        g_lay.addLayout(s_az_row)
 
         self.series_view_stack = QStackedWidget()
         self.series_rails = SkyRailBrowser()
@@ -780,14 +955,15 @@ class SkyQWindow(QMainWindow):
         self.series_rails.itemActivated.connect(lambda p: self._open_series_show_centre(p[1]))
         self.series_view_stack.addWidget(self.series_rails)
 
-        self.series_grid = SkyCardGrid(cols=5)
-        self.series_grid.exitTop.connect(lambda: self.top_nav.setFocus())
-        self.series_grid.itemActivated.connect(lambda p: self._open_series_show_centre(p[1]))
-        self.series_view_stack.addWidget(self.series_grid)
+        self.series_vgrid = SkyVirtualPosterGrid(mode="series")
+        self.series_vgrid.exitTop.connect(lambda: self.top_nav.setFocus())
+        self.series_vgrid.itemHovered.connect(self._on_series_hovered)
+        self.series_vgrid.itemActivated.connect(self._open_series_show_centre)
+        self.series_view_stack.addWidget(self.series_vgrid)
         g_lay.addWidget(self.series_view_stack, 1)
         self.boxsets_stack.addWidget(gal)
 
-        # View 1: Netflix-style Series Detail + Season Selector + Intuitive Episode List
+        # View 1: Netflix-style Series Detail + Scrollable Season Selector + Intuitive Episode List
         show = QWidget()
         sh_lay = QVBoxLayout(show)
         sh_lay.setContentsMargins(4, 4, 4, 4)
@@ -799,9 +975,12 @@ class SkyQWindow(QMainWindow):
         self.series_play_first_btn = QPushButton("▶  Play S01E01")
         self.series_play_first_btn.setObjectName("PrimaryBtn")
         self.series_play_first_btn.clicked.connect(self._play_first_series_episode)
+        self.series_mylist_btn = QPushButton("★  Add to My List")
+        self.series_mylist_btn.clicked.connect(lambda: self._toggle_mylist("series", self.current_series) if self.current_series else None)
         top_r.addWidget(self.series_back_btn)
         top_r.addSpacing(10)
         top_r.addWidget(self.series_play_first_btn)
+        top_r.addWidget(self.series_mylist_btn)
         top_r.addStretch(1)
         sh_lay.addLayout(top_r)
 
@@ -839,9 +1018,22 @@ class SkyQWindow(QMainWindow):
         hc_lay.addLayout(s_info, 1)
         sh_lay.addWidget(hdr_card)
 
+        self.season_scroll = QScrollArea()
+        self.season_scroll.setFixedHeight(44)
+        self.season_scroll.setWidgetResizable(True)
+        self.season_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.season_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.season_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        season_host = QWidget()
+        season_host.setStyleSheet("background: transparent;")
+        sh_pills = QHBoxLayout(season_host)
+        sh_pills.setContentsMargins(0, 0, 0, 0)
         self.season_pills = TopNavPillBar(["Season 1"], self.skin, compact=True)
         self.season_pills.currentChanged.connect(self._on_season_changed)
-        sh_lay.addWidget(self.season_pills)
+        sh_pills.addWidget(self.season_pills)
+        sh_pills.addStretch(1)
+        self.season_scroll.setWidget(season_host)
+        sh_lay.addWidget(self.season_scroll)
 
         self.ep_list = QListWidget()
         self.ep_list.setSpacing(4)
@@ -1168,10 +1360,13 @@ class SkyQWindow(QMainWindow):
         b_row = QHBoxLayout()
         full_btn = QPushButton("Toggle Fullscreen (F11)")
         full_btn.clicked.connect(self._toggle_fullscreen)
+        remote_btn = QPushButton("Test TV Remote Keys...")
+        remote_btn.clicked.connect(self._open_remote_tester)
         apply_btn = QPushButton("Save && Reload")
         apply_btn.setObjectName("PrimaryBtn")
         apply_btn.clicked.connect(self._save_and_reload_sources)
         b_row.addWidget(full_btn)
+        b_row.addWidget(remote_btn)
         b_row.addWidget(apply_btn)
         b_row.addStretch(1)
         p_lay.addLayout(b_row)
@@ -1183,9 +1378,28 @@ class SkyQWindow(QMainWindow):
     # ---- Skin & PiP Mini-TV Positioning ------------------------------------------------
     def _apply_skin(self):
         self.setStyleSheet(skins.build_qss(self.skin))
-        for w in (self.canvas, self.top_nav, self.epg_topic_pills, self.rec_tabs, self.home_hero, self.epg_hero, self.cinema_hero, self.apps_hero, self.epg_grid, self.banner):
+        for w in (
+            self.canvas,
+            self.top_nav,
+            self.epg_topic_pills,
+            self.rec_tabs,
+            self.home_hero,
+            self.epg_hero,
+            self.cinema_hero,
+            self.series_hero,
+            self.apps_hero,
+            self.cinema_mode_pills,
+            self.series_mode_pills,
+            self.season_pills,
+            self.epg_grid,
+            self.banner,
+            self.vod_bar,
+        ):
             w.skin = self.skin
             w.update()
+        for vg in (self.cinema_vgrid, self.series_vgrid):
+            vg.skin = self.skin
+            vg.viewport().update()
 
     def _on_skin_preset(self, name):
         if name in skins.PRESETS:
@@ -1235,6 +1449,8 @@ class SkyQWindow(QMainWindow):
             self.app_webview.raise_()
             return
         self.banner.setGeometry(0, r.height() - self.banner.height(), r.width(), self.banner.height())
+        if hasattr(self, "vod_bar"):
+            self.vod_bar.setGeometry(0, r.height() - self.vod_bar.height(), r.width(), self.vod_bar.height())
         self.digit_osd.setGeometry(r.width() - 170, 28, 140, 52)
 
         if self.overlay_mode == "live":
@@ -1350,7 +1566,12 @@ class SkyQWindow(QMainWindow):
         if obj is self.mpv:
             if ev.type() == QEvent.Type.MouseButtonPress and ev.button() == Qt.MouseButton.LeftButton:
                 if self.overlay_mode == "live":
-                    if self.banner.isVisible():
+                    if self.playback_kind == "vod":
+                        if self.vod_bar.isVisible():
+                            self._hide_vod_bar()
+                        else:
+                            self._show_vod_bar()
+                    elif self.banner.isVisible():
                         self._hide_banner()
                     elif self.current_ch:
                         self.banner_prog_offset = 0
@@ -1367,10 +1588,34 @@ class SkyQWindow(QMainWindow):
             if ev.type() == QEvent.Type.MouseButtonDblClick and self.overlay_mode == "live":
                 self._toggle_fullscreen()
                 return True
+
+        # Global TV remote key & air-mouse Back/Forward interception for child widgets (QtWebEngine, QListWidget, etc.)
+        if (
+            QApplication.activeModalWidget() is None
+            and isinstance(obj, QWidget)
+            and (obj is self or self.isAncestorOf(obj))
+        ):
+            etype = ev.type()
+            if etype == QEvent.Type.KeyPress:
+                if self._handle_remote_action(ev.key(), ev.modifiers(), from_filter=True):
+                    return True
+            elif etype == QEvent.Type.MouseButtonPress:
+                btn = ev.button()
+                if btn == Qt.MouseButton.RightButton:
+                    if obj is not self.mpv and not isinstance(obj, QLineEdit):
+                        self._handle_back()
+                        return True
+                elif btn == Qt.MouseButton.BackButton:
+                    self._handle_back()
+                    return True
+                elif btn == Qt.MouseButton.ForwardButton:
+                    self._handle_forward()
+                    return True
+
         return super().eventFilter(obj, ev)
 
     def closeEvent(self, ev):
-        for t in ("clock_timer", "rec_timer", "banner_timer", "digit_timer", "toast_timer", "auto_refresh_timer"):
+        for t in ("clock_timer", "rec_timer", "banner_timer", "vod_bar_timer", "vod_tick_timer", "digit_timer", "toast_timer", "auto_refresh_timer", "_meta_debounce"):
             timer = getattr(self, t, None)
             if timer is not None:
                 timer.stop()
@@ -1379,6 +1624,12 @@ class SkyQWindow(QMainWindow):
         if hasattr(self, "mpv") and self.mpv is not None:
             try:
                 self.mpv.close_player()
+            except Exception:
+                pass
+        for th in list(getattr(self, "_threads", ())):
+            try:
+                if th.isRunning():
+                    th.wait(2000)
             except Exception:
                 pass
         super().closeEvent(ev)
@@ -1406,14 +1657,14 @@ class SkyQWindow(QMainWindow):
             elif self.cinema_view_stack.currentIndex() == 0:
                 self.cinema_rails.setFocus()
             else:
-                self.cinema_grid.setFocus()
+                self.cinema_vgrid.setFocus()
         elif idx == 3:
             if self.boxsets_stack.currentIndex() == 1:
                 self.ep_list.setFocus()
             elif self.series_view_stack.currentIndex() == 0:
                 self.series_rails.setFocus()
             else:
-                self.series_grid.setFocus()
+                self.series_vgrid.setFocus()
         elif idx == 4:
             self.apps_browser.setFocus()
         elif idx == 5:
@@ -1522,15 +1773,19 @@ class SkyQWindow(QMainWindow):
         self.cinema_group.blockSignals(True)
         self.cinema_group.clear()
         self.cinema_group.addItem("All Movie Categories", None)
-        for g in sorted({m.get("group", "Movies") for m in self.vod_cat.get("movies", [])}):
+        m_groups = sorted({m.get("group", "Movies") for m in self.vod_cat.get("movies", [])})
+        for g in m_groups:
             self.cinema_group.addItem(g, g)
+        self.cinema_group.setVisible(len(m_groups) > 1)
         self.cinema_group.blockSignals(False)
 
         self.series_group.blockSignals(True)
         self.series_group.clear()
         self.series_group.addItem("All Series Categories", None)
-        for g in sorted({s.get("group", "Box Sets") for s in self.vod_cat.get("series", [])}):
+        s_groups = sorted({s.get("group", "Box Sets") for s in self.vod_cat.get("series", [])})
+        for g in s_groups:
             self.series_group.addItem(g, g)
+        self.series_group.setVisible(len(s_groups) > 1)
         self.series_group.blockSignals(False)
 
         self._populate_home_rails()
@@ -1652,17 +1907,29 @@ class SkyQWindow(QMainWindow):
                 t_cards.append(tc)
             rails.append(("Trending On Demand — Streaming & Box Sets", t_cards))
 
-        # Row 4: Kantan Cinema (2:3 Vertical Movie Posters from M3U VOD!)
+        # Row 4: Kantan Cinema (2:3 Vertical Movie Posters from M3U VOD — lazy infinite scroll + See All!)
         movies = self.vod_cat.get("movies", [])
         if movies:
-            m_cards = []
-            for m in movies[:24]:
+            def _make_home_movie(m):
                 pix = self.poster_store.get(m.get("poster"))
                 pc = SkyPosterCard(("movie", m), m["title"], m.get("year") or m.get("group", "VOD"), self.skin, poster_pix=pix)
+                pc.show_url = m.get("poster")
                 pc.hovered.connect(self._on_home_item_hovered)
                 pc.activated.connect(self._on_home_item_activated)
-                m_cards.append(pc)
-            rails.append(("Kantan Cinema — Movies on Demand", m_cards))
+                return pc
+
+            ordered_movies = sorted(movies, key=lambda m: (0 if m.get("poster") else 1, -(int(m["year"]) if str(m.get("year", "")).isdigit() else 0), -len(m.get("streams") or [1]), m["title"].lower()))
+            init_m = [_make_home_movie(m) for m in ordered_movies[:24]]
+            rails.append((
+                f"Kantan Cinema — Movies on Demand  ({len(ordered_movies):,})",
+                init_m,
+                {
+                    "items": ordered_movies,
+                    "make_card": _make_home_movie,
+                    "loaded": len(init_m),
+                    "on_see_all": lambda: (self.top_nav.set_current(2, animate=True, emit=True), self._jump_cinema_mode("Browse All")),
+                },
+            ))
 
         # Row 5: Apps & Subscriptions (click to sign in & view right inside KantanIPTV!)
         app_tiles = []
@@ -1673,17 +1940,28 @@ class SkyQWindow(QMainWindow):
             app_tiles.append(t)
         rails.append(("Apps & Subscriptions", app_tiles))
 
-        # Row 6: Box Sets (M3U VOD Series)
+        # Row 6: Box Sets (M3U VOD Series — lazy infinite scroll + See All!)
         series = self.vod_cat.get("series", [])
         if series:
-            s_cards = []
-            for s in series[:20]:
+            def _make_home_series(s):
                 pix = self.poster_store.get(s.get("poster"))
                 sc = SkyLandscapeCard(("series", s), s["title"], f"{len(s['episodes'])} episodes", "BOX SET", None, self.skin, show_pix=pix, tint="#1E1B4B")
+                sc.show_url = s.get("poster")
                 sc.hovered.connect(self._on_home_item_hovered)
                 sc.activated.connect(lambda p: self._open_series_show_centre(p[1]))
-                s_cards.append(sc)
-            rails.append(("Box Sets — TV Series", s_cards))
+                return sc
+
+            init_s = [_make_home_series(s) for s in series[:24]]
+            rails.append((
+                f"Box Sets — TV Series  ({len(series):,})",
+                init_s,
+                {
+                    "items": series,
+                    "make_card": _make_home_series,
+                    "loaded": len(init_s),
+                    "on_see_all": lambda: (self.top_nav.set_current(3, animate=True, emit=True), self._jump_series_mode("Browse All")),
+                },
+            ))
 
         # Row 7+: Live Genre Rails (Movies, TV Shows, Sports, News, Kids)
         for tkey, label in (("movies", "Live Movies"), ("shows", "TV Shows"), ("sports", "Sports"), ("news", "News"), ("kids", "Kids")):
@@ -1758,17 +2036,131 @@ class SkyQWindow(QMainWindow):
             self._on_home_item_activated(self.hero_payload)
 
     # ---- Netflix-Style Cinema (Movies) & Box Sets (TV Series) with Rich Metadata -------
-    def _request_vod_meta(self, title, kind="movie", year=""):
+    def _movie_key(self, mov):
+        if not mov:
+            return ""
+        iid = (mov.get("imdb_id") or "").strip().lower()
+        if iid:
+            return iid
+        return f"{mov.get('title', '').strip().lower()}|{mov.get('year', '')}"
+
+    def _series_key(self, ser):
+        return (ser.get("title", "") or "").strip().lower() if ser else ""
+
+    def _is_in_mylist(self, kind, obj):
+        bucket = "movies" if kind == "movie" else "series"
+        key = self._movie_key(obj) if kind == "movie" else self._series_key(obj)
+        return bool(key and key in self.my_list.get(bucket, []))
+
+    def _toggle_mylist(self, kind, obj):
+        if not obj:
+            return
+        bucket = "movies" if kind == "movie" else "series"
+        key = self._movie_key(obj) if kind == "movie" else self._series_key(obj)
+        if not key:
+            return
+        lst = list(self.my_list.get(bucket, []))
+        if key in lst:
+            lst.remove(key)
+            added = False
+        else:
+            lst.append(key)
+            added = True
+        self.my_list[bucket] = lst
+        save_json(MY_LIST_FILE, self.my_list)
+        if kind == "movie":
+            self.movie_mylist_btn.setText("✓  In My List" if added else "★  Add to My List")
+            self.cinema_vgrid.set_my_list(lst)
+        else:
+            self.series_mylist_btn.setText("✓  In My List" if added else "★  Add to My List")
+            self.series_vgrid.set_my_list(lst)
+        self._show_toast(f"{'Added to' if added else 'Removed from'} My List: {obj.get('title', '')}", 2200)
+
+    def _on_cinema_letter(self, letter):
+        self.cinema_letter = letter
+        for lbl, b in self.cinema_az_btns.items():
+            b.blockSignals(True)
+            b.setChecked((lbl == "All" and not letter) or lbl == letter)
+            b.blockSignals(False)
+        self._populate_cinema_grid()
+
+    def _clear_cinema_filters(self):
+        self.cinema_search.blockSignals(True)
+        self.cinema_search.clear()
+        self.cinema_search.blockSignals(False)
+        self.cinema_group.blockSignals(True)
+        self.cinema_group.setCurrentIndex(0)
+        self.cinema_group.blockSignals(False)
+        self.cinema_letter = ""
+        for lbl, b in self.cinema_az_btns.items():
+            b.blockSignals(True)
+            b.setChecked(lbl == "All")
+            b.blockSignals(False)
+        self.cinema_mode_pills.set_current(0, animate=False, emit=False)
+        self._populate_cinema_grid()
+
+    def _on_series_letter(self, letter):
+        self.series_letter = letter
+        for lbl, b in self.series_az_btns.items():
+            b.blockSignals(True)
+            b.setChecked((lbl == "All" and not letter) or lbl == letter)
+            b.blockSignals(False)
+        self._populate_series_grid()
+
+    def _clear_series_filters(self):
+        self.series_search.blockSignals(True)
+        self.series_search.clear()
+        self.series_search.blockSignals(False)
+        self.series_group.blockSignals(True)
+        self.series_group.setCurrentIndex(0)
+        self.series_group.blockSignals(False)
+        self.series_letter = ""
+        for lbl, b in self.series_az_btns.items():
+            b.blockSignals(True)
+            b.setChecked(lbl == "All")
+            b.blockSignals(False)
+        self.series_mode_pills.set_current(0, animate=False, emit=False)
+        self._populate_series_grid()
+
+    def _request_vod_meta(self, title, kind="movie", year="", imdb_id="", immediate=False):
         if self._testing or not title:
             return
-        cached = discover.get_cached_vod_meta(title, kind=kind)
+        cached = discover.get_cached_vod_meta(title, kind=kind, imdb_id=imdb_id)
         if cached is not None:
             self._on_vod_meta_ready(kind, title, cached)
             return
-        key = self.state.get("tmdb_key", "")
-        self.meta_worker = VodMetaWorker(title, kind=kind, year=year, tmdb_key=key)
-        self.meta_worker.ready.connect(self._on_vod_meta_ready)
-        self.meta_worker.start()
+        if immediate:
+            self._start_vod_meta_thread(title, kind=kind, year=year, imdb_id=imdb_id)
+        else:
+            self._meta_pending = (title, kind, year, imdb_id)
+            self._meta_debounce.start(180)
+
+    def _flush_vod_meta_request(self):
+        pend = self._meta_pending
+        self._meta_pending = None
+        if not pend or self._testing:
+            return
+        title, kind, year, imdb_id = pend
+        self._start_vod_meta_thread(title, kind=kind, year=year, imdb_id=imdb_id)
+
+    def _start_vod_meta_thread(self, title, kind="movie", year="", imdb_id=""):
+        key_id = (kind, title)
+        if key_id in self._meta_inflight:
+            return
+        self._meta_inflight.add(key_id)
+        tmdb_key = self.state.get("tmdb_key", "")
+        bus = self._meta_bus
+
+        def _job():
+            try:
+                meta = discover.fetch_vod_metadata(title, kind=kind, year=year, tmdb_key=tmdb_key, imdb_id=imdb_id)
+                bus.ready.emit(kind, title, meta)
+            except (Exception, RuntimeError):
+                pass
+            finally:
+                self._meta_inflight.discard(key_id)
+
+        threading.Thread(target=_job, daemon=True).start()
 
     def _on_vod_meta_ready(self, kind, title, meta):
         if not isinstance(meta, dict):
@@ -1789,60 +2181,160 @@ class SkyQWindow(QMainWindow):
         movies = self.vod_cat.get("movies", [])
         grp = self.cinema_group.currentData()
         q = self.cinema_search.text().strip().lower()
+        mode_idx = self.cinema_mode_pills.current_idx if hasattr(self.cinema_mode_pills, "current_idx") else 0
+        mode = self.cinema_mode_items[mode_idx] if 0 <= mode_idx < len(self.cinema_mode_items) else "Discover"
+        letter = self.cinema_letter
+        sort_mode = self.cinema_sort.currentText() if hasattr(self, "cinema_sort") else "Newest First"
+        my_keys = set(self.my_list.get("movies", []))
+
+        def _yr(m):
+            y = m.get("year", "")
+            return int(y) if str(y).isdigit() else 0
+
+        def _q_rank(m):
+            return {"4K": 0, "1080p": 1, "720p": 2}.get(m.get("quality") or "", 3)
+
+        def _match_letter(title):
+            if not letter:
+                return True
+            ch = (title or "")[:1].upper()
+            return (not ch.isalpha()) if letter == "#" else ch == letter
+
+        def _match_mode(m):
+            yr = _yr(m)
+            if mode == "My List":
+                return self._movie_key(m) in my_keys
+            if mode == "4K UHD":
+                return m.get("quality") == "4K"
+            if mode == "2026":
+                return yr == 2026
+            if mode == "2025":
+                return yr == 2025
+            if mode == "2024":
+                return yr == 2024
+            if mode == "2020s":
+                return 2020 <= yr <= 2023
+            if mode == "2010s":
+                return 2010 <= yr <= 2019
+            if mode == "Classics":
+                return 0 < yr < 2000
+            return True
+
         filtered = [
             m for m in movies
             if (not grp or m.get("group") == grp)
-            and (not q or q in m["title"].lower() or q in m.get("group", "").lower() or q in m.get("year", ""))
+            and _match_mode(m)
+            and _match_letter(m.get("title", ""))
+            and (
+                not q
+                or q in m["title"].lower()
+                or q in m.get("group", "").lower()
+                or q in m.get("year", "")
+                or q in (m.get("imdb_id") or "").lower()
+            )
         ]
-        self.cinema_count_lbl.setText(f"{len(filtered)} movies")
+
+        if sort_mode == "A → Z":
+            filtered.sort(key=lambda m: m["title"].lower())
+        elif sort_mode == "Z → A":
+            filtered.sort(key=lambda m: m["title"].lower(), reverse=True)
+        elif sort_mode == "4K First":
+            filtered.sort(key=lambda m: (_q_rank(m), -_yr(m), 0 if m.get("poster") else 1, m["title"].lower()))
+        elif sort_mode == "Most Streams":
+            filtered.sort(key=lambda m: (-len(m.get("streams") or [1]), -_yr(m), m["title"].lower()))
+        else:
+            filtered.sort(key=lambda m: (-_yr(m), 0 if m.get("poster") else 1, _q_rank(m), m["title"].lower()))
+
+        self.cinema_count_lbl.setText(f"{len(filtered):,} movies" + (f" (of {len(movies):,})" if len(filtered) != len(movies) else ""))
         if not filtered:
+            empty_msg = "Your My List is empty. Click ★ Add to My List on any movie." if mode == "My List" else "No movies match your current filters."
             self.cinema_hero.set_hero(
                 "Kantan Cinema",
                 "VOD Movies via M3U",
-                "No VOD Movies Loaded Yet",
-                "Add a custom IPTV M3U URL or file containing VOD movies in Sources, then click Save & Reload.",
+                "No Movies Found" if movies else "No VOD Movies Loaded Yet",
+                empty_msg if movies else "Add a custom IPTV M3U URL or file containing VOD movies in Sources, then click Save & Reload.",
                 badges=["VOD"],
                 cta="",
             )
             self.cinema_rails.set_rails([])
-            self.cinema_grid.set_cards([], "No VOD movies found yet.")
+            self.cinema_vgrid.set_items([], self.poster_store, self.skin, my_keys, empty_msg)
             self.cinema_view_stack.setCurrentIndex(1)
             return
 
-        self._on_cinema_hovered(filtered[0])
-
         def _make_poster(m):
             pix = self.poster_store.get(m.get("poster"))
-            pc = SkyPosterCard(("movie", m), m["title"], m.get("year") or m.get("group", "VOD"), self.skin, poster_pix=pix)
+            sub = " • ".join(x for x in (m.get("year"), m.get("quality")) if x) or m.get("group", "VOD")
+            pc = SkyPosterCard(("movie", m), m["title"], sub, self.skin, poster_pix=pix)
             pc.show_url = m.get("poster")
             pc.hovered.connect(lambda p: self._on_cinema_hovered(p[1]))
             pc.activated.connect(lambda p: self._open_movie_detail(p[1]))
             return pc
 
-        # Netflix-style horizontal genre rails when browsing; full grid when searching or filtering a single category
-        if not q and not grp:
-            by_grp = {}
-            for m in filtered:
-                gname = m.get("group") or "Movies"
-                by_grp.setdefault(gname, []).append(m)
-            rails = [("Featured & Recently Added", [_make_poster(m) for m in filtered[:18]])]
-            for gname, gmovies in sorted(by_grp.items(), key=lambda kv: (-len(kv[1]), kv[0].lower()))[:10]:
-                rails.append((f"{gname}  ({len(gmovies)})", [_make_poster(m) for m in gmovies[:24]]))
+        # Netflix-style horizontal lazy-loading rails in Discover mode; full un-capped virtualized poster wall for Browse All / any filter / A-Z / Search!
+        if mode == "Discover" and not q and not letter and not grp:
+            def _rail_spec(title, arr, target_mode):
+                init = [_make_poster(m) for m in arr[:30]]
+                return (
+                    title,
+                    init,
+                    {
+                        "items": arr,
+                        "make_card": _make_poster,
+                        "loaded": len(init),
+                        "on_see_all": lambda tm=target_mode: self._jump_cinema_mode(tm),
+                    },
+                )
+
+            by_year = sorted(filtered, key=lambda m: (0 if m.get("poster") else 1, -_yr(m), -len(m.get("streams") or [1]), _q_rank(m), m["title"].lower()))
+            self._on_cinema_hovered(by_year[0])
+            rails = []
+            saved = [m for m in by_year if self._movie_key(m) in my_keys]
+            if saved:
+                rails.append(_rail_spec(f"My List  ({len(saved)})", saved, "My List"))
+            latest = [m for m in by_year if _yr(m) >= 2025] or by_year
+            rails.append(_rail_spec(f"Latest Releases  ({len(latest):,})", latest, "Browse All"))
+            uhd = [m for m in by_year if m.get("quality") == "4K"]
+            if uhd:
+                rails.append(_rail_spec(f"4K / UHD Cinema  ({len(uhd):,})", uhd, "4K UHD"))
+            y2024 = [m for m in by_year if _yr(m) == 2024]
+            if y2024:
+                rails.append(_rail_spec(f"2024 Releases  ({len(y2024):,})", y2024, "2024"))
+            h2020 = [m for m in by_year if 2020 <= _yr(m) <= 2023]
+            if h2020:
+                rails.append(_rail_spec(f"2020s Hits  ({len(h2020):,})", h2020, "2020s"))
+            h2010 = [m for m in by_year if 2010 <= _yr(m) <= 2019]
+            if h2010:
+                rails.append(_rail_spec(f"2010s Collection  ({len(h2010):,})", h2010, "2010s"))
+            h2000 = [m for m in by_year if 2000 <= _yr(m) <= 2009]
+            if h2000:
+                rails.append(_rail_spec(f"2000s Favourites  ({len(h2000):,})", h2000, "Browse All"))
+            classic = [m for m in by_year if 0 < _yr(m) < 2000]
+            if classic:
+                rails.append(_rail_spec(f"Classic Cinema  ({len(classic):,})", classic, "Classics"))
             self.cinema_rails.set_rails(rails)
             self.cinema_view_stack.setCurrentIndex(0)
         else:
-            self.cinema_grid.set_cards([_make_poster(m) for m in filtered[:120]])
+            self.cinema_vgrid.set_items([("movie", m) for m in filtered], self.poster_store, self.skin, my_keys)
             self.cinema_view_stack.setCurrentIndex(1)
 
+    def _jump_cinema_mode(self, mode_name):
+        if mode_name in self.cinema_mode_items:
+            idx = self.cinema_mode_items.index(mode_name)
+            self.cinema_mode_pills.set_current(idx, animate=True, emit=True)
+            self.cinema_vgrid.setFocus()
+
     def _render_cinema_hero(self, mov, meta=None):
-        meta = meta or discover.get_cached_vod_meta(mov["title"], kind="movie") or {}
+        meta = meta or discover.get_cached_vod_meta(mov["title"], kind="movie", imdb_id=mov.get("imdb_id", "")) or {}
         pix = self.poster_store.get(meta.get("backdrop") or mov.get("poster") or meta.get("poster"))
+        streams = mov.get("streams") or []
         bits = [b for b in (meta.get("year") or mov.get("year"), meta.get("runtime"), meta.get("rating"), meta.get("genres") or mov.get("group", "VOD")) if b]
         sub = "  •  ".join(bits) or "Movies on Demand"
         desc = meta.get("overview") or f"Available on demand from {mov.get('provider', 'Custom M3U')}."
         if meta.get("cast"):
             desc = f"{desc}\nStarring: {meta['cast']}"
-        badges = ["HD", "VOD"]
+        badges = [mov.get("quality") or "HD", "VOD"]
+        if len(streams) > 1:
+            badges.append(f"{len(streams)} Streams")
         if meta.get("runtime"):
             badges.append(meta["runtime"])
         self.cinema_hero.set_hero("Kantan Cinema", sub, mov["title"], desc, badges=badges, pixmap=pix, cta="Details & Play")
@@ -1850,20 +2342,47 @@ class SkyQWindow(QMainWindow):
     def _on_cinema_hovered(self, mov):
         self.cinema_hero_movie = mov
         self._render_cinema_hero(mov)
-        self._request_vod_meta(mov["title"], kind="movie", year=mov.get("year", ""))
+        self._request_vod_meta(mov["title"], kind="movie", year=mov.get("year", ""), imdb_id=mov.get("imdb_id", ""))
 
     def _activate_cinema_hero(self):
         if self.cinema_hero_movie:
             self._open_movie_detail(self.cinema_hero_movie)
 
+    def _play_selected_movie_stream(self):
+        if not self.cinema_detail_movie:
+            return
+        mov = self.cinema_detail_movie
+        label = self.movie_stream_combo.currentText() if self.movie_stream_combo.count() > 0 else (mov.get("quality") or "HD")
+        url = self.movie_stream_combo.currentData() if self.movie_stream_combo.count() > 0 else mov.get("url")
+        sub = "  •  ".join(x for x in (mov.get("year"), label) if x)
+        if url:
+            self._play_vod_url({"title": mov.get("title", "Movie"), "subtitle": sub, "url": url}, return_to="cinema_detail")
+
     def _render_movie_detail(self, mov, meta=None):
-        meta = meta or discover.get_cached_vod_meta(mov["title"], kind="movie") or {}
+        meta = meta or discover.get_cached_vod_meta(mov["title"], kind="movie", imdb_id=mov.get("imdb_id", "")) or {}
         self.movie_detail_title.setText(mov["title"])
-        bits = [b for b in (meta.get("year") or mov.get("year"), meta.get("runtime"), meta.get("rating"), meta.get("genres") or mov.get("group", "VOD"), "HD") if b]
+        bits = [b for b in (meta.get("year") or mov.get("year"), meta.get("runtime"), meta.get("rating"), meta.get("genres") or mov.get("group", "VOD"), mov.get("quality") or "HD") if b]
         self.movie_detail_meta.setText("   •   ".join(bits))
         self.movie_detail_desc.setText(meta.get("overview") or "Loading movie details...")
         self.movie_detail_cast.setText(f"Starring:  {meta['cast']}" if meta.get("cast") else "")
-        self.movie_detail_dir.setText(f"Director:  {meta['director']}" if meta.get("director") else f"Source:  {mov.get('provider', 'Custom M3U')}")
+        dir_parts = []
+        if meta.get("director"):
+            dir_parts.append(f"Director:  {meta['director']}")
+        if mov.get("imdb_id"):
+            dir_parts.append(f"IMDb:  {mov['imdb_id']}")
+        dir_parts.append(f"Source:  {mov.get('provider', 'Custom M3U')}")
+        self.movie_detail_dir.setText("   •   ".join(dir_parts))
+
+        streams = mov.get("streams") or ([{"url": mov.get("url", ""), "quality": mov.get("quality", ""), "label": mov.get("quality") or "HD"}] if mov.get("url") else [])
+        self.movie_stream_combo.blockSignals(True)
+        self.movie_stream_combo.clear()
+        for s in streams:
+            self.movie_stream_combo.addItem(s.get("label") or s.get("quality") or "Stream", s.get("url"))
+        self.movie_stream_combo.setVisible(len(streams) > 1)
+        self.movie_stream_combo.blockSignals(False)
+
+        self.movie_mylist_btn.setText("✓  In My List" if self._is_in_mylist("movie", mov) else "★  Add to My List")
+
         pix = self.poster_store.get(mov.get("poster") or meta.get("poster"))
         if pix and not pix.isNull():
             self.movie_detail_poster.setPixmap(
@@ -1878,7 +2397,7 @@ class SkyQWindow(QMainWindow):
             return
         self.cinema_detail_movie = mov
         self._render_movie_detail(mov)
-        self._request_vod_meta(mov["title"], kind="movie", year=mov.get("year", ""))
+        self._request_vod_meta(mov["title"], kind="movie", year=mov.get("year", ""), imdb_id=mov.get("imdb_id", ""), immediate=True)
         self.top_nav.set_current(2, animate=False, emit=False)
         self.page_stack.setCurrentIndex(2)
         self.cinema_stack.setCurrentIndex(1)
@@ -1889,56 +2408,130 @@ class SkyQWindow(QMainWindow):
         if self.cinema_view_stack.currentIndex() == 0:
             self.cinema_rails.setFocus()
         else:
-            self.cinema_grid.setFocus()
+            self.cinema_vgrid.setFocus()
 
     def _populate_series_grid(self):
+        all_series = self.vod_cat.get("series", [])
         grp = self.series_group.currentData()
         q = self.series_search.text().strip().lower()
+        mode_idx = self.series_mode_pills.current_idx if hasattr(self.series_mode_pills, "current_idx") else 0
+        mode = self.series_mode_items[mode_idx] if 0 <= mode_idx < len(self.series_mode_items) else "Discover"
+        letter = self.series_letter
+        sort_mode = self.series_sort.currentText() if hasattr(self, "series_sort") else "Most Seasons"
+        my_keys = set(self.my_list.get("series", []))
+
+        def _is_daily(s):
+            return any(e.get("season", 0) >= 1990 for e in s.get("episodes", []))
+
+        def _num_seasons(s):
+            return len({e["season"] for e in s.get("episodes", [])})
+
+        def _match_letter(title):
+            if not letter:
+                return True
+            ch = (title or "")[:1].upper()
+            return (not ch.isalpha()) if letter == "#" else ch == letter
+
+        def _match_mode(s):
+            if mode == "My List":
+                return self._series_key(s) in my_keys
+            if mode == "Multi-Season":
+                return (not _is_daily(s)) and _num_seasons(s) >= 2
+            if mode == "Most Episodes":
+                return len(s.get("episodes", [])) >= 20
+            if mode == "Limited Series":
+                return (not _is_daily(s)) and _num_seasons(s) == 1
+            if mode == "Daily & Talk":
+                return _is_daily(s)
+            return True
+
         series = [
-            s for s in self.vod_cat.get("series", [])
-            if (not grp or s.get("group") == grp) and (not q or q in s["title"].lower() or q in s.get("group", "").lower())
+            s for s in all_series
+            if (not grp or s.get("group") == grp)
+            and _match_mode(s)
+            and _match_letter(s.get("title", ""))
+            and (not q or q in s["title"].lower() or q in s.get("group", "").lower())
         ]
-        self.series_count_lbl.setText(f"{len(series)} series")
+
+        if sort_mode == "A → Z":
+            series.sort(key=lambda s: s["title"].lower())
+        elif sort_mode == "Z → A":
+            series.sort(key=lambda s: s["title"].lower(), reverse=True)
+        elif sort_mode == "Most Episodes":
+            series.sort(key=lambda s: (-len(s.get("episodes", [])), 0 if s.get("poster") else 1, s["title"].lower()))
+        else:
+            series.sort(key=lambda s: (-(_num_seasons(s) if not _is_daily(s) else 1), -min(len(s.get("episodes", [])), 150), 0 if s.get("poster") else 1, s["title"].lower()))
+
+        self.series_count_lbl.setText(f"{len(series):,} series" + (f" (of {len(all_series):,})" if len(series) != len(all_series) else ""))
         if not series:
+            empty_msg = "Your My List is empty. Click ★ Add to My List on any series." if mode == "My List" else "No TV series match your current filters."
             self.series_hero.set_hero(
                 "Kantan Box Sets",
                 "TV Series on Demand",
-                "No TV Series / Box Sets Loaded Yet",
-                "Add a custom M3U playlist with TV series episodes in Sources, then click Save & Reload.",
+                "No Series Found" if all_series else "No TV Series / Box Sets Loaded Yet",
+                empty_msg if all_series else "Add a custom M3U playlist with TV series episodes in Sources, then click Save & Reload.",
                 badges=["BOX SET"],
                 cta="",
             )
             self.series_rails.set_rails([])
-            self.series_grid.set_cards([], "No VOD Box Sets / Series loaded yet. Add an M3U with VOD series in Sources.")
+            self.series_vgrid.set_items([], self.poster_store, self.skin, my_keys, empty_msg)
             self.series_view_stack.setCurrentIndex(1)
             return
 
-        self._on_series_hovered(series[0])
-
-        def _make_card(s):
+        def _make_poster(s):
             pix = self.poster_store.get(s.get("poster"))
-            seasons = len({e["season"] for e in s.get("episodes", [])})
-            sub = f"{seasons} {'Season' if seasons == 1 else 'Seasons'}  •  {len(s['episodes'])} Episodes"
-            sc = SkyLandscapeCard(("series", s), s["title"], sub, "BOX SET", None, self.skin, show_pix=pix, tint="#1E1B4B")
-            sc.show_url = s.get("poster")
-            sc.hovered.connect(lambda p: self._on_series_hovered(p[1]))
-            sc.activated.connect(lambda p: self._open_series_show_centre(p[1]))
-            return sc
+            n_eps = len(s.get("episodes", []))
+            n_s = _num_seasons(s)
+            sub = f"{n_eps} eps" if _is_daily(s) else f"{n_s}S • {n_eps} eps"
+            pc = SkyPosterCard(("series", s), s["title"], sub, self.skin, poster_pix=pix)
+            pc.show_url = s.get("poster")
+            pc.hovered.connect(lambda p: self._on_series_hovered(p[1]))
+            pc.activated.connect(lambda p: self._open_series_show_centre(p[1]))
+            return pc
 
-        if not q and not grp:
-            by_grp = {}
-            for s in series:
-                gname = s.get("group") or "Box Sets"
-                by_grp.setdefault(gname, []).append(s)
-            rails = [("Featured Box Sets", [_make_card(s) for s in series[:18]])]
-            for gname, gseries in sorted(by_grp.items(), key=lambda kv: (-len(kv[1]), kv[0].lower()))[:8]:
-                if len(by_grp) > 1:
-                    rails.append((f"{gname}  ({len(gseries)})", [_make_card(s) for s in gseries[:24]]))
+        if mode == "Discover" and not q and not letter and not grp:
+            def _srail_spec(title, arr, target_mode):
+                init = [_make_poster(s) for s in arr[:30]]
+                return (
+                    title,
+                    init,
+                    {
+                        "items": arr,
+                        "make_card": _make_poster,
+                        "loaded": len(init),
+                        "on_see_all": lambda tm=target_mode: self._jump_series_mode(tm),
+                    },
+                )
+
+            self._on_series_hovered(series[0])
+            rails = []
+            saved = [s for s in series if self._series_key(s) in my_keys]
+            if saved:
+                rails.append(_srail_spec(f"My List  ({len(saved)})", saved, "My List"))
+            rails.append(_srail_spec(f"Featured Box Sets  ({len(series):,})", series, "Browse All"))
+            multi = [s for s in series if not _is_daily(s) and _num_seasons(s) >= 2]
+            if multi:
+                rails.append(_srail_spec(f"Multi-Season Box Sets  ({len(multi):,})", multi, "Multi-Season"))
+            binge = sorted([s for s in series if len(s.get("episodes", [])) >= 50], key=lambda s: -len(s.get("episodes", [])))
+            if binge:
+                rails.append(_srail_spec(f"Binge-Worthy (50+ Episodes)  ({len(binge):,})", binge, "Most Episodes"))
+            limited = [s for s in series if not _is_daily(s) and _num_seasons(s) == 1 and len(s.get("episodes", [])) >= 4]
+            if limited:
+                rails.append(_srail_spec(f"Limited & New Series  ({len(limited):,})", limited, "Limited Series"))
+            daily = sorted([s for s in series if _is_daily(s)], key=lambda s: -len(s.get("episodes", [])))
+            if daily:
+                rails.append(_srail_spec(f"Daily & Talk Shows  ({len(daily):,})", daily, "Daily & Talk"))
             self.series_rails.set_rails(rails)
             self.series_view_stack.setCurrentIndex(0)
         else:
-            self.series_grid.set_cards([_make_card(s) for s in series[:100]])
+            self.series_vgrid.set_items([("series", s) for s in series], self.poster_store, self.skin, my_keys)
             self.series_view_stack.setCurrentIndex(1)
+
+    def _jump_series_mode(self, mode_name):
+        if mode_name in self.series_mode_items:
+            idx = self.series_mode_items.index(mode_name)
+            self.series_mode_pills.set_current(idx, animate=True, emit=True)
+            self.series_vgrid.setFocus()
 
     def _render_series_hero(self, ser, meta=None):
         meta = meta or discover.get_cached_vod_meta(ser["title"], kind="series") or {}
@@ -1977,6 +2570,7 @@ class SkyQWindow(QMainWindow):
         self.show_meta_lbl.setText("   •   ".join(b for b in bits if b))
         self.show_desc_lbl.setText(meta.get("overview") or "Select a season below and press Enter or click any episode to play.")
         self.show_cast_lbl.setText(f"Starring:  {meta['cast']}" if meta.get("cast") else "")
+        self.series_mylist_btn.setText("✓  In My List" if self._is_in_mylist("series", ser) else "★  Add to My List")
         pix = self.poster_store.get(ser.get("poster") or meta.get("poster"))
         if pix and not pix.isNull():
             self.show_poster_lbl.setPixmap(
@@ -1986,7 +2580,7 @@ class SkyQWindow(QMainWindow):
             self.show_poster_lbl.setPixmap(QIcon().pixmap(1, 1))
             self.show_poster_lbl.setText(ser["title"][:18])
         # Refresh episode rows with TVMaze episode titles/summaries/runtimes
-        cur_idx = self.season_pills.current if hasattr(self.season_pills, "current") else 0
+        cur_idx = self.season_pills.current_idx if hasattr(self.season_pills, "current_idx") else 0
         self._populate_season_episodes(cur_idx)
 
     def _open_series_show_centre(self, ser):
@@ -1995,7 +2589,9 @@ class SkyQWindow(QMainWindow):
         self.current_series = ser
         self.current_series_meta = discover.get_cached_vod_meta(ser["title"], kind="series") or {}
         self.current_series_seasons = sorted({e["season"] for e in ser.get("episodes", [])}) or [1]
-        self.season_pills.set_items([f"Season {s}" for s in self.current_series_seasons], select=0)
+        is_daily = any(s >= 1990 for s in self.current_series_seasons)
+        labels = [str(s) if is_daily else f"Season {s}" for s in self.current_series_seasons]
+        self.season_pills.set_items(labels, select=0)
         if ser.get("episodes"):
             first = ser["episodes"][0]
             self.series_play_first_btn.setText(f"▶  Play S{first['season']:02d}E{first['episode']:02d}")
@@ -2003,7 +2599,7 @@ class SkyQWindow(QMainWindow):
         else:
             self.series_play_first_btn.setEnabled(False)
         self._render_series_detail(ser, self.current_series_meta)
-        self._request_vod_meta(ser["title"], kind="series")
+        self._request_vod_meta(ser["title"], kind="series", immediate=True)
         self.top_nav.set_current(3, animate=False, emit=False)
         self.page_stack.setCurrentIndex(3)
         self.boxsets_stack.setCurrentIndex(1)
@@ -2016,7 +2612,7 @@ class SkyQWindow(QMainWindow):
         if self.series_view_stack.currentIndex() == 0:
             self.series_rails.setFocus()
         else:
-            self.series_grid.setFocus()
+            self.series_vgrid.setFocus()
 
     def _on_season_changed(self, idx):
         self._populate_season_episodes(idx)
@@ -2040,9 +2636,41 @@ class SkyQWindow(QMainWindow):
             line1 = f"▶  E{ep['episode']:02d}  •  {ep_name}{rt}"
             text = f"{line1}\n     {summary}" if summary else line1
             item = QListWidgetItem(text)
+            all_eps = self.current_series.get("episodes", [])
+            next_ep = None
+            prev_ep = None
+            try:
+                cur_pos = all_eps.index(ep)
+                if cur_pos + 1 < len(all_eps):
+                    ne = all_eps[cur_pos + 1]
+                    nem = ep_meta_map.get(f"{ne['season']}:{ne['episode']}") or {}
+                    next_ep = {
+                        "title": f"{self.current_series['title']} S{ne['season']:02d}E{ne['episode']:02d}",
+                        "subtitle": f"Season {ne['season']} • Episode {ne['episode']}" + (f" • {nem['name']}" if nem.get("name") else ""),
+                        "url": ne["url"],
+                        "_ep": ne,
+                    }
+                if cur_pos - 1 >= 0:
+                    pe = all_eps[cur_pos - 1]
+                    pem = ep_meta_map.get(f"{pe['season']}:{pe['episode']}") or {}
+                    prev_ep = {
+                        "title": f"{self.current_series['title']} S{pe['season']:02d}E{pe['episode']:02d}",
+                        "subtitle": f"Season {pe['season']} • Episode {pe['episode']}" + (f" • {pem['name']}" if pem.get("name") else ""),
+                        "url": pe["url"],
+                        "_ep": pe,
+                    }
+            except ValueError:
+                pass
             item.setData(
                 Qt.ItemDataRole.UserRole,
-                {"title": f"{self.current_series['title']} S{ep['season']:02d}E{ep['episode']:02d}", "url": ep["url"]},
+                {
+                    "title": f"{self.current_series['title']} S{ep['season']:02d}E{ep['episode']:02d}",
+                    "subtitle": f"Season {ep['season']} • Episode {ep['episode']} • {ep_name}",
+                    "url": ep["url"],
+                    "_next": next_ep,
+                    "_prev": prev_ep,
+                    "_ep": ep,
+                },
             )
             self.ep_list.addItem(item)
         if self.ep_list.count() > 0:
@@ -2050,8 +2678,31 @@ class SkyQWindow(QMainWindow):
 
     def _play_first_series_episode(self):
         if self.current_series and self.current_series.get("episodes"):
-            ep = self.current_series["episodes"][0]
-            self._play_vod_url({"title": f"{self.current_series['title']} S{ep['season']:02d}E{ep['episode']:02d}", "url": ep["url"]})
+            all_eps = self.current_series["episodes"]
+            ep = all_eps[0]
+            ep_meta_map = (self.current_series_meta or {}).get("episodes") or {}
+            em = ep_meta_map.get(f"{ep['season']}:{ep['episode']}") or {}
+            next_ep = None
+            if len(all_eps) > 1:
+                ne = all_eps[1]
+                nem = ep_meta_map.get(f"{ne['season']}:{ne['episode']}") or {}
+                next_ep = {
+                    "title": f"{self.current_series['title']} S{ne['season']:02d}E{ne['episode']:02d}",
+                    "subtitle": f"Season {ne['season']} • Episode {ne['episode']}" + (f" • {nem['name']}" if nem.get("name") else ""),
+                    "url": ne["url"],
+                    "_ep": ne,
+                }
+            self._play_vod_url(
+                {
+                    "title": f"{self.current_series['title']} S{ep['season']:02d}E{ep['episode']:02d}",
+                    "subtitle": f"Season {ep['season']} • Episode {ep['episode']}" + (f" • {em['name']}" if em.get("name") else ""),
+                    "url": ep["url"],
+                    "_ep": ep,
+                },
+                return_to="boxsets_detail",
+                next_ep=next_ep,
+                prev_ep=None,
+            )
 
     # ---- Local Recording Service (PVR) -------------------------------------------------
     def _is_recorder_running(self):
@@ -2294,7 +2945,7 @@ class SkyQWindow(QMainWindow):
         it = self.rec_list.currentItem()
         data = it.data(Qt.ItemDataRole.UserRole) if it else None
         if data and data.get("files"):
-            self._play_vod_url({"title": data["title"], "url": data["files"][0]})
+            self._play_vod_url({"title": data["title"], "subtitle": "Recording", "url": data["files"][0]}, return_to="recordings")
 
     def _stop_selected_rec(self):
         it = self.rec_list.currentItem()
@@ -2437,17 +3088,266 @@ class SkyQWindow(QMainWindow):
         save_json(FAV_FILE, sorted(self.favs))
         self._populate_home_rails()
 
-    # ---- Playback & Live Info Banner ---------------------------------------------------
-    def _play_vod_url(self, item):
+    # ---- Playback & Live Info / VOD Controls Banners -----------------------------------
+    def _episode_neighbors(self, ep_obj):
+        next_ep = prev_ep = None
+        if ep_obj and self.current_series:
+            all_eps = self.current_series.get("episodes", [])
+            ep_meta_map = (self.current_series_meta or {}).get("episodes") or {}
+            try:
+                pos = all_eps.index(ep_obj)
+                if pos + 1 < len(all_eps):
+                    n2 = all_eps[pos + 1]
+                    nm2 = ep_meta_map.get(f"{n2['season']}:{n2['episode']}") or {}
+                    next_ep = {
+                        "title": f"{self.current_series['title']} S{n2['season']:02d}E{n2['episode']:02d}",
+                        "subtitle": f"Season {n2['season']} • Episode {n2['episode']}" + (f" • {nm2['name']}" if nm2.get("name") else ""),
+                        "url": n2["url"],
+                        "_ep": n2,
+                    }
+                if pos - 1 >= 0:
+                    p2 = all_eps[pos - 1]
+                    pm2 = ep_meta_map.get(f"{p2['season']}:{p2['episode']}") or {}
+                    prev_ep = {
+                        "title": f"{self.current_series['title']} S{p2['season']:02d}E{p2['episode']:02d}",
+                        "subtitle": f"Season {p2['season']} • Episode {p2['episode']}" + (f" • {pm2['name']}" if pm2.get("name") else ""),
+                        "url": p2["url"],
+                        "_ep": p2,
+                    }
+            except ValueError:
+                pass
+        return next_ep, prev_ep
+
+    def _play_vod_url(self, item, return_to=None, next_ep=None, prev_ep=None):
+        if not item:
+            return
         url = item.get("url")
         if not url:
             return
+        if next_ep is None and item.get("_next"):
+            next_ep = item.get("_next")
+        if prev_ep is None and item.get("_prev"):
+            prev_ep = item.get("_prev")
+        if return_to is None and self.page_stack.currentIndex() == 3 and self.boxsets_stack.currentIndex() == 1:
+            return_to = "boxsets_detail"
+        elif return_to is None and self.page_stack.currentIndex() == 2 and self.cinema_stack.currentIndex() == 1:
+            return_to = "cinema_detail"
+        self.playback_kind = "vod"
+        self.current_vod = dict(item)
+        self.vod_return_page = return_to
+        self.vod_next_ep = next_ep
+        self.vod_prev_ep = prev_ep
+        self.banner_timer.stop()
+        self.banner.hide()
+        self.vod_bar.set_media(item.get("title", "Video"), item.get("subtitle", ""), has_next=bool(next_ep))
         self.mpv.play(url)
         self._set_overlay_mode("live")
+        self._show_vod_bar()
+
+    def _on_vod_interaction(self, active):
+        self._vod_interacting = bool(active)
+        if active:
+            self.vod_bar_timer.stop()
+        elif self.vod_bar.isVisible() and not self.mpv.is_paused():
+            self.vod_bar_timer.start(5500)
+
+    def _show_vod_bar(self):
+        self.banner_timer.stop()
+        self.banner.hide()
+        r = self.root.rect()
+        self.vod_bar.setGeometry(0, r.height() - self.vod_bar.height(), r.width(), self.vod_bar.height())
+        self.vod_bar.show()
+        self.vod_bar.raise_()
+        self._sync_vod_bar()
+        self.vod_tick_timer.start()
+        if not self._vod_interacting and not self.mpv.is_paused():
+            self.vod_bar_timer.start(5500)
+        else:
+            self.vod_bar_timer.stop()
+
+    def _hide_vod_bar(self):
+        self.vod_bar_timer.stop()
+        self.vod_tick_timer.stop()
+        self.vod_bar.hide()
+
+    def _maybe_hide_vod_bar(self):
+        if self._vod_interacting or self.mpv.is_paused():
+            return
+        self._hide_vod_bar()
+
+    def _sync_vod_bar(self):
+        if self.playback_kind != "vod" or not self.vod_bar.isVisible():
+            return
+        pos, dur = self.mpv.position_duration()
+        paused = self.mpv.is_paused()
+        try:
+            vol = float(self.mpv.get("volume") or 100)
+        except (TypeError, ValueError):
+            vol = 100.0
+        muted = self.mpv.get("mute") == "yes"
+        self.vod_bar.update_state(pos, dur, paused, vol, muted, self.mpv.tracks("audio"), self.mpv.tracks("sub"))
+
+    def _toggle_vod_pause(self):
+        try:
+            paused = self.mpv.toggle_pause()
+            self._show_toast("Paused" if paused else "Playing", 1400)
+            self._show_vod_bar()
+        except Exception:
+            pass
+
+    def _seek_vod_delta(self, seconds):
+        try:
+            self.mpv.seek(seconds, "relative")
+            sign = "+" if seconds >= 0 else ""
+            self._show_toast(f"Seek {sign}{seconds}s", 1100)
+            self._show_vod_bar()
+        except Exception:
+            pass
+
+    def _seek_vod_abs(self, position):
+        try:
+            self.mpv.seek(position, "absolute")
+            self._show_vod_bar()
+        except Exception:
+            pass
+
+    def _select_audio_track(self, tid):
+        try:
+            self.mpv.set_track("audio", tid)
+            tr = next((t for t in self.mpv.tracks("audio") if t["id"] == tid), None)
+            self._show_toast(f"Audio: {tr['label']}" if tr else f"Audio track {tid}", 1800)
+            self._sync_vod_bar()
+        except Exception:
+            pass
+
+    def _select_sub_track(self, tid):
+        try:
+            self.mpv.set_track("sub", tid)
+            if tid in (None, "", "no", 0):
+                self._show_toast("Subtitles: Off", 1600)
+            else:
+                tr = next((t for t in self.mpv.tracks("sub") if t["id"] == tid), None)
+                self._show_toast(f"Subtitles: {tr['label']}" if tr else f"Subtitle track {tid}", 1800)
+            self._sync_vod_bar()
+        except Exception:
+            pass
+
+    def _cycle_sub_track(self):
+        try:
+            msg = self.mpv.cycle_track("sub")
+            self._show_toast(msg, 1800)
+            if self.playback_kind == "vod":
+                self._sync_vod_bar()
+        except Exception:
+            pass
+
+    def _cycle_audio_track(self):
+        try:
+            msg = self.mpv.cycle_track("audio")
+            self._show_toast(msg, 1800)
+            if self.playback_kind == "vod":
+                self._sync_vod_bar()
+        except Exception:
+            pass
+
+    def _set_volume_value(self, val):
+        try:
+            v = max(0, min(100, int(val)))
+            self.mpv.set("volume", str(v))
+            if v > 0 and self.mpv.get("mute") == "yes":
+                self.mpv.set("mute", "no")
+        except Exception:
+            pass
+
+    def _play_next_episode(self):
+        ne = self.vod_next_ep
+        if not ne:
+            return
+        nxt, prv = self._episode_neighbors(ne.get("_ep"))
+        self._play_vod_url(ne, return_to="boxsets_detail", next_ep=nxt, prev_ep=prv)
+
+    def _play_prev_episode(self):
+        pe = self.vod_prev_ep
+        if not pe:
+            return
+        nxt, prv = self._episode_neighbors(pe.get("_ep"))
+        self._play_vod_url(pe, return_to="boxsets_detail", next_ep=nxt, prev_ep=prv)
+
+    def _exit_vod_to_origin(self):
+        self._hide_vod_bar()
+        try:
+            self.mpv.stop()
+        except Exception:
+            pass
+        ret = self.vod_return_page
+        self.playback_kind = "live"
+        self.current_vod = None
+        self.vod_return_page = None
+        self.vod_next_ep = None
+        self.vod_prev_ep = None
+        if ret == "cinema_detail":
+            self.top_nav.set_current(2, animate=False, emit=False)
+            self.page_stack.setCurrentIndex(2)
+            self.cinema_stack.setCurrentIndex(1)
+            self._set_overlay_mode("ui")
+            self.movie_play_btn.setFocus()
+        elif ret == "boxsets_detail":
+            self.top_nav.set_current(3, animate=False, emit=False)
+            self.page_stack.setCurrentIndex(3)
+            self.boxsets_stack.setCurrentIndex(1)
+            self._set_overlay_mode("ui")
+            self.ep_list.setFocus()
+        elif ret == "recordings":
+            self.top_nav.set_current(5, animate=False, emit=True)
+            self._set_overlay_mode("ui")
+            self.rec_list.setFocus()
+        else:
+            self._go_home()
+
+    def _toggle_video_zoom(self):
+        self._zoom_fill = not self._zoom_fill
+        try:
+            self.mpv.set("panscan", "1.0" if self._zoom_fill else "0.0")
+        except Exception:
+            pass
+        self._show_toast("Picture: Zoom Fill" if self._zoom_fill else "Picture: Normal Fit", 1500)
+
+    def _recall_last_channel(self):
+        if not self.prev_ch:
+            self._show_toast("No previous channel yet", 1400)
+            return
+        target = self.prev_ch
+        self.tune(target, show_banner=True, go_live=(self.overlay_mode == "live"))
+        self._show_toast(f"Last channel: {target['name']}", 1600)
+
+    def _toggle_context_favourite(self):
+        page = self.page_stack.currentIndex()
+        if self.overlay_mode == "live" and self.playback_kind == "live" and self.current_ch:
+            self._toggle_fav(self.current_ch)
+            self._show_toast(f"{'Added to' if self.current_ch['key'] in self.favs else 'Removed from'} Favourites: {self.current_ch['name']}", 1800)
+        elif page == 1 and self.epg_selected_ch:
+            self._toggle_fav(self.epg_selected_ch)
+            self._show_toast(f"{'Added to' if self.epg_selected_ch['key'] in self.favs else 'Removed from'} Favourites: {self.epg_selected_ch['name']}", 1800)
+        elif page == 2 and (self.cinema_detail_movie or self.cinema_hero_movie):
+            self._toggle_mylist("movie", self.cinema_detail_movie or self.cinema_hero_movie)
+        elif page == 3 and (self.current_series or self.series_hero_obj):
+            self._toggle_mylist("series", self.current_series or self.series_hero_obj)
+        elif self.current_ch:
+            self._toggle_fav(self.current_ch)
+            self._show_toast(f"{'Added to' if self.current_ch['key'] in self.favs else 'Removed from'} Favourites: {self.current_ch['name']}", 1800)
 
     def tune(self, ch, show_banner=True, go_live=False):
         if not ch:
             return
+        if self.current_ch and self.current_ch.get("key") != ch.get("key"):
+            self.prev_ch = self.current_ch
+        self.playback_kind = "live"
+        self.current_vod = None
+        self.vod_return_page = None
+        self.vod_next_ep = None
+        self.vod_prev_ep = None
+        if hasattr(self, "vod_bar"):
+            self._hide_vod_bar()
         self.current_ch = ch
         self.banner_prog_offset = 0
         for idx, c in enumerate(self.lu.channels):
@@ -2525,7 +3425,8 @@ class SkyQWindow(QMainWindow):
         self.chk_plex.setChecked(bool(svc.get("plex", True)))
         self.prov_list.clear()
         for p in self.cfg.get("providers") or []:
-            epg_str = f"  |  EPG: {p.get('epg')}" if p.get("epg") else ""
+            epg_url = p.get("xmltv") or p.get("epg") or ""
+            epg_str = f"  |  EPG: {epg_url}" if epg_url else ""
             item = QListWidgetItem(f"{p.get('name', 'My provider')}  —  {p.get('m3u', '')}{epg_str}")
             item.setData(Qt.ItemDataRole.UserRole, p)
             self.prov_list.addItem(item)
@@ -2580,7 +3481,7 @@ class SkyQWindow(QMainWindow):
             return
         if self.auto_refresh_worker and self.auto_refresh_worker.isRunning():
             return
-        self.auto_refresh_worker = AutoRefreshWorker(self.cfg)
+        self.auto_refresh_worker = self._track_thread(AutoRefreshWorker(self.cfg))
         self.auto_refresh_worker.updated.connect(self._on_auto_refresh_done)
         self.auto_refresh_worker.start()
 
@@ -2595,7 +3496,7 @@ class SkyQWindow(QMainWindow):
         self._show_toast("Syncing remote playlists, VOD & EPG...")
         self.reload_btn.setEnabled(False)
         self.src_status.setText("Syncing remote playlists, VOD & EPG...")
-        self.worker = ReloadWorker(self.cfg, force_epg=True, force_providers=True)
+        self.worker = self._track_thread(ReloadWorker(self.cfg, force_epg=True, force_providers=True))
         self.worker.progress.connect(self.src_status.setText)
         self.worker.finished_ok.connect(self._on_auto_refresh_done)
         self.worker.failed.connect(self._on_reload_failed)
@@ -2615,7 +3516,7 @@ class SkyQWindow(QMainWindow):
 
         self.reload_btn.setEnabled(False)
         self.src_status.setText("Starting reload...")
-        self.worker = ReloadWorker(self.cfg, force_epg=True, force_providers=True)
+        self.worker = self._track_thread(ReloadWorker(self.cfg, force_epg=True, force_providers=True))
         self.worker.progress.connect(self.src_status.setText)
         self.worker.finished_ok.connect(self._on_reload_done)
         self.worker.failed.connect(self._on_reload_failed)
@@ -2685,6 +3586,8 @@ class SkyQWindow(QMainWindow):
         if hasattr(self, "app_webview") and self.app_webview.isVisible():
             self.app_webview.close_app()
         self.banner.hide()
+        if hasattr(self, "vod_bar"):
+            self._hide_vod_bar()
         self.cinema_stack.setCurrentIndex(0)
         self.boxsets_stack.setCurrentIndex(0)
         self.top_nav.set_current(0, animate=True, emit=True)
@@ -2711,11 +3614,294 @@ class SkyQWindow(QMainWindow):
             # Already on Home top bar -> offer quick remote-friendly exit!
             self._confirm_exit()
             return
+        # From Live/VOD fullscreen:
+        if self.playback_kind == "vod":
+            if self.vod_bar.isVisible():
+                self._hide_vod_bar()
+            else:
+                self._exit_vod_to_origin()
+            return
         # From Live TV: first hide banner if open, otherwise bring up Home menu
         if self.banner.isVisible():
             self._hide_banner()
         else:
             self._go_home()
+
+    def _handle_forward(self):
+        if hasattr(self, "app_webview") and self.app_webview.isVisible():
+            if self.app_webview.view:
+                self.app_webview.view.forward()
+            return
+        if self.overlay_mode == "live":
+            if self.playback_kind == "vod":
+                self._seek_vod_delta(30)
+            else:
+                self._recall_last_channel()
+
+    def _handle_remote_action(self, k, mods=Qt.KeyboardModifier.NoModifier, from_filter=False):
+        """Handle dedicated TV remote / air-mouse hardware keys (incl. XING WEI 248a:8367)."""
+        typing = isinstance(QApplication.focusWidget(), QLineEdit)
+        if k in (
+            Qt.Key.Key_PowerOff,
+            Qt.Key.Key_PowerDown,
+            Qt.Key.Key_Standby,
+            Qt.Key.Key_Sleep,
+            Qt.Key.Key_Exit,
+            Qt.Key.Key_Close,
+        ):
+            self._confirm_exit()
+            return True
+        if k in (Qt.Key.Key_VolumeUp, Qt.Key.Key_VolumeDown, Qt.Key.Key_VolumeMute):
+            if k == Qt.Key.Key_VolumeUp:
+                self._adjust_volume(delta=5)
+            elif k == Qt.Key.Key_VolumeDown:
+                self._adjust_volume(delta=-5)
+            else:
+                self._adjust_volume(toggle_mute=True)
+            return True
+        if k == Qt.Key.Key_Back or k == Qt.Key.Key_Cancel:
+            self._handle_back()
+            return True
+        if k == Qt.Key.Key_Forward:
+            self._handle_forward()
+            return True
+        if k == Qt.Key.Key_Escape and from_filter and hasattr(self, "app_webview") and self.app_webview.isVisible():
+            self._handle_back()
+            return True
+        if k == Qt.Key.Key_HomePage or (k in (Qt.Key.Key_Menu, Qt.Key.Key_TopMenu, Qt.Key.Key_Context1) and not typing):
+            self._go_home()
+            return True
+        if k == Qt.Key.Key_Guide:
+            if hasattr(self, "app_webview") and self.app_webview.isVisible():
+                self.app_webview.close_app()
+            if self.overlay_mode == "ui" and self.page_stack.currentIndex() == 1:
+                self._set_overlay_mode("live")
+            else:
+                self.top_nav.set_current(1, animate=True, emit=True)
+                self._set_overlay_mode("ui")
+                self.epg_grid.setFocus()
+            return True
+        if k in (Qt.Key.Key_Search, Qt.Key.Key_Find):
+            if hasattr(self, "app_webview") and self.app_webview.isVisible():
+                self.app_webview.close_app()
+            self.top_nav.set_current(7, animate=True, emit=True)
+            self._set_overlay_mode("ui")
+            self.global_search.setFocus()
+            return True
+        if k == Qt.Key.Key_Settings:
+            if hasattr(self, "app_webview") and self.app_webview.isVisible():
+                self.app_webview.close_app()
+            self.top_nav.set_current(8, animate=True, emit=True)
+            self._set_overlay_mode("ui")
+            self.skin_combo.setFocus()
+            return True
+        if k == Qt.Key.Key_Video:
+            if hasattr(self, "app_webview") and self.app_webview.isVisible():
+                self.app_webview.close_app()
+            self.top_nav.set_current(2, animate=True, emit=True)
+            self._set_overlay_mode("ui")
+            return True
+        if k in (Qt.Key.Key_WWW, Qt.Key.Key_OpenUrl):
+            if hasattr(self, "app_webview") and self.app_webview.isVisible():
+                self.app_webview.close_app()
+            self.top_nav.set_current(4, animate=True, emit=True)
+            self._set_overlay_mode("ui")
+            self.apps_browser.setFocus()
+            return True
+        if k in (Qt.Key.Key_Refresh, Qt.Key.Key_Reload, Qt.Key.Key_F5):
+            if hasattr(self, "app_webview") and self.app_webview.isVisible():
+                self.app_webview._reload()
+            else:
+                self._force_refresh_now()
+            return True
+        if k in (Qt.Key.Key_Favorites, Qt.Key.Key_Book):
+            self._toggle_context_favourite()
+            return True
+        if k == Qt.Key.Key_Subtitle:
+            self._cycle_sub_track()
+            return True
+        if k == Qt.Key.Key_AudioCycleTrack:
+            self._cycle_audio_track()
+            return True
+        if k == Qt.Key.Key_MediaLast:
+            self._recall_last_channel()
+            return True
+        if k in (Qt.Key.Key_ZoomIn, Qt.Key.Key_ZoomOut):
+            self._toggle_video_zoom()
+            return True
+        if k == Qt.Key.Key_Info:
+            if self.overlay_mode == "live":
+                if self.playback_kind == "vod":
+                    self._hide_vod_bar() if self.vod_bar.isVisible() else self._show_vod_bar()
+                elif self.current_ch:
+                    self.banner_prog_offset = 0
+                    self._show_banner(self.current_ch)
+            elif self.page_stack.currentIndex() == 2 and self.cinema_hero_movie:
+                self._open_movie_detail(self.cinema_hero_movie)
+            elif self.page_stack.currentIndex() == 3 and self.series_hero_obj:
+                self._open_series_show_centre(self.series_hero_obj)
+            return True
+        if k in (Qt.Key.Key_MediaPlay, Qt.Key.Key_MediaPause, Qt.Key.Key_MediaTogglePlayPause):
+            if self.playback_kind == "vod":
+                self._toggle_vod_pause()
+            else:
+                try:
+                    paused = self.mpv.toggle_pause()
+                    self._show_toast("Paused" if paused else "Playing", 1400)
+                except Exception:
+                    pass
+            return True
+        if k == Qt.Key.Key_MediaStop:
+            if self.overlay_mode == "live" and self.playback_kind == "vod":
+                self._exit_vod_to_origin()
+            else:
+                self._go_home()
+            return True
+        if k == Qt.Key.Key_MediaRecord:
+            if self.page_stack.currentIndex() == 1 and self.epg_selected_ch:
+                self._toggle_record(self.epg_selected_ch, self.epg_selected_pr)
+            elif self.current_ch:
+                self._record_current_channel()
+                if self.overlay_mode == "live" and self.playback_kind == "live":
+                    self._show_banner(self.current_ch)
+            return True
+        if k == Qt.Key.Key_AudioRewind:
+            if self.overlay_mode == "live" and self.playback_kind == "vod":
+                self._seek_vod_delta(-30)
+            elif self.page_stack.currentIndex() == 1:
+                self.epg_grid.move_prog(-4)
+            return True
+        if k == Qt.Key.Key_AudioForward:
+            if self.overlay_mode == "live" and self.playback_kind == "vod":
+                self._seek_vod_delta(30)
+            elif self.page_stack.currentIndex() == 1:
+                self.epg_grid.move_prog(4)
+            return True
+        if k in (Qt.Key.Key_MediaNext, Qt.Key.Key_MediaPrevious):
+            if self.overlay_mode == "live" and self.playback_kind == "vod":
+                self._play_next_episode() if k == Qt.Key.Key_MediaNext else self._play_prev_episode()
+            elif self.lu.channels:
+                self._step_channel(1 if k == Qt.Key.Key_MediaNext else -1)
+            return True
+        if k in (Qt.Key.Key_ChannelUp, Qt.Key.Key_ChannelDown):
+            if self.overlay_mode == "live" and self.playback_kind == "vod":
+                self._play_next_episode() if k == Qt.Key.Key_ChannelUp else self._play_prev_episode()
+            elif self.overlay_mode == "ui" and self.page_stack.currentIndex() == 1:
+                self.epg_grid.move_row(-1 if k == Qt.Key.Key_ChannelUp else 1)
+            elif self.lu.channels:
+                self._step_channel(1 if k == Qt.Key.Key_ChannelUp else -1)
+            return True
+        # Colour buttons (Red / Green / Yellow / Blue)
+        if k == Qt.Key.Key_Red:
+            if self.page_stack.currentIndex() in (2, 3):
+                self._toggle_context_favourite()
+            elif self.page_stack.currentIndex() == 1 and self.epg_selected_ch:
+                self._toggle_record(self.epg_selected_ch, self.epg_selected_pr)
+            elif self.current_ch:
+                self._record_current_channel()
+            return True
+        if k == Qt.Key.Key_Green:
+            if self.overlay_mode == "live" and self.playback_kind == "vod":
+                self._cycle_audio_track()
+            else:
+                self.top_nav.set_current(1, animate=True, emit=True)
+                self._set_overlay_mode("ui")
+                self.epg_grid.setFocus()
+            return True
+        if k == Qt.Key.Key_Yellow:
+            if self.overlay_mode == "live" and self.playback_kind == "vod":
+                self._cycle_sub_track()
+            else:
+                self.top_nav.set_current(2, animate=True, emit=True)
+                self._set_overlay_mode("ui")
+            return True
+        if k == Qt.Key.Key_Blue:
+            if self.overlay_mode == "live" and self.playback_kind == "vod":
+                self._hide_vod_bar() if self.vod_bar.isVisible() else self._show_vod_bar()
+            else:
+                self.top_nav.set_current(3, animate=True, emit=True)
+                self._set_overlay_mode("ui")
+            return True
+        return False
+
+    def _open_remote_tester(self):
+        import glob as _glob
+        dlg = QDialog(self)
+        dlg.setWindowTitle("TV Remote Key Tester")
+        dlg.setModal(True)
+        dlg.setMinimumSize(560, 380)
+        dlg.setStyleSheet(
+            "QDialog { background-color: #061046; border: 2px solid #22D3EE; border-radius: 14px; }"
+            "QLabel { color: #F1F5F9; font-size: 13px; }"
+        )
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(10)
+
+        devs = []
+        seen = set()
+        for dev_dir in sorted(_glob.glob("/sys/class/input/event*")):
+            try:
+                nm = open(os.path.join(dev_dir, "device/name")).read().strip()
+                vid = open(os.path.join(dev_dir, "device/id/vendor")).read().strip()
+                pid = open(os.path.join(dev_dir, "device/id/product")).read().strip()
+                if vid in ("248a",) or any(w in nm.lower() for w in ("remote", "air", "xing wei", "g20s", "g10s", "m3")):
+                    tag = f"{nm} ({vid}:{pid})"
+                    if tag not in seen:
+                        seen.add(tag)
+                        devs.append(tag)
+            except OSError:
+                pass
+        hdr = QLabel("Press any button on your TV remote to inspect its key code & KantanIPTV action.")
+        hdr.setStyleSheet("font-size: 14px; font-weight: 700; color: #FFFFFF;")
+        dev_lbl = QLabel("Detected remotes: " + (", ".join(devs) if devs else "None matched (all keyboard/HID keys still captured)"))
+        dev_lbl.setWordWrap(True)
+        dev_lbl.setStyleSheet("color: #67F3FF; font-size: 12px;")
+        log_list = QListWidget()
+        close_btn = QPushButton("Close (Esc)")
+        close_btn.setObjectName("PrimaryBtn")
+        close_btn.clicked.connect(dlg.accept)
+        lay.addWidget(hdr)
+        lay.addWidget(dev_lbl)
+        lay.addWidget(log_list, 1)
+        lay.addWidget(close_btn)
+
+        action_map = {
+            Qt.Key.Key_PowerOff: "Exit dialog", Qt.Key.Key_Sleep: "Exit dialog", Qt.Key.Key_Exit: "Exit dialog",
+            Qt.Key.Key_HomePage: "Home", Qt.Key.Key_Menu: "Home", Qt.Key.Key_Back: "Back", Qt.Key.Key_Cancel: "Back",
+            Qt.Key.Key_Forward: "Forward / +30s / Last Ch", Qt.Key.Key_Guide: "TV Guide", Qt.Key.Key_Info: "Info / Details",
+            Qt.Key.Key_Subtitle: "Cycle Subtitles", Qt.Key.Key_AudioCycleTrack: "Cycle Audio",
+            Qt.Key.Key_AudioRewind: "Rewind -30s / Guide -2h", Qt.Key.Key_AudioForward: "Fast-Forward +30s / Guide +2h",
+            Qt.Key.Key_MediaPlay: "Play/Pause", Qt.Key.Key_MediaPause: "Play/Pause", Qt.Key.Key_MediaTogglePlayPause: "Play/Pause",
+            Qt.Key.Key_MediaStop: "Stop / Back", Qt.Key.Key_MediaRecord: "Record",
+            Qt.Key.Key_MediaNext: "Next Ch / Ep", Qt.Key.Key_MediaPrevious: "Prev Ch / Ep",
+            Qt.Key.Key_ChannelUp: "Ch+ / Next Ep", Qt.Key.Key_ChannelDown: "Ch- / Prev Ep",
+            Qt.Key.Key_MediaLast: "Previous Channel", Qt.Key.Key_Search: "Search", Qt.Key.Key_Find: "Search",
+            Qt.Key.Key_Settings: "Settings", Qt.Key.Key_Video: "Cinema", Qt.Key.Key_WWW: "Apps",
+            Qt.Key.Key_Refresh: "Refresh M3U/EPG", Qt.Key.Key_Favorites: "Fav / My List",
+            Qt.Key.Key_VolumeUp: "Volume +5%", Qt.Key.Key_VolumeDown: "Volume -5%", Qt.Key.Key_VolumeMute: "Mute",
+            Qt.Key.Key_ZoomIn: "Toggle Zoom", Qt.Key.Key_ZoomOut: "Toggle Zoom",
+            Qt.Key.Key_Red: "Red (Record / My List)", Qt.Key.Key_Green: "Green (Audio / Guide)",
+            Qt.Key.Key_Yellow: "Yellow (Subtitles / Cinema)", Qt.Key.Key_Blue: "Blue (Controls / Box Sets)",
+            Qt.Key.Key_Select: "OK / Select",
+        }
+
+        def _on_key(ev):
+            kk = ev.key()
+            if kk == Qt.Key.Key_Escape:
+                dlg.accept()
+                return
+            try:
+                kname = Qt.Key(kk).name
+            except Exception:
+                kname = f"0x{kk:x}"
+            act = action_map.get(kk, "Navigation / Standard Key")
+            log_list.insertItem(0, f"{kname}  (scan={ev.nativeScanCode()}, vk={ev.nativeVirtualKey()})  →  {act}")
+            while log_list.count() > 25:
+                log_list.takeItem(log_list.count() - 1)
+
+        dlg.keyPressEvent = _on_key
+        dlg.exec()
 
     def _adjust_volume(self, delta=None, toggle_mute=False):
         try:
@@ -2738,40 +3924,22 @@ class SkyQWindow(QMainWindow):
         if k == Qt.Key.Key_F11:
             self._toggle_fullscreen()
             return
-        if (k == Qt.Key.Key_Q and bool(mods & Qt.KeyboardModifier.ControlModifier)) or k in (
-            Qt.Key.Key_PowerOff,
-            Qt.Key.Key_PowerDown,
-            Qt.Key.Key_Standby,
-            Qt.Key.Key_Sleep,
-            Qt.Key.Key_Exit,
-            Qt.Key.Key_Close,
-        ):
+        if k == Qt.Key.Key_Q and bool(mods & Qt.KeyboardModifier.ControlModifier):
             self._confirm_exit()
+            return
+        if self._handle_remote_action(k, mods, from_filter=False):
             return
 
         typing = isinstance(QApplication.focusWidget(), QLineEdit)
 
-        # Volume & Mute keys (M3 remote / media keyboards)
-        if k == Qt.Key.Key_VolumeUp:
-            self._adjust_volume(delta=5)
-            return
-        if k == Qt.Key.Key_VolumeDown:
-            self._adjust_volume(delta=-5)
-            return
-        if k == Qt.Key.Key_VolumeMute:
-            self._adjust_volume(toggle_mute=True)
-            return
-
-        # Home / Menu key (M3 remote Home button, M, H)
-        if k in (Qt.Key.Key_Home, Qt.Key.Key_HomePage, Qt.Key.Key_Menu) or (k in (Qt.Key.Key_M, Qt.Key.Key_H) and not typing):
+        # Home shortcut letters (M, H) and Guide shortcut (G)
+        if k in (Qt.Key.Key_Home,) or (k in (Qt.Key.Key_M, Qt.Key.Key_H) and not typing):
             if self.overlay_mode == "ui" and self.page_stack.currentIndex() == 0 and k in (Qt.Key.Key_M, Qt.Key.Key_H):
                 self._set_overlay_mode("live")
             else:
                 self._go_home()
             return
-
-        # Guide key (M3 remote Guide/EPG button, G)
-        if k in (Qt.Key.Key_Guide,) or (k == Qt.Key.Key_G and not typing):
+        if k == Qt.Key.Key_G and not typing:
             if self.overlay_mode == "ui" and self.page_stack.currentIndex() == 1:
                 self._set_overlay_mode("live")
             else:
@@ -2780,19 +3948,45 @@ class SkyQWindow(QMainWindow):
                 self.epg_grid.setFocus()
             return
 
-        # Search key (M3 remote Search button)
-        if k == Qt.Key.Key_Search:
-            self.top_nav.set_current(7, animate=True, emit=True)
-            self._set_overlay_mode("ui")
-            self.global_search.setFocus()
-            return
-
-        # Back / Escape (M3 remote Back button, Esc, Backspace when not typing)
-        if k in (Qt.Key.Key_Escape, Qt.Key.Key_Back) or (k == Qt.Key.Key_Backspace and not typing):
+        # Back / Escape (Esc, Backspace when not typing)
+        if k == Qt.Key.Key_Escape or (k == Qt.Key.Key_Backspace and not typing):
             self._handle_back()
             return
 
         if self.overlay_mode == "live":
+            if self.playback_kind == "vod":
+                if k == Qt.Key.Key_Space:
+                    self._toggle_vod_pause()
+                    return
+                if k in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+                    step = 60 if bool(mods & Qt.KeyboardModifier.ShiftModifier) else 10
+                    self._seek_vod_delta(step if k == Qt.Key.Key_Right else -step)
+                    return
+                if k in (Qt.Key.Key_S, Qt.Key.Key_C):
+                    self._cycle_sub_track()
+                    return
+                if k == Qt.Key.Key_A:
+                    self._cycle_audio_track()
+                    return
+                if k in (Qt.Key.Key_I, Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Select):
+                    if self.vod_bar.isVisible() and k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Select):
+                        self._hide_vod_bar()
+                    else:
+                        self._show_vod_bar()
+                    return
+                if k == Qt.Key.Key_PageDown and self.vod_next_ep:
+                    self._play_next_episode()
+                    return
+                if k == Qt.Key.Key_PageUp and self.vod_prev_ep:
+                    self._play_prev_episode()
+                    return
+                return
+            if k == Qt.Key.Key_S:
+                self._cycle_sub_track()
+                return
+            if k == Qt.Key.Key_A:
+                self._cycle_audio_track()
+                return
             if Qt.Key.Key_0 <= k <= Qt.Key.Key_9:
                 self.digits += chr(k)
                 self.digit_osd.setText(self.digits)
@@ -2800,26 +3994,22 @@ class SkyQWindow(QMainWindow):
                 self.digit_osd.raise_()
                 self.digit_timer.start(1600)
                 return
-            if k in (Qt.Key.Key_I, Qt.Key.Key_Info):
+            if k == Qt.Key.Key_I:
                 if self.current_ch:
                     self.banner_prog_offset = 0
                     self._show_banner(self.current_ch)
                 return
-            if k in (Qt.Key.Key_R, Qt.Key.Key_MediaRecord):
+            if k == Qt.Key.Key_R:
                 if self.current_ch:
                     self._record_current_channel()
                     self._show_banner(self.current_ch)
                 return
-            if k in (Qt.Key.Key_Space, Qt.Key.Key_MediaPlay, Qt.Key.Key_MediaPause, Qt.Key.Key_MediaTogglePlayPause):
+            if k == Qt.Key.Key_Space:
                 try:
-                    paused = self.mpv.get("pause") == "yes"
-                    self.mpv.set("pause", "no" if paused else "yes")
-                    self._show_toast("Playing" if paused else "Paused", 1400)
+                    paused = self.mpv.toggle_pause()
+                    self._show_toast("Paused" if paused else "Playing", 1400)
                 except Exception:
                     pass
-                return
-            if k == Qt.Key.Key_MediaStop:
-                self._go_home()
                 return
             if k in (Qt.Key.Key_Up, Qt.Key.Key_Down) and self.lu.channels:
                 step = -1 if k == Qt.Key.Key_Up else 1
@@ -2831,20 +4021,20 @@ class SkyQWindow(QMainWindow):
                 self.banner_prog_offset = max(0, self.banner_prog_offset + (1 if k == Qt.Key.Key_Right else -1))
                 self._show_banner(self.lu.channels[self.preview_idx], self.banner_prog_offset)
                 return
-            if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Select):
                 if self.banner.isVisible() and self.lu.channels:
                     self.tune(self.lu.channels[self.preview_idx], show_banner=True)
                 elif self.current_ch:
                     self._show_banner(self.current_ch)
                 return
-            if k in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown, Qt.Key.Key_ChannelUp, Qt.Key.Key_ChannelDown, Qt.Key.Key_MediaNext, Qt.Key.Key_MediaPrevious) and self.lu.channels:
-                step = -1 if k in (Qt.Key.Key_PageUp, Qt.Key.Key_ChannelDown, Qt.Key.Key_MediaPrevious) else 1
+            if k in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown) and self.lu.channels:
+                step = -1 if k == Qt.Key.Key_PageUp else 1
                 self.preview_idx = (self.preview_idx + step) % len(self.lu.channels)
                 self.tune(self.lu.channels[self.preview_idx], show_banner=True)
                 return
 
         if self.overlay_mode == "ui" and not typing and k in (
-            Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Return, Qt.Key.Key_Enter
+            Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Select
         ):
             self.top_nav.setFocus()
             self.top_nav.keyPressEvent(ev)
@@ -2895,6 +4085,9 @@ def main():
     if "--self-test" in sys.argv:
         self_test()
         return
+    if "--live-test" in sys.argv:
+        import live_test
+        sys.exit(0 if live_test.run_live_tests() else 1)
     app = QApplication(sys.argv)
     app.setApplicationName("kantanos-tv")
     app.setDesktopFileName("kantanos-tv")

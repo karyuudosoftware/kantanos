@@ -309,10 +309,16 @@ def _save_meta_cache(data):
         pass
 
 
-def get_cached_vod_meta(title, kind="movie"):
-    key = f"{kind}:{_clean_vod_title(title).lower()}"
+def get_cached_vod_meta(title, kind="movie", imdb_id=""):
+    imdb_clean = (imdb_id or "").strip().lower()
     with _META_LOCK:
-        return _load_meta_cache().get(key)
+        cache = _load_meta_cache()
+        if imdb_clean and re.match(r"^tt\d+$", imdb_clean):
+            hit = cache.get(f"{kind}:imdb:{imdb_clean}")
+            if hit:
+                return hit
+        key = f"{kind}:{_clean_vod_title(title).lower()}"
+        return cache.get(key)
 
 
 def _fetch_tmdb_vod_meta(clean_title, kind, year, api_key):
@@ -477,19 +483,210 @@ def _fetch_tvmaze_series_meta(clean_title):
     }
 
 
-def fetch_vod_metadata(title, kind="movie", year="", tmdb_key=""):
-    """Fetch rich Netflix-style metadata (synopsis, cast, director, runtime, rating, episodes) with disk cache."""
+def _parse_wiki_infobox_value(raw):
+    names = re.findall(r"\[\[(?:[^|\]]+\|)?([^|\]]+)\]\]", raw or "")
+    if not names:
+        cleaned = re.sub(r"<ref[^>]*>.*?</ref>|<ref[^/>]*/>|\{\{[^}]+\}\}|<[^>]+>", "\n", raw or "", flags=re.S)
+        names = [x.strip(" *•,;") for x in cleaned.splitlines() if 2 < len(x.strip(" *•,;")) < 50]
+    out = []
+    for n in names:
+        nl = n.lower()
+        if nl.startswith(("plainlist", "ubl", "hlist", "cite ", "category:")):
+            continue
+        if n and n not in out:
+            out.append(n)
+    return out
+
+
+_GENRE_PATTERNS = [
+    (r"\baction\b", "Action"),
+    (r"\badventure\b", "Adventure"),
+    (r"\banimated\b|\banimation\b", "Animation"),
+    (r"\bbiograph(?:y|ical)\b|\bbiopic\b", "Biography"),
+    (r"\bcomedy\b|\bcomedic\b", "Comedy"),
+    (r"\bcrime\b|\bheist\b|\bdetective\b", "Crime"),
+    (r"\bdocumentary\b", "Documentary"),
+    (r"\bdrama\b|\bdramatic\b", "Drama"),
+    (r"\bfantasy\b", "Fantasy"),
+    (r"\bhorror\b|\bgothic\b|\bslasher\b", "Horror"),
+    (r"\bmusical\b", "Musical"),
+    (r"\bmystery\b", "Mystery"),
+    (r"\bromance\b|\bromantic\b", "Romance"),
+    (r"\bscience[- ]fiction\b|\bsci-fi\b", "Sci-Fi"),
+    (r"\bthriller\b|\bsuspense\b", "Thriller"),
+    (r"\bwar\b", "War"),
+    (r"\bwestern\b", "Western"),
+]
+
+
+def _extract_genres_from_summary(text):
+    first = (text or "").split(".", 1)[0]
+    found = []
+    for pat, label in _GENRE_PATTERNS:
+        if re.search(pat, first, re.I) and label not in found:
+            found.append(label)
+        if len(found) >= 3:
+            break
+    return ", ".join(found)
+
+
+def _resolve_wiki_title_from_imdb(imdb_id):
+    imdb_clean = (imdb_id or "").strip()
+    if not re.match(r"^tt\d+$", imdb_clean, re.I):
+        return None
+    s_url = (
+        f"https://www.wikidata.org/w/api.php?action=query&list=search"
+        f"&srsearch=haswbstatement:P345={urllib.parse.quote(imdb_clean)}&format=json&srlimit=1"
+    )
+    ws = _fetch_json(s_url, timeout=6)
+    hits = (ws.get("query") or {}).get("search") or []
+    if not hits:
+        return None
+    qid = hits[0].get("title", "")
+    if not qid.startswith("Q"):
+        return None
+    e_url = (
+        f"https://www.wikidata.org/w/api.php?action=wbgetentities"
+        f"&ids={urllib.parse.quote(qid)}&props=sitelinks&sitefilter=enwiki&format=json"
+    )
+    ent = _fetch_json(e_url, timeout=6)
+    sitelinks = ((ent.get("entities") or {}).get(qid) or {}).get("sitelinks") or {}
+    return (sitelinks.get("enwiki") or {}).get("title") or None
+
+
+def _fetch_wiki_page_by_title(hit_title, clean_title, year=""):
+    pt = urllib.parse.quote(hit_title.replace(" ", "_"))
+    overview = ""
+    poster = ""
+    genres = ""
+    try:
+        summ = _fetch_json(f"https://en.wikipedia.org/api/rest_v1/page/summary/{pt}", timeout=8)
+        overview = (summ.get("extract") or "").strip()
+        poster = (summ.get("thumbnail") or {}).get("source") or ""
+        genres = _extract_genres_from_summary(overview)
+    except Exception:
+        pass
+    director = ""
+    cast = ""
+    runtime = ""
+    found_year = year or ""
+    try:
+        wt = _fetch_json(
+            f"https://en.wikipedia.org/w/api.php?action=query&prop=revisions&rvprop=content&rvslots=main&titles={pt}&format=json",
+            timeout=8,
+        )
+        pages = (wt.get("query") or {}).get("pages") or {}
+        for pg in pages.values():
+            revs = pg.get("revisions") or []
+            if not revs:
+                continue
+            content = (revs[0].get("slots") or {}).get("main", {}).get("*", "")[:5500]
+            m_dir = re.search(r"\|\s*director\s*=\s*(.+?)(?=\n\s*\||\n\}\})", content, re.S | re.I)
+            if m_dir:
+                director = ", ".join(_parse_wiki_infobox_value(m_dir.group(1))[:2])
+            m_star = re.search(r"\|\s*starring\s*=\s*(.+?)(?=\n\s*\||\n\}\})", content, re.S | re.I)
+            if m_star:
+                cast = ", ".join(_parse_wiki_infobox_value(m_star.group(1))[:8])
+            m_rt = re.search(r"\|\s*runtime\s*=\s*([^\n|]+)", content, re.I)
+            if m_rt:
+                m_min = re.search(r"(\d+)\s*min", m_rt.group(1), re.I)
+                if m_min:
+                    runtime = _fmt_runtime(int(m_min.group(1)))
+            if not found_year:
+                m_rel = re.search(r"\|\s*released\s*=\s*.*?\b((?:19|20)\d{2})\b", content, re.S | re.I)
+                if m_rel:
+                    found_year = m_rel.group(1)
+            break
+    except Exception:
+        pass
+    if not (overview or director or cast or runtime):
+        return None
+    return {
+        "title": clean_title,
+        "year": found_year,
+        "runtime": runtime,
+        "rating": "",
+        "genres": genres,
+        "overview": overview,
+        "cast": cast,
+        "director": director,
+        "backdrop": poster,
+        "poster": poster,
+        "episodes": {},
+    }
+
+
+def _fetch_wiki_movie_meta(clean_title, year=""):
+    """Zero-key Wikipedia fallback for movie synopsis, runtime, director, cast & poster."""
+    queries = [f"{clean_title} {year} film".strip()] if year else [f"{clean_title} film"]
+    if year:
+        queries.append(f"{clean_title} film")
+    hit_title = None
+    for qstr in queries:
+        wq = urllib.parse.quote_plus(qstr)
+        ws = _fetch_json(
+            f"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={wq}&srlimit=5&format=json",
+            timeout=8,
+        )
+        hits = (ws.get("query") or {}).get("search") or []
+        if not hits:
+            continue
+        low = clean_title.lower()
+        best = None
+        best_score = -1
+        for h in hits:
+            ht = h.get("title", "")
+            ht_low = ht.lower()
+            if any(bad in ht_low for bad in ("(disambiguation)", "(video game)", "(soundtrack)", "(tv series)", "(tv program)", "(tv show)")) or ht_low.endswith(" in film"):
+                continue
+            ht_base = re.sub(r"\s*\([^)]*\)\s*$", "", ht_low).strip()
+            if ht_base != low and low not in ht_low and not (len(ht_base) >= 4 and ht_base in low):
+                continue
+            snip = _clean_html(h.get("snippet", "")).lower()
+            score = 0
+            if ht_base == low:
+                score += 6
+            elif low in ht_low:
+                score += 3
+            if "film" in ht_low or "film" in snip:
+                score += 2
+            if year and (year in ht or year in snip):
+                score += 5
+            if score > best_score:
+                best_score = score
+                best = ht
+        if best and best_score >= 6:
+            hit_title = best
+            break
+    if not hit_title:
+        return None
+    return _fetch_wiki_page_by_title(hit_title, clean_title, year=year)
+
+
+def fetch_vod_metadata(title, kind="movie", year="", tmdb_key="", imdb_id=""):
+    """Fetch rich Netflix-style metadata (synopsis, cast, director, runtime, rating, genres, episodes) with disk cache."""
     clean = _clean_vod_title(title)
-    key = f"{kind}:{clean.lower()}"
+    imdb_clean = (imdb_id or "").strip().lower()
+    use_imdb = bool(imdb_clean and re.match(r"^tt\d+$", imdb_clean))
+    title_key = f"{kind}:{clean.lower()}"
+    key = f"{kind}:imdb:{imdb_clean}" if use_imdb else title_key
     with _META_LOCK:
         cache = _load_meta_cache()
-        if key in cache:
-            return cache[key]
+        for k in (key, title_key):
+            if k in cache and (cache[k].get("overview") or cache[k].get("runtime") or cache[k].get("cast")):
+                return cache[k]
 
     meta = None
     if tmdb_key:
         try:
             meta = _fetch_tmdb_vod_meta(clean, kind, year, tmdb_key)
+        except Exception:
+            meta = None
+    if meta is None and kind == "movie" and use_imdb:
+        try:
+            wiki_title = _resolve_wiki_title_from_imdb(imdb_clean)
+            if wiki_title:
+                meta = _fetch_wiki_page_by_title(wiki_title, clean, year=year)
         except Exception:
             meta = None
     if meta is None:
@@ -498,6 +695,11 @@ def fetch_vod_metadata(title, kind="movie", year="", tmdb_key=""):
                 meta = _fetch_tvmaze_series_meta(clean)
             else:
                 meta = _fetch_itunes_movie_meta(clean, year=year)
+        except Exception:
+            meta = None
+    if meta is None and kind == "movie":
+        try:
+            meta = _fetch_wiki_movie_meta(clean, year=year)
         except Exception:
             meta = None
 

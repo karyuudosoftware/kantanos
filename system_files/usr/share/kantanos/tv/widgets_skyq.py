@@ -14,6 +14,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QFontMetrics,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -22,6 +23,7 @@ from PySide6.QtGui import (
     QRadialGradient,
 )
 from PySide6.QtWidgets import (
+    QAbstractScrollArea,
     QCheckBox,
     QGridLayout,
     QHBoxLayout,
@@ -30,6 +32,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QScrollArea,
+    QSlider,
     QVBoxLayout,
     QWidget,
     QWidgetAction,
@@ -390,7 +393,7 @@ class TopNavPillBar(QWidget):
             self.set_current(self.current_idx - 1)
         elif k == Qt.Key.Key_Right:
             self.set_current(self.current_idx + 1)
-        elif k in (Qt.Key.Key_Down, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        elif k in (Qt.Key.Key_Down, Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Select):
             self.enterDown.emit(self.current_idx)
         else:
             super().keyPressEvent(ev)
@@ -645,10 +648,14 @@ class SkyLandscapeCard(QWidget):
         self._go(1.07 if self.is_focused else 1.0)
 
     def mousePressEvent(self, ev):
-        self.hovered.emit(self.payload)
+        if ev.button() == Qt.MouseButton.LeftButton:
+            self.hovered.emit(self.payload)
+            self.activated.emit(self.payload)
+        else:
+            super().mousePressEvent(ev)
 
     def mouseDoubleClickEvent(self, ev):
-        self.activated.emit(self.payload)
+        pass
 
     def paintEvent(self, ev):
         p = QPainter(self)
@@ -865,10 +872,14 @@ class SkyPosterCard(QWidget):
         self._go(1.06 if self.is_focused else 1.0)
 
     def mousePressEvent(self, ev):
-        self.hovered.emit(self.payload)
+        if ev.button() == Qt.MouseButton.LeftButton:
+            self.hovered.emit(self.payload)
+            self.activated.emit(self.payload)
+        else:
+            super().mousePressEvent(ev)
 
     def mouseDoubleClickEvent(self, ev):
-        self.activated.emit(self.payload)
+        pass
 
     def paintEvent(self, ev):
         p = QPainter(self)
@@ -1092,25 +1103,94 @@ class SkyRailBrowser(QScrollArea):
                     if sub.widget():
                         sub.widget().deleteLater()
 
+    def _load_more_cards(self, rail_rec, batch=30):
+        items = rail_rec.get("items") or []
+        make_card = rail_rec.get("make_card")
+        if not make_card or rail_rec["loaded"] >= len(items):
+            return 0
+        rl = rail_rec["layout"]
+        rw = rail_rec["row_widget"]
+        ri = rail_rec["idx"]
+        added = 0
+        end = min(len(items), rail_rec["loaded"] + batch)
+        while rail_rec["loaded"] < end:
+            obj = items[rail_rec["loaded"]]
+            rail_rec["loaded"] += 1
+            card = make_card(obj)
+            ci = len(rail_rec["cards"])
+            orig_press = card.mousePressEvent
+
+            def _make_press(ri_=ri, ci_=ci, prev_fn=orig_press):
+                def _press(ev):
+                    self.setFocus()
+                    self.focus_pos(ri_, ci_)
+                    prev_fn(ev)
+                return _press
+
+            card.mousePressEvent = _make_press()
+            # Insert right before trailing stretch
+            rl.insertWidget(max(0, rl.count() - 1), card)
+            rail_rec["cards"].append(card)
+            added += 1
+        if added:
+            rl.activate()
+            rw.adjustSize()
+            rw.updateGeometry()
+            rail_rec["scroll"].updateGeometry()
+        return added
+
+    def _scroll_rail_right(self, rail_rec):
+        sc = rail_rec["scroll"]
+        sb = sc.horizontalScrollBar()
+        step = max(540, int(sc.viewport().width() * 0.72))
+        if rail_rec["loaded"] < len(rail_rec.get("items") or []) and (sb.value() + step + sc.viewport().width() >= sb.maximum() - 450):
+            self._load_more_cards(rail_rec, 30)
+        sc.smooth_scroll_to(sb.value() + step)
+
+    def _on_rail_scroll_changed(self, rail_rec, val):
+        if rail_rec["loaded"] >= len(rail_rec.get("items") or []):
+            return
+        sb = rail_rec["scroll"].horizontalScrollBar()
+        if sb.maximum() > 0 and val >= sb.maximum() - 500:
+            self._load_more_cards(rail_rec, 30)
+
     def set_rails(self, rail_specs):
-        """rail_specs: list of (title, [widgets...])"""
+        """rail_specs: list of (title, [widgets...]) or (title, [widgets...], extra_dict).
+        extra_dict may include: items (full list), make_card (obj->widget), loaded (int), on_see_all (callable).
+        """
         self.clear_rails()
-        for r_idx, (title, cards) in enumerate(rail_specs):
+        for spec in rail_specs:
+            if len(spec) >= 3:
+                title, cards, extra = spec[0], spec[1], (spec[2] or {})
+            else:
+                title, cards, extra = spec[0], spec[1], {}
             if not cards:
                 continue
+            actual_idx = len(self.rails)
             hdr_w = QWidget()
             h_lay = QHBoxLayout(hdr_w)
             h_lay.setContentsMargins(4, 0, 4, 0)
+            h_lay.setSpacing(6)
             lbl = QLabel(title)
             lbl.setObjectName("SectionLabel")
+            h_lay.addWidget(lbl)
+            h_lay.addStretch(1)
+
+            on_see_all = extra.get("on_see_all")
+            if on_see_all is not None:
+                see_btn = QPushButton("See All →")
+                see_btn.setFixedHeight(26)
+                see_btn.setStyleSheet("padding: 0px 10px; font-size: 11px;")
+                see_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                see_btn.clicked.connect(lambda _=False, fn=on_see_all: fn())
+                h_lay.addWidget(see_btn)
+
             btn_l = QPushButton("‹")
             btn_l.setFixedSize(30, 26)
             btn_l.setStyleSheet("padding: 0px; font-size: 16px; font-weight: 700;")
             btn_r = QPushButton("›")
             btn_r.setFixedSize(30, 26)
             btn_r.setStyleSheet("padding: 0px; font-size: 16px; font-weight: 700;")
-            h_lay.addWidget(lbl)
-            h_lay.addStretch(1)
             h_lay.addWidget(btn_l)
             h_lay.addWidget(btn_r)
             if title:
@@ -1126,20 +1206,34 @@ class SkyRailBrowser(QScrollArea):
                 rl.addWidget(card)
                 orig_press = card.mousePressEvent
 
-                def _make_press(ri, ci, prev_fn):
+                def _make_press(ri=actual_idx, ci=c_idx, prev_fn=orig_press):
                     def _press(ev):
                         self.setFocus()
                         self.focus_pos(ri, ci)
                         prev_fn(ev)
                     return _press
 
-                card.mousePressEvent = _make_press(r_idx, c_idx, orig_press)
+                card.mousePressEvent = _make_press()
             rl.addStretch(1)
             row_scroll.setWidget(rw)
-            btn_l.clicked.connect(lambda _=False, sc=row_scroll: sc.smooth_scroll_to(sc.horizontalScrollBar().value() - 540))
-            btn_r.clicked.connect(lambda _=False, sc=row_scroll: sc.smooth_scroll_to(sc.horizontalScrollBar().value() + 540))
+
+            rail_rec = {
+                "scroll": row_scroll,
+                "row_widget": rw,
+                "layout": rl,
+                "cards": list(cards),
+                "header": hdr_w if title else row_scroll,
+                "items": list(extra.get("items") or []),
+                "make_card": extra.get("make_card"),
+                "loaded": int(extra.get("loaded", len(cards))),
+                "btn_r": btn_r,
+                "idx": actual_idx,
+            }
+            btn_l.clicked.connect(lambda _=False, sc=row_scroll: sc.smooth_scroll_to(sc.horizontalScrollBar().value() - max(540, int(sc.viewport().width() * 0.72))))
+            btn_r.clicked.connect(lambda _=False, rec=rail_rec: self._scroll_rail_right(rec))
+            row_scroll.horizontalScrollBar().valueChanged.connect(lambda val, rec=rail_rec: self._on_rail_scroll_changed(rec, val))
             self.box_lay.addWidget(row_scroll)
-            self.rails.append({"scroll": row_scroll, "cards": list(cards), "header": hdr_w if title else row_scroll})
+            self.rails.append(rail_rec)
 
         self.box_lay.addStretch(1)
 
@@ -1153,13 +1247,16 @@ class SkyRailBrowser(QScrollArea):
             return
         self._clear_focus_visual()
         self.cur_rail = max(0, min(len(self.rails) - 1, r_idx))
-        cards = self.rails[self.cur_rail]["cards"]
+        rec = self.rails[self.cur_rail]
+        if c_idx >= len(rec["cards"]) - 6 and rec["loaded"] < len(rec.get("items") or []):
+            self._load_more_cards(rec, 30)
+        cards = rec["cards"]
         if not cards:
             return
         self.cur_col = max(0, min(len(cards) - 1, c_idx))
         card = cards[self.cur_col]
         card.set_card_focused(True)
-        self.rails[self.cur_rail]["scroll"].ensure_card_visible(card)
+        rec["scroll"].ensure_card_visible(card)
         self._ensure_rail_visible(self.cur_rail)
 
     def _ensure_rail_visible(self, r_idx):
@@ -1214,7 +1311,7 @@ class SkyRailBrowser(QScrollArea):
                 self.exitTop.emit()
             else:
                 self.focus_pos(self.cur_rail - 1, self.cur_col)
-        elif k in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        elif k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Select):
             card = self.rails[self.cur_rail]["cards"][self.cur_col]
             self.itemActivated.emit(card.payload)
         elif k == Qt.Key.Key_F:
@@ -1308,10 +1405,334 @@ class SkyCardGrid(QScrollArea):
                 self.exitTop.emit()
             else:
                 self.focus_index(self.cur_idx - self.cols)
-        elif k in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        elif k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Select):
             self.itemActivated.emit(self.cards[self.cur_idx].payload)
         else:
             super().keyPressEvent(ev)
+
+
+class SkyVirtualPosterGrid(QAbstractScrollArea):
+    """High-performance virtualized Netflix-style poster wall capable of 20,000+ movies/series with zero lag."""
+
+    exitTop = Signal()
+    itemHovered = Signal(object)
+    itemActivated = Signal(object)
+
+    def __init__(self, mode="movie", card_w=172, card_h=268, gap=14, pad=14, parent=None):
+        super().__init__(parent)
+        self.mode = mode
+        self.card_w = card_w
+        self.card_h = card_h
+        self.gap = gap
+        self.pad = pad
+        self.items = []
+        self.poster_store = None
+        self.skin = {}
+        self.my_list_keys = set()
+        self.empty_text = ""
+        self.cols = 6
+        self.cur_idx = 0
+        self.hover_idx = -1
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.viewport().setMouseTracking(True)
+        self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setStyleSheet("QAbstractScrollArea { background: transparent; border: none; }")
+        self.viewport().setAutoFillBackground(False)
+
+    def _item_key(self, obj):
+        if self.mode == "movie":
+            iid = (obj.get("imdb_id") or "").strip().lower()
+            if iid:
+                return iid
+            return f"{obj.get('title', '').strip().lower()}|{obj.get('year', '')}"
+        return obj.get("title", "").strip().lower()
+
+    def _recalc_layout(self):
+        vw = max(200, self.viewport().width())
+        usable = max(self.card_w, vw - 2 * self.pad + self.gap)
+        self.cols = max(1, usable // (self.card_w + self.gap))
+        rows = (len(self.items) + self.cols - 1) // self.cols if self.items else 0
+        total_h = self.pad * 2 + rows * (self.card_h + self.gap) - (self.gap if rows else 0)
+        vh = max(1, self.viewport().height())
+        sb = self.verticalScrollBar()
+        sb.setPageStep(vh)
+        sb.setSingleStep(max(40, (self.card_h + self.gap) // 2))
+        sb.setRange(0, max(0, total_h - vh))
+
+    def set_items(self, items, poster_store, skin, my_list_keys=None, empty_text=""):
+        self.items = list(items)
+        self.poster_store = poster_store
+        self.skin = skin or {}
+        self.my_list_keys = set(my_list_keys or ())
+        self.empty_text = empty_text
+        self.cur_idx = 0
+        self.hover_idx = -1
+        self.verticalScrollBar().setValue(0)
+        self._recalc_layout()
+        self.viewport().update()
+        if self.items:
+            self.itemHovered.emit(self.items[0][1])
+
+    def set_my_list(self, my_list_keys):
+        self.my_list_keys = set(my_list_keys or ())
+        self.viewport().update()
+
+    def _visible_range(self):
+        if not self.items:
+            return 0, 0
+        y0 = self.verticalScrollBar().value()
+        vh = max(1, self.viewport().height())
+        stride = self.card_h + self.gap
+        first_row = max(0, (y0 - self.pad) // stride)
+        last_row = max(first_row, (y0 + vh - self.pad) // stride + 1)
+        start = first_row * self.cols
+        end = min(len(self.items), (last_row + 1) * self.cols)
+        return start, end
+
+    def refresh_media(self, url):
+        if not url or not self.items:
+            return
+        start, end = self._visible_range()
+        for idx in range(start, end):
+            if self.items[idx][1].get("poster") == url:
+                self.viewport().update()
+                return
+
+    def _card_rect(self, idx):
+        row = idx // self.cols
+        col = idx % self.cols
+        vw = max(200, self.viewport().width())
+        grid_w = self.cols * self.card_w + (self.cols - 1) * self.gap
+        left = max(self.pad, (vw - grid_w) // 2)
+        x = left + col * (self.card_w + self.gap)
+        y = self.pad + row * (self.card_h + self.gap) - self.verticalScrollBar().value()
+        return QRectF(x, y, self.card_w, self.card_h)
+
+    def _index_at(self, pos):
+        if not self.items:
+            return -1
+        vw = max(200, self.viewport().width())
+        grid_w = self.cols * self.card_w + (self.cols - 1) * self.gap
+        left = max(self.pad, (vw - grid_w) // 2)
+        rx = pos.x() - left
+        ry = pos.y() + self.verticalScrollBar().value() - self.pad
+        if rx < 0 or ry < 0:
+            return -1
+        stride_x = self.card_w + self.gap
+        stride_y = self.card_h + self.gap
+        col = int(rx // stride_x)
+        row = int(ry // stride_y)
+        if col >= self.cols:
+            return -1
+        if (rx % stride_x) > self.card_w or (ry % stride_y) > self.card_h:
+            return -1
+        idx = row * self.cols + col
+        return idx if 0 <= idx < len(self.items) else -1
+
+    def _ensure_visible(self, idx):
+        row = idx // self.cols
+        stride = self.card_h + self.gap
+        top = self.pad + row * stride
+        bot = top + self.card_h + self.pad
+        sb = self.verticalScrollBar()
+        cur = sb.value()
+        vh = self.viewport().height()
+        if top < cur + self.pad:
+            sb.setValue(max(0, top - self.pad))
+        elif bot > cur + vh:
+            sb.setValue(max(0, bot - vh))
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self._recalc_layout()
+        self.viewport().update()
+
+    def scrollContentsBy(self, dx, dy):
+        self.viewport().update()
+
+    def paintEvent(self, ev):
+        p = QPainter(self.viewport())
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if not self.items:
+            p.setFont(sky_font(13.0, QFont.Weight.Normal))
+            p.setPen(QColor(self.skin.get("text_muted", "#94A3B8")))
+            p.drawText(self.viewport().rect().adjusted(24, 24, -24, -24), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self.empty_text or "No items match your filters.")
+            return
+
+        s = self.skin
+        accent = s.get("accent_bright", "#67F3FF")
+        muted = s.get("text_muted", "#94A3B8")
+        has_focus = self.hasFocus()
+        start, end = self._visible_range()
+
+        for idx in range(start, end):
+            _kind, obj = self.items[idx]
+            rect = self._card_rect(idx)
+            if rect.bottom() < -10 or rect.top() > self.viewport().height() + 10:
+                continue
+            is_sel = (idx == self.hover_idx) or (has_focus and idx == self.cur_idx)
+            draw_rect = rect.adjusted(-3, -4, 3, 4) if is_sel else rect
+
+            path = QPainterPath()
+            path.addRoundedRect(draw_rect, 8, 8)
+            p.save()
+            p.setClipPath(path)
+
+            pix = self.poster_store.get(obj.get("poster")) if self.poster_store else None
+            if pix and not pix.isNull():
+                scaled = pix.scaled(
+                    int(draw_rect.width()), int(draw_rect.height()),
+                    Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                sx = max(0, (scaled.width() - int(draw_rect.width())) // 2)
+                sy = max(0, (scaled.height() - int(draw_rect.height())) // 2)
+                p.drawPixmap(int(draw_rect.x()), int(draw_rect.y()), scaled, sx, sy, int(draw_rect.width()), int(draw_rect.height()))
+            else:
+                g = QLinearGradient(draw_rect.topLeft(), draw_rect.bottomRight())
+                g.setColorAt(0.0, QColor("#172554"))
+                g.setColorAt(1.0, QColor("#090F33"))
+                p.fillPath(path, g)
+
+            # Bottom dark gradient scrim for guaranteed title legibility
+            scrim = QLinearGradient(0, draw_rect.bottom() - 88, 0, draw_rect.bottom())
+            scrim.setColorAt(0.0, QColor(4, 10, 34, 0))
+            scrim.setColorAt(0.45, QColor(4, 10, 34, 185))
+            scrim.setColorAt(1.0, QColor(4, 10, 34, 240))
+            p.fillRect(QRectF(draw_rect.x(), draw_rect.bottom() - 88, draw_rect.width(), 88), scrim)
+
+            # Top-right quality / season / My List badge
+            in_list = self._item_key(obj) in self.my_list_keys
+            if self.mode == "movie":
+                q_tag = obj.get("quality") or ""
+                n_str = len(obj.get("streams") or [])
+                badge = f"{q_tag}" if q_tag else ""
+                if n_str > 1:
+                    badge = f"{badge} +{n_str - 1}" if badge else f"{n_str}x"
+            else:
+                eps = obj.get("episodes") or []
+                is_daily = any(e.get("season", 0) >= 1990 for e in eps)
+                n_seasons = len({e.get("season", 1) for e in eps})
+                badge = f"{len(eps)} EPS" if is_daily else f"{n_seasons}S"
+
+            if badge:
+                p.setFont(sky_font(7.8, QFont.Weight.Bold))
+                fm_b = QFontMetrics(p.font())
+                bw = fm_b.horizontalAdvance(badge) + 12
+                br = QRectF(draw_rect.right() - bw - 7, draw_rect.top() + 7, bw, 19)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(34, 211, 238, 210) if badge.startswith("4K") else QColor(6, 16, 56, 205))
+                p.drawRoundedRect(br, 6, 6)
+                p.setPen(QColor("#041022") if badge.startswith("4K") else QColor("#F8FAFC"))
+                p.drawText(br, Qt.AlignmentFlag.AlignCenter, badge)
+
+            if in_list:
+                sr = QRectF(draw_rect.left() + 7, draw_rect.top() + 7, 22, 20)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(250, 204, 21, 230))
+                p.drawRoundedRect(sr, 6, 6)
+                p.setFont(sky_font(9.5, QFont.Weight.Bold))
+                p.setPen(QColor("#0F172A"))
+                p.drawText(sr, Qt.AlignmentFlag.AlignCenter, "★")
+
+            # Title & subtitle
+            title_font = sky_font(9.8, QFont.Weight.DemiBold)
+            p.setFont(title_font)
+            p.setPen(QColor("#FFFFFF"))
+            t_rect = QRectF(draw_rect.x() + 9, draw_rect.bottom() - 56, draw_rect.width() - 18, 34)
+            p.drawText(t_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom | Qt.TextFlag.TextWordWrap, obj.get("title", ""))
+
+            if self.mode == "movie":
+                sub_parts = [x for x in (obj.get("year"), obj.get("quality")) if x]
+                sub = "  •  ".join(sub_parts) or "Movie"
+            else:
+                eps = obj.get("episodes") or []
+                is_daily = any(e.get("season", 0) >= 1990 for e in eps)
+                n_s = len({e.get("season", 1) for e in eps})
+                sub = f"{len(eps)} eps" if is_daily else f"{n_s} {'Season' if n_s == 1 else 'Seasons'} • {len(eps)} eps"
+            p.setFont(sky_font(8.2, QFont.Weight.Normal))
+            p.setPen(QColor(accent if is_sel else muted))
+            p.drawText(QRectF(draw_rect.x() + 9, draw_rect.bottom() - 21, draw_rect.width() - 18, 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, sub)
+
+            p.restore()
+            if is_sel:
+                draw_prism_focus_outline(p, draw_rect, s, radius=8, width=2.4)
+            else:
+                p.setPen(QPen(QColor(255, 255, 255, 24), 1.0))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawRoundedRect(draw_rect, 8, 8)
+
+    def mouseMoveEvent(self, ev):
+        idx = self._index_at(ev.position())
+        if idx != self.hover_idx:
+            self.hover_idx = idx
+            if idx >= 0:
+                self.cur_idx = idx
+                self.itemHovered.emit(self.items[idx][1])
+            self.viewport().update()
+
+    def leaveEvent(self, ev):
+        if self.hover_idx != -1:
+            self.hover_idx = -1
+            self.viewport().update()
+
+    def mousePressEvent(self, ev):
+        if ev.button() == Qt.MouseButton.LeftButton:
+            idx = self._index_at(ev.position())
+            if idx >= 0:
+                self.setFocus()
+                self.cur_idx = idx
+                self.hover_idx = idx
+                self.itemHovered.emit(self.items[idx][1])
+                self.itemActivated.emit(self.items[idx][1])
+                self.viewport().update()
+                return
+        super().mousePressEvent(ev)
+
+    def keyPressEvent(self, ev):
+        k = ev.key()
+        if not self.items:
+            if k == Qt.Key.Key_Up:
+                self.exitTop.emit()
+                return
+            super().keyPressEvent(ev)
+            return
+        n = len(self.items)
+        nxt = self.cur_idx
+        if k == Qt.Key.Key_Right:
+            nxt = min(n - 1, self.cur_idx + 1)
+        elif k == Qt.Key.Key_Left:
+            nxt = max(0, self.cur_idx - 1)
+        elif k == Qt.Key.Key_Down:
+            nxt = min(n - 1, self.cur_idx + self.cols)
+        elif k == Qt.Key.Key_Up:
+            if self.cur_idx < self.cols:
+                self.exitTop.emit()
+                return
+            nxt = max(0, self.cur_idx - self.cols)
+        elif k == Qt.Key.Key_PageDown:
+            vis_rows = max(1, self.viewport().height() // (self.card_h + self.gap))
+            nxt = min(n - 1, self.cur_idx + vis_rows * self.cols)
+        elif k == Qt.Key.Key_PageUp:
+            vis_rows = max(1, self.viewport().height() // (self.card_h + self.gap))
+            nxt = max(0, self.cur_idx - vis_rows * self.cols)
+        elif k == Qt.Key.Key_Home:
+            nxt = 0
+        elif k == Qt.Key.Key_End:
+            nxt = n - 1
+        elif k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Select):
+            self.itemActivated.emit(self.items[self.cur_idx][1])
+            return
+        else:
+            super().keyPressEvent(ev)
+            return
+        if nxt != self.cur_idx:
+            self.cur_idx = nxt
+            self._ensure_visible(nxt)
+            self.itemHovered.emit(self.items[nxt][1])
+            self.viewport().update()
 
 
 class CountryDropdown(QPushButton):
@@ -1464,6 +1885,7 @@ class SkyGuideGrid(QWidget):
                     self.selected_row = idx
                     self.row_offset = max(0, idx - 2)
                     break
+        self.t0 = int(time.time() // 1800 * 1800)
         self._load_window()
         self._emit_selection()
         self.update()
@@ -1510,7 +1932,7 @@ class SkyGuideGrid(QWidget):
             self._load_window()
         elif self.selected_row >= self.row_offset + self.visible_rows:
             self.row_offset = self.selected_row - self.visible_rows + 1
-            self._load_window()
+        self._load_window()
         self._emit_selection()
         self.update()
 
@@ -1566,7 +1988,11 @@ class SkyGuideGrid(QWidget):
             self.move_prog(-1)
         elif k == Qt.Key.Key_Right:
             self.move_prog(1)
-        elif k in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        elif k == Qt.Key.Key_AudioRewind:
+            self.move_prog(-4)
+        elif k == Qt.Key.Key_AudioForward:
+            self.move_prog(4)
+        elif k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Select):
             if self.channels:
                 self.tune_requested.emit(self.channels[self.selected_row])
         elif k == Qt.Key.Key_F:
@@ -1914,10 +2340,306 @@ class SkyInfoBanner(QWidget):
             p.drawText(QRect(rx, 86, 200, 20), Qt.AlignmentFlag.AlignVCenter, fmt_12h(self.nxt_p["start"]))
 
 
+def fmt_hms(seconds):
+    sec = max(0, int(seconds or 0))
+    h, rem = divmod(sec, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h > 0 else f"{m}:{s:02d}"
+
+
+class _ClickSeekSlider(QSlider):
+    """QSlider where clicking anywhere on the bar jumps straight to that point and supports dragging."""
+
+    scrubStarted = Signal()
+    scrubMoved = Signal(int)
+    scrubCommitted = Signal(int)
+
+    def __init__(self, orientation, parent=None):
+        super().__init__(orientation, parent)
+        self._dragging = False
+
+    def _val_for_x(self, x):
+        frac = max(0.0, min(1.0, float(x) / max(1.0, float(self.width()))))
+        return int(round(self.minimum() + frac * (self.maximum() - self.minimum())))
+
+    def mousePressEvent(self, ev):
+        if ev.button() == Qt.MouseButton.LeftButton:
+            self._dragging = True
+            val = self._val_for_x(ev.position().x())
+            self.setValue(val)
+            self.scrubStarted.emit()
+            self.scrubMoved.emit(val)
+            ev.accept()
+            return
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev):
+        if self._dragging:
+            val = self._val_for_x(ev.position().x())
+            self.setValue(val)
+            self.scrubMoved.emit(val)
+            ev.accept()
+            return
+        super().mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev):
+        if ev.button() == Qt.MouseButton.LeftButton and self._dragging:
+            self._dragging = False
+            val = self._val_for_x(ev.position().x())
+            self.setValue(val)
+            self.scrubCommitted.emit(val)
+            ev.accept()
+            return
+        super().mouseReleaseEvent(ev)
+
+
+class SkyVodPlayerBar(QWidget):
+    """Netflix-style VOD playback controls overlay (seek bar, play/pause, audio & subtitle track pickers, volume, Next Ep)."""
+
+    backClicked = Signal()
+    playPauseClicked = Signal()
+    seekDeltaRequested = Signal(int)
+    seekRequested = Signal(float)
+    nextEpisodeClicked = Signal()
+    audioTrackSelected = Signal(object)
+    subTrackSelected = Signal(object)
+    muteClicked = Signal()
+    volumeChanged = Signal(int)
+    fullscreenClicked = Signal()
+    exitClicked = Signal()
+    interactionChanged = Signal(bool)
+
+    def __init__(self, skin, parent=None):
+        super().__init__(parent)
+        self.skin = skin
+        self._dur = 0.0
+        self._scrubbing = False
+        self._audio_tracks = []
+        self._sub_tracks = []
+        self.setFixedHeight(148)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 14, 24, 12)
+        lay.setSpacing(10)
+
+        # Top row: Title + subtitle left | Elapsed / Total right
+        top = QHBoxLayout()
+        top.setSpacing(12)
+        info_col = QVBoxLayout()
+        info_col.setSpacing(2)
+        self.title_lbl = QLabel("Video")
+        self.title_lbl.setStyleSheet("font-size: 17px; font-weight: 700; color: #FFFFFF; background: transparent;")
+        self.meta_lbl = QLabel("")
+        self.meta_lbl.setStyleSheet("font-size: 12px; font-weight: 500; color: #67F3FF; background: transparent;")
+        info_col.addWidget(self.title_lbl)
+        info_col.addWidget(self.meta_lbl)
+        self.time_lbl = QLabel("0:00 / 0:00")
+        self.time_lbl.setStyleSheet("font-size: 13px; font-weight: 600; color: #F1F5F9; background: transparent;")
+        top.addLayout(info_col, 1)
+        top.addWidget(self.time_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+        lay.addLayout(top)
+
+        # Middle row: Click-anywhere Seek Scrubber
+        self.seek_slider = _ClickSeekSlider(Qt.Orientation.Horizontal)
+        self.seek_slider.setRange(0, 1000)
+        self.seek_slider.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.seek_slider.setStyleSheet(
+            "QSlider::groove:horizontal { height: 6px; background: rgba(255,255,255,48); border-radius: 3px; }"
+            "QSlider::sub-page:horizontal { background: #22D3EE; border-radius: 3px; }"
+            "QSlider::handle:horizontal { background: #FFFFFF; border: 2px solid #22D3EE; width: 16px; height: 16px; margin: -5px 0; border-radius: 8px; }"
+            "QSlider::handle:horizontal:hover { background: #67F3FF; }"
+        )
+        self.seek_slider.scrubStarted.connect(self._on_scrub_start)
+        self.seek_slider.scrubMoved.connect(self._on_scrub_move)
+        self.seek_slider.scrubCommitted.connect(self._on_scrub_commit)
+        lay.addWidget(self.seek_slider)
+
+        # Bottom row: Controls pills
+        row = QHBoxLayout()
+        row.setSpacing(8)
+
+        def _pill(text, sig=None, primary=False, pad="4px 12px"):
+            btn = QPushButton(text)
+            btn.setFixedHeight(32)
+            if primary:
+                btn.setObjectName("PrimaryBtn")
+            btn.setStyleSheet(f"padding: {pad}; font-size: 12px;")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            if sig is not None:
+                btn.clicked.connect(sig.emit)
+            return btn
+
+        self.btn_back = _pill("← Back", self.backClicked)
+        self.btn_rew = _pill("⏪ -10s")
+        self.btn_rew.clicked.connect(lambda: self.seekDeltaRequested.emit(-10))
+        self.btn_play = _pill("⏸ Pause", self.playPauseClicked, primary=True, pad="4px 16px")
+        self.btn_fwd = _pill("⏩ +30s")
+        self.btn_fwd.clicked.connect(lambda: self.seekDeltaRequested.emit(30))
+        self.btn_next_ep = _pill("⏭ Next Ep", self.nextEpisodeClicked, primary=True)
+        self.btn_next_ep.hide()
+
+        menu_qss = (
+            "QMenu { background-color: #061046; border: 1px solid #3B59B6; border-radius: 8px; padding: 6px; color: #F1F5F9; }"
+            "QMenu::item { padding: 7px 18px; border-radius: 5px; font-size: 12px; }"
+            "QMenu::item:selected { background-color: rgba(34,211,238,90); color: #FFFFFF; }"
+        )
+        self.btn_audio = _pill("🔊 Audio ▾")
+        self.audio_menu = QMenu(self)
+        self.audio_menu.setStyleSheet(menu_qss)
+        self.audio_menu.aboutToShow.connect(lambda: self.interactionChanged.emit(True))
+        self.audio_menu.aboutToHide.connect(lambda: self.interactionChanged.emit(False))
+        self.btn_audio.setMenu(self.audio_menu)
+
+        self.btn_sub = _pill("CC Subtitles ▾")
+        self.sub_menu = QMenu(self)
+        self.sub_menu.setStyleSheet(menu_qss)
+        self.sub_menu.aboutToShow.connect(lambda: self.interactionChanged.emit(True))
+        self.sub_menu.aboutToHide.connect(lambda: self.interactionChanged.emit(False))
+        self.btn_sub.setMenu(self.sub_menu)
+
+        self.btn_mute = _pill("🔊", self.muteClicked, pad="0px")
+        self.btn_mute.setFixedSize(36, 32)
+        self.btn_mute.setStyleSheet("padding: 0px; font-size: 14px;")
+        self.vol_slider = _ClickSeekSlider(Qt.Orientation.Horizontal)
+        self.vol_slider.setRange(0, 100)
+        self.vol_slider.setValue(100)
+        self.vol_slider.setFixedWidth(86)
+        self.vol_slider.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.vol_slider.setStyleSheet(
+            "QSlider::groove:horizontal { height: 4px; background: rgba(255,255,255,48); border-radius: 2px; }"
+            "QSlider::sub-page:horizontal { background: #FFFFFF; border-radius: 2px; }"
+            "QSlider::handle:horizontal { background: #67F3FF; width: 12px; height: 12px; margin: -4px 0; border-radius: 6px; }"
+        )
+        self.vol_slider.scrubMoved.connect(self.volumeChanged.emit)
+        self.vol_slider.scrubCommitted.connect(self.volumeChanged.emit)
+
+        self.btn_full = _pill("Fullscreen (F11)", self.fullscreenClicked)
+        self.btn_exit = _pill("⏻ Exit", self.exitClicked)
+
+        row.addWidget(self.btn_back)
+        row.addWidget(self.btn_rew)
+        row.addWidget(self.btn_play)
+        row.addWidget(self.btn_fwd)
+        row.addWidget(self.btn_next_ep)
+        row.addStretch(1)
+        row.addWidget(self.btn_audio)
+        row.addWidget(self.btn_sub)
+        row.addWidget(self.btn_mute)
+        row.addWidget(self.vol_slider)
+        row.addSpacing(4)
+        row.addWidget(self.btn_full)
+        row.addWidget(self.btn_exit)
+        lay.addLayout(row)
+
+    def _on_scrub_start(self):
+        self._scrubbing = True
+        self.interactionChanged.emit(True)
+
+    def _on_scrub_move(self, val):
+        if self._dur > 0:
+            pos = self._dur * (val / 1000.0)
+            self.time_lbl.setText(f"{fmt_hms(pos)} / {fmt_hms(self._dur)}")
+
+    def _on_scrub_commit(self, val):
+        self._scrubbing = False
+        self.interactionChanged.emit(False)
+        if self._dur > 0:
+            pos = self._dur * (val / 1000.0)
+            self.seekRequested.emit(pos)
+
+    def set_media(self, title, subtitle="", has_next=False):
+        self.title_lbl.setText(title or "Video")
+        self.meta_lbl.setText(subtitle or "")
+        self.meta_lbl.setVisible(bool(subtitle))
+        self.btn_next_ep.setVisible(bool(has_next))
+        self.time_lbl.setText("0:00 / 0:00")
+        self._dur = 0.0
+        self.seek_slider.blockSignals(True)
+        self.seek_slider.setValue(0)
+        self.seek_slider.blockSignals(False)
+        self.update()
+
+    def _rebuild_audio_menu(self, tracks):
+        self.audio_menu.clear()
+        if not tracks:
+            act = self.audio_menu.addAction("No audio tracks detected")
+            act.setEnabled(False)
+            return
+        for tr in tracks:
+            act = self.audio_menu.addAction(tr["label"])
+            act.setCheckable(True)
+            act.setChecked(bool(tr.get("selected")))
+            tid = tr["id"]
+            act.triggered.connect(lambda _c=False, t=tid: self.audioTrackSelected.emit(t))
+
+    def _rebuild_sub_menu(self, tracks):
+        self.sub_menu.clear()
+        any_sel = any(tr.get("selected") for tr in tracks)
+        off_act = self.sub_menu.addAction("Off")
+        off_act.setCheckable(True)
+        off_act.setChecked(not any_sel)
+        off_act.triggered.connect(lambda _c=False: self.subTrackSelected.emit("no"))
+        if tracks:
+            self.sub_menu.addSeparator()
+            for tr in tracks:
+                act = self.sub_menu.addAction(tr["label"])
+                act.setCheckable(True)
+                act.setChecked(bool(tr.get("selected")))
+                tid = tr["id"]
+                act.triggered.connect(lambda _c=False, t=tid: self.subTrackSelected.emit(t))
+        else:
+            info = self.sub_menu.addAction("(No embedded subtitle tracks)")
+            info.setEnabled(False)
+
+    def update_state(self, pos, dur, paused, volume, muted, audio_tracks, sub_tracks):
+        self._dur = max(0.0, float(dur or 0.0))
+        pos_f = max(0.0, float(pos or 0.0))
+        if not self._scrubbing:
+            self.time_lbl.setText(f"{fmt_hms(pos_f)} / {fmt_hms(self._dur)}" if self._dur > 0 else f"{fmt_hms(pos_f)}")
+            val = int(round(max(0.0, min(1.0, pos_f / self._dur)) * 1000)) if self._dur > 0 else 0
+            self.seek_slider.blockSignals(True)
+            self.seek_slider.setValue(val)
+            self.seek_slider.blockSignals(False)
+        self.btn_play.setText("▶ Play" if paused else "⏸ Pause")
+        self.btn_mute.setText("🔇" if muted else "🔊")
+        self.vol_slider.blockSignals(True)
+        self.vol_slider.setValue(max(0, min(100, int(round(volume)))))
+        self.vol_slider.blockSignals(False)
+
+        self._audio_tracks = list(audio_tracks or [])
+        self._sub_tracks = list(sub_tracks or [])
+        self._rebuild_audio_menu(self._audio_tracks)
+        self._rebuild_sub_menu(self._sub_tracks)
+
+        sel_sub = next((t for t in self._sub_tracks if t.get("selected")), None)
+        self.btn_sub.setText(f"CC {sel_sub['lang'].upper() if sel_sub.get('lang') else 'On'} ▾" if sel_sub else "CC Off ▾")
+        sel_aud = next((t for t in self._audio_tracks if t.get("selected")), None)
+        self.btn_audio.setText(f"🔊 {sel_aud['lang'].upper() if sel_aud.get('lang') else 'Audio'} ▾" if sel_aud else "🔊 Audio ▾")
+
+    def paintEvent(self, ev):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        s = self.skin or {}
+        w, h = self.width(), self.height()
+
+        bg = QLinearGradient(0, 0, 0, h)
+        bg.setColorAt(0.0, QColor(6, 14, 62, 232))
+        bg.setColorAt(1.0, QColor(3, 7, 36, 248))
+        p.fillRect(0, 0, w, h, bg)
+
+        top_g = QLinearGradient(0, 0, w, 0)
+        top_g.setColorAt(0.0, QColor(s.get("prism_a", "#67F3FF")))
+        top_g.setColorAt(0.5, QColor(255, 255, 255, 220))
+        top_g.setColorAt(1.0, QColor(s.get("prism_b", "#A855F7")))
+        p.setPen(QPen(top_g, 1.5))
+        p.drawLine(0, 1, w, 1)
+
+
 class AppWebView(QWidget):
     """Embedded Smart-TV style QtWebEngine browser for signing into & viewing Netflix, Disney+, Prime, YouTube, Plex, etc."""
 
     closed = Signal()
+    viewCreated = Signal(object)
 
     def __init__(self, profile_dir, parent=None):
         super().__init__(parent)
@@ -2030,6 +2752,7 @@ class AppWebView(QWidget):
         self.view.loadStarted.connect(lambda: self.status_lbl.setText("Loading..."))
         self.view.loadFinished.connect(lambda ok: self.status_lbl.setText("" if ok else "Load issue — try Open in System Browser"))
         self.host.addWidget(self.view)
+        self.viewCreated.emit(self.view)
         return True
 
     def open_url(self, title, url):
