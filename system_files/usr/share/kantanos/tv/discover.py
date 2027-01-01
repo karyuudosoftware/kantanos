@@ -248,3 +248,276 @@ def match_local_vod(title, vod_catalog):
         if st == t or st.startswith(t + " "):
             return ("series", s)
     return None
+
+
+# ---- Rich VOD Metadata Enrichment (Movies & TV Series: Cast, Runtime, Plot, Rating, Episodes) ---
+import threading as _threading
+
+VOD_META_CACHE = os.path.join(lineup.CACHE, "vod_metadata_cache.json")
+_META_LOCK = _threading.Lock()
+_META_MEM = None
+_CLEAN_TITLE_RE = re.compile(
+    r"\s*(\(\d{4}\)|\[\d{4}\]|\b(1080p|720p|4k|uhd|hdr|bluray|webrip|web-dl|h264|x264|x265|hevc|multi|en|fr|es|hd)\b.*)$",
+    re.I,
+)
+
+
+def _clean_vod_title(title):
+    t = (title or "").strip()
+    # Strip common IPTV country/quality prefixes like "EN - ", "US: ", "|4K| "
+    t = re.sub(r"^(\[[^\]]+\]|\|[^|]+\||[A-Z]{2,3}\s*[-:|])\s*", "", t).strip()
+    t = _CLEAN_TITLE_RE.sub("", t).strip(" -:|")
+    return t or (title or "").strip()
+
+
+def _fmt_runtime(minutes):
+    try:
+        m = int(minutes)
+    except (TypeError, ValueError):
+        return ""
+    if m <= 0:
+        return ""
+    if m >= 60:
+        return f"{m // 60}h {m % 60:02d}m" if m % 60 else f"{m // 60}h"
+    return f"{m}m"
+
+
+def _load_meta_cache():
+    global _META_MEM
+    if _META_MEM is not None:
+        return _META_MEM
+    try:
+        with open(VOD_META_CACHE, encoding="utf-8") as f:
+            d = json.load(f)
+            if isinstance(d, dict):
+                _META_MEM = d
+                return _META_MEM
+    except (OSError, ValueError):
+        pass
+    _META_MEM = {}
+    return _META_MEM
+
+
+def _save_meta_cache(data):
+    try:
+        os.makedirs(os.path.dirname(VOD_META_CACHE), exist_ok=True)
+        tmp = VOD_META_CACHE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, VOD_META_CACHE)
+    except OSError:
+        pass
+
+
+def get_cached_vod_meta(title, kind="movie"):
+    key = f"{kind}:{_clean_vod_title(title).lower()}"
+    with _META_LOCK:
+        return _load_meta_cache().get(key)
+
+
+def _fetch_tmdb_vod_meta(clean_title, kind, year, api_key):
+    api_key = (api_key or "").strip()
+    if not api_key:
+        return None
+    headers = {}
+    q = urllib.parse.quote_plus(clean_title)
+    ep = "movie" if kind == "movie" else "tv"
+    yr_param = f"&year={year}" if (year and kind == "movie") else ""
+    if len(api_key) > 50 and "." in api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+        s_url = f"https://api.themoviedb.org/3/search/{ep}?query={q}&language=en-US{yr_param}"
+        d_tail = "?append_to_response=credits&language=en-US"
+    else:
+        k = urllib.parse.quote(api_key)
+        s_url = f"https://api.themoviedb.org/3/search/{ep}?query={q}&language=en-US{yr_param}&api_key={k}"
+        d_tail = f"?append_to_response=credits&language=en-US&api_key={k}"
+    res = _fetch_json(s_url, headers=headers, timeout=10)
+    hits = res.get("results") or []
+    if not hits:
+        return None
+    mid = hits[0].get("id")
+    det = _fetch_json(f"https://api.themoviedb.org/3/{ep}/{mid}{d_tail}", headers=headers, timeout=10)
+    credits = det.get("credits") or {}
+    cast = [c.get("name", "") for c in (credits.get("cast") or [])[:8] if c.get("name")]
+    directors = [c.get("name", "") for c in (credits.get("crew") or []) if c.get("job") == "Director"][:2]
+    if not directors and kind == "series":
+        directors = [c.get("name", "") for c in (det.get("created_by") or [])[:2] if c.get("name")]
+    rt = det.get("runtime") if kind == "movie" else ((det.get("episode_run_time") or [0])[0])
+    bd = det.get("backdrop_path")
+    ps = det.get("poster_path")
+    vote = det.get("vote_average")
+    return {
+        "title": det.get("title") or det.get("name") or clean_title,
+        "year": (det.get("release_date") or det.get("first_air_date") or year or "")[:4],
+        "runtime": _fmt_runtime(rt) + (" / ep" if (rt and kind == "series") else ""),
+        "rating": f"★ {vote:.1f}" if vote else "",
+        "genres": ", ".join(g.get("name", "") for g in (det.get("genres") or [])[:3] if g.get("name")),
+        "overview": det.get("overview") or "",
+        "cast": ", ".join(cast),
+        "director": ", ".join(directors),
+        "backdrop": f"https://image.tmdb.org/t/p/w1280{bd}" if bd else "",
+        "poster": f"https://image.tmdb.org/t/p/w500{ps}" if ps else "",
+        "episodes": {},
+    }
+
+
+def _fetch_itunes_movie_meta(clean_title, year=""):
+    q = urllib.parse.quote_plus(clean_title)
+    data = _fetch_json(f"https://itunes.apple.com/search?term={q}&media=movie&entity=movie&limit=6", timeout=10)
+    results = data.get("results") or []
+    if not results:
+        return None
+    low = clean_title.lower()
+    best = results[0]
+    for r in results:
+        rn = (r.get("trackName") or "").lower()
+        ry = (r.get("releaseDate") or "")[:4]
+        if rn == low and (not year or ry == year):
+            best = r
+            break
+        if rn == low:
+            best = r
+    ms = best.get("trackTimeMillis") or 0
+    art = (best.get("artworkUrl100") or "").replace("100x100bb", "1200x1200bb")
+    meta = {
+        "title": best.get("trackName") or clean_title,
+        "year": (best.get("releaseDate") or year or "")[:4],
+        "runtime": _fmt_runtime(round(ms / 60000)) if ms else "",
+        "rating": best.get("contentAdvisoryRating") or "",
+        "genres": best.get("primaryGenreName") or "",
+        "overview": best.get("longDescription") or best.get("shortDescription") or "",
+        "cast": "",
+        "director": best.get("artistName") or "",
+        "backdrop": art,
+        "poster": art,
+        "episodes": {},
+    }
+    # Enrich movie cast from Wikipedia lead/infobox (zero-key) when available
+    try:
+        wq = urllib.parse.quote_plus(f"{meta['title']} {meta['year']} film".strip())
+        ws = _fetch_json(
+            f"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={wq}&srlimit=1&format=json",
+            timeout=6,
+        )
+        hits = (ws.get("query") or {}).get("search") or []
+        if hits:
+            page_title = urllib.parse.quote(hits[0]["title"].replace(" ", "_"))
+            wt = _fetch_json(
+                f"https://en.wikipedia.org/w/api.php?action=query&prop=revisions&rvprop=content&rvslots=main&titles={page_title}&format=json",
+                timeout=6,
+            )
+            pages = (wt.get("query") or {}).get("pages") or {}
+            for pg in pages.values():
+                revs = pg.get("revisions") or []
+                if not revs:
+                    continue
+                content = (revs[0].get("slots") or {}).get("main", {}).get("*", "")[:4500]
+                m_star = re.search(r"\|\s*starring\s*=\s*(.+?)(?=\n\s*\||\n\}\})", content, re.S | re.I)
+                if m_star:
+                    raw_cast = m_star.group(1)
+                    names = re.findall(r"\[\[(?:[^|\]]+\|)?([^|\]]+)\]\]", raw_cast)
+                    if not names:
+                        cleaned = re.sub(r"\{\{[^}]+\}\}|<[^>]+>", "\n", raw_cast)
+                        names = [x.strip(" *•,") for x in cleaned.splitlines() if 2 < len(x.strip(" *•,")) < 40]
+                    names = [n for n in names if n and not n.lower().startswith(("plainlist", "ubl", "hlist"))]
+                    if names:
+                        meta["cast"] = ", ".join(names[:8])
+                break
+    except Exception:
+        pass
+    return meta
+
+
+def _fetch_tvmaze_series_meta(clean_title):
+    q = urllib.parse.quote_plus(clean_title)
+    show = _fetch_json(
+        f"https://api.tvmaze.com/singlesearch/shows?q={q}&embed[]=cast&embed[]=episodes",
+        timeout=10,
+    )
+    if not isinstance(show, dict) or not show.get("name"):
+        return None
+    emb = show.get("_embedded") or {}
+    cast = []
+    for c in (emb.get("cast") or [])[:8]:
+        pname = (c.get("person") or {}).get("name") or ""
+        cname = (c.get("character") or {}).get("name") or ""
+        if pname:
+            cast.append(f"{pname} ({cname})" if cname else pname)
+    ep_map = {}
+    for ep in emb.get("episodes") or []:
+        s_num, e_num = ep.get("season"), ep.get("number")
+        if s_num is None or e_num is None:
+            continue
+        ep_map[f"{int(s_num)}:{int(e_num)}"] = {
+            "name": ep.get("name") or "",
+            "runtime": _fmt_runtime(ep.get("runtime") or show.get("averageRuntime") or 0),
+            "summary": _clean_html(ep.get("summary")),
+            "image": (ep.get("image") or {}).get("original") or (ep.get("image") or {}).get("medium") or "",
+        }
+    rt = show.get("averageRuntime") or show.get("runtime") or 0
+    rating = (show.get("rating") or {}).get("average")
+    img = (show.get("image") or {}).get("original") or ""
+    net = (show.get("webChannel") or {}).get("name") or (show.get("network") or {}).get("name") or ""
+    prem = (show.get("premiered") or "")[:4]
+    ended = (show.get("ended") or "")[:4]
+    yr = f"{prem}–{ended}" if (prem and ended and ended != prem) else (f"{prem}–" if (prem and show.get("status") == "Running") else prem)
+    return {
+        "title": show.get("name") or clean_title,
+        "year": yr,
+        "runtime": f"{rt}m / ep" if rt else "",
+        "rating": f"★ {rating:.1f}" if rating else "",
+        "genres": ", ".join((show.get("genres") or [])[:3]),
+        "network": net,
+        "overview": _clean_html(show.get("summary")),
+        "cast": ", ".join(cast),
+        "director": net,
+        "backdrop": img,
+        "poster": img,
+        "episodes": ep_map,
+    }
+
+
+def fetch_vod_metadata(title, kind="movie", year="", tmdb_key=""):
+    """Fetch rich Netflix-style metadata (synopsis, cast, director, runtime, rating, episodes) with disk cache."""
+    clean = _clean_vod_title(title)
+    key = f"{kind}:{clean.lower()}"
+    with _META_LOCK:
+        cache = _load_meta_cache()
+        if key in cache:
+            return cache[key]
+
+    meta = None
+    if tmdb_key:
+        try:
+            meta = _fetch_tmdb_vod_meta(clean, kind, year, tmdb_key)
+        except Exception:
+            meta = None
+    if meta is None:
+        try:
+            if kind == "series":
+                meta = _fetch_tvmaze_series_meta(clean)
+            else:
+                meta = _fetch_itunes_movie_meta(clean, year=year)
+        except Exception:
+            meta = None
+
+    if meta is None:
+        meta = {
+            "title": clean,
+            "year": year or "",
+            "runtime": "",
+            "rating": "",
+            "genres": "",
+            "overview": "",
+            "cast": "",
+            "director": "",
+            "backdrop": "",
+            "poster": "",
+            "episodes": {},
+        }
+
+    with _META_LOCK:
+        cache = _load_meta_cache()
+        cache[key] = meta
+        _save_meta_cache(cache)
+    return meta

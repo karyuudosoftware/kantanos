@@ -342,9 +342,10 @@ NETWORK = re.compile(r"\bby ([A-Z][\w&+!.' ]{1,24})$")
 
 # ---- building the lineup -------------------------------------------------------------------
 class Lineup:
-    def __init__(self, cfg=None, log=print):
+    def __init__(self, cfg=None, log=print, force_providers=False):
         self.cfg = cfg or load_config()
         self.log = log
+        self.force_providers = force_providers
         self.channels = []          # list of dicts, see add()
         self.by_key = {}
         self.guides = []            # XMLTV links the guide reader should load
@@ -536,9 +537,10 @@ class Lineup:
     # the family's own providers --------------------------------------------------------------
     def add_provider(self, p):
         name = p.get("name") or "My provider"
-        text = fetch(p["m3u"], max_age=3 * 3600).decode("utf-8-sig", "replace")
-        if p.get("xmltv"):
-            self.guides.append(p["xmltv"])
+        text = fetch(p["m3u"], max_age=0 if self.force_providers else 3 * 3600).decode("utf-8-sig", "replace")
+        xmltv = (p.get("xmltv") or p.get("epg") or "").strip()
+        if xmltv:
+            self.guides.append(xmltv)
         n = 0
         info = None
         for line in text.splitlines():
@@ -560,7 +562,7 @@ class Lineup:
                 if not is_link(logo):
                     logo = self.logo_names.get(norm(title), "")
                 c = self.add(name, title, line, service=name, logo=logo, topic=topic,
-                             sub=sub or group or None, epg=(p.get("xmltv"), attrs.get("tvg-id")) if attrs.get("tvg-id") else None)
+                             sub=sub or group or None, epg=(xmltv, attrs.get("tvg-id")) if (xmltv and attrs.get("tvg-id")) else None)
                 c["group"] = group
                 n += 1
         self.log(f"{name}: {n} channels")
@@ -728,6 +730,52 @@ def search_channels(lu, text, countries=None):
     if not rx:
         return []
     return [c for c in lu.channels if (not countries or c["country"] in countries) and rx.search(fold(c["name"]))]
+
+
+def check_providers_changed(cfg):
+    """Fetch each custom provider M3U fresh from its server and return True if any playlist changed.
+
+    Stores SHA-1 hashes in DATA/provider_hashes.json so customizations made on an external website
+    are automatically detected and synced (Live TV + VOD + EPG).
+    """
+    provs = providers(cfg)
+    if not provs:
+        return False
+    hash_path = os.path.join(DATA, "provider_hashes.json")
+    try:
+        with open(hash_path, encoding="utf-8") as f:
+            old_hashes = json.load(f)
+    except (OSError, ValueError):
+        old_hashes = {}
+
+    new_hashes = {}
+    changed = False
+    for p in provs:
+        src = (p.get("m3u") or "").strip()
+        if not src:
+            continue
+        try:
+            data = fetch(src, max_age=0, timeout=30)
+            digest = hashlib.sha1(data).hexdigest()
+            new_hashes[src] = digest
+            if old_hashes.get(src) != digest:
+                changed = True
+        except OSError:
+            if src in old_hashes:
+                new_hashes[src] = old_hashes[src]
+
+    if set(new_hashes.keys()) != set(old_hashes.keys()):
+        changed = True
+
+    if new_hashes:
+        try:
+            os.makedirs(DATA, exist_ok=True)
+            with open(hash_path + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(new_hashes, f)
+            os.replace(hash_path + ".tmp", hash_path)
+        except OSError:
+            pass
+    return changed
 
 
 def save_lineup(lineup):

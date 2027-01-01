@@ -186,9 +186,9 @@ def launch_app(app_info):
         pass
 
 
-def _read_m3u_text(source):
+def _read_m3u_text(source, max_age=3600):
     if lineup.is_link(source):
-        data = lineup.fetch(source, max_age=6 * 3600, timeout=45)
+        data = lineup.fetch(source, max_age=max_age, timeout=45)
         return data.decode("utf-8", "replace")
     if os.path.isfile(source):
         with open(source, "rb") as f:
@@ -196,7 +196,7 @@ def _read_m3u_text(source):
     return ""
 
 
-def parse_m3u_vod(cfg, log=lambda _m: None):
+def parse_m3u_vod(cfg, log=lambda _m: None, max_age=0):
     """Parse VOD movies & series from all configured custom M3U providers."""
     movies = []
     series_map = collections.defaultdict(lambda: {"title": "", "group": "", "poster": "", "provider": "", "episodes": []})
@@ -209,7 +209,7 @@ def parse_m3u_vod(cfg, log=lambda _m: None):
         pname = prov.get("name", "My provider")
         log(f"Scanning VOD in {pname}...")
         try:
-            text = _read_m3u_text(src)
+            text = _read_m3u_text(src, max_age=max_age)
         except Exception as exc:
             log(f"VOD scan skipped for {pname}: {exc}")
             continue

@@ -31,6 +31,7 @@ from PySide6.QtCore import (
     QPoint,
     QPropertyAnimation,
     QRect,
+    QSize,
     Qt,
     QThread,
     QTimer,
@@ -43,6 +44,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QColorDialog,
     QComboBox,
+    QDialog,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -170,25 +172,70 @@ class ReloadWorker(QThread):
     finished_ok = Signal(object, object, str)
     failed = Signal(str)
 
-    def __init__(self, cfg, force_epg=True):
+    def __init__(self, cfg, force_epg=True, force_providers=True):
         super().__init__()
         self.cfg = cfg
         self.force_epg = force_epg
+        self.force_providers = force_providers
 
     def run(self):
         try:
             self.progress.emit("Building Live TV lineup (Free IPTV & Custom M3U)...")
-            lu = lineup.Lineup(self.cfg, log=lambda msg: self.progress.emit(str(msg)))
+            lu = lineup.Lineup(self.cfg, log=lambda msg: self.progress.emit(str(msg)), force_providers=self.force_providers)
             lu.build()
             lineup.save_lineup(lu)
             self.progress.emit(f"Loaded {len(lu.channels)} live channels. Scanning M3U VOD (Movies & Box Sets)...")
-            catalog = vod.parse_m3u_vod(self.cfg, log=lambda msg: self.progress.emit(str(msg)))
+            catalog = vod.parse_m3u_vod(self.cfg, log=lambda msg: self.progress.emit(str(msg)), max_age=0 if self.force_providers else 3600)
             self.progress.emit("Refreshing XMLTV Electronic Programme Guide...")
             guide.refresh(lu, force=self.force_epg, log=lambda msg: self.progress.emit(str(msg)))
             summary = f"Ready: {len(lu.channels)} channels, {len(catalog['movies'])} movies, {len(catalog['series'])} box sets."
             self.finished_ok.emit(lu, catalog, summary)
         except Exception as exc:
             self.failed.emit(str(exc))
+
+
+class AutoRefreshWorker(QThread):
+    """Checks remote custom M3U URLs in the background; rebuilds Live TV + VOD + EPG when changed."""
+
+    updated = Signal(object, object, str)
+
+    def __init__(self, cfg):
+        super().__init__()
+        self.cfg = copy.deepcopy(cfg)
+
+    def run(self):
+        try:
+            if not lineup.check_providers_changed(self.cfg):
+                return
+            lu = lineup.Lineup(self.cfg, log=lambda _m: None, force_providers=True)
+            lu.build()
+            lineup.save_lineup(lu)
+            catalog = vod.parse_m3u_vod(self.cfg, log=lambda _m: None, max_age=0)
+            guide.refresh(lu, force=True, log=lambda _m: None)
+            msg = f"Playlist auto-updated: {len(lu.channels)} channels, {len(catalog['movies'])} movies, {len(catalog['series'])} box sets"
+            self.updated.emit(lu, catalog, msg)
+        except Exception:
+            pass
+
+
+class VodMetaWorker(QThread):
+    """Fetches rich Netflix-style metadata (plot, cast/actors, runtime, rating, episodes) asynchronously."""
+
+    ready = Signal(str, str, dict)
+
+    def __init__(self, title, kind="movie", year="", tmdb_key=""):
+        super().__init__()
+        self.title = title
+        self.kind = kind
+        self.year = year
+        self.tmdb_key = tmdb_key
+
+    def run(self):
+        try:
+            meta = discover.fetch_vod_metadata(self.title, kind=self.kind, year=self.year, tmdb_key=self.tmdb_key)
+            self.ready.emit(self.kind, self.title, meta)
+        except Exception:
+            pass
 
 
 class SkyQWindow(QMainWindow):
@@ -219,6 +266,8 @@ class SkyQWindow(QMainWindow):
         self.banner_prog_offset = 0
         self.digits = ""
         self.worker = None
+        self.auto_refresh_worker = None
+        self.meta_worker = None
         self.country_worker = None
         self.discover_worker = None
         self.trending_items = discover.load_cached().get("items", [])
@@ -228,6 +277,12 @@ class SkyQWindow(QMainWindow):
         self.epg_selected_pr = None
         self.playing_card_ref = None
         self.anim_group = None
+        self.cinema_detail_movie = None
+        self.series_hero_obj = None
+        self.current_series = None
+        self.current_series_meta = {}
+        self.current_series_seasons = []
+        self._exit_dialog_open = False
 
         self._build_ui()
         self._apply_skin()
@@ -264,6 +319,17 @@ class SkyQWindow(QMainWindow):
         self.digit_timer.setSingleShot(True)
         self.digit_timer.timeout.connect(self._commit_digits)
 
+        self.toast_timer = QTimer(self)
+        self.toast_timer.setSingleShot(True)
+        self.toast_timer.timeout.connect(lambda: self.toast_osd.hide())
+
+        # Automatically detect remote M3U/VOD/EPG edits on startup (+4s) and every 20 minutes
+        self.auto_refresh_timer = QTimer(self)
+        self.auto_refresh_timer.timeout.connect(self._check_remote_playlists_async)
+        if not self._testing:
+            QTimer.singleShot(4000, self._check_remote_playlists_async)
+            self.auto_refresh_timer.start(20 * 60 * 1000)
+
         self._update_clock()
 
         last_key = self.state.get("last_channel")
@@ -289,18 +355,32 @@ class SkyQWindow(QMainWindow):
                 self.show()
 
     def _on_media_ready(self, url):
-        # Update any cards or heroes waiting on this logo or 1080p show artwork
+        # Update any cards or heroes waiting on this logo or 1080p show/movie artwork
         if self.hero_payload:
             self._on_home_item_hovered(self.hero_payload)
-        if hasattr(self, "home_browser"):
-            for r in self.home_browser.rails:
-                for c in r["cards"]:
-                    if getattr(c, "show_url", None) == url:
-                        c.show_pix = self.poster_store.get(url)
-                        c.update()
-                    elif getattr(c, "logo_url", None) == url:
-                        c.logo_hit = self.logo_store.get(url)
-                        c.update()
+        for browser_name in ("home_browser", "cinema_rails", "series_rails"):
+            browser = getattr(self, browser_name, None)
+            if browser:
+                for r in browser.rails:
+                    for c in r["cards"]:
+                        if getattr(c, "show_url", None) == url:
+                            pix = self.poster_store.get(url)
+                            if hasattr(c, "poster_pix"):
+                                c.poster_pix = pix
+                            else:
+                                c.show_pix = pix
+                            c.update()
+                        elif getattr(c, "logo_url", None) == url:
+                            c.logo_hit = self.logo_store.get(url)
+                            c.update()
+        if self.cinema_hero_movie:
+            self._render_cinema_hero(self.cinema_hero_movie)
+        if self.cinema_detail_movie and hasattr(self, "cinema_stack") and self.cinema_stack.currentIndex() == 1:
+            self._render_movie_detail(self.cinema_detail_movie)
+        if self.series_hero_obj:
+            self._render_series_hero(self.series_hero_obj)
+        if self.current_series and hasattr(self, "boxsets_stack") and self.boxsets_stack.currentIndex() == 1:
+            self._render_series_detail(self.current_series, self.current_series_meta)
         if hasattr(self, "epg_grid"):
             self.epg_grid.update()
         self.update()
@@ -402,6 +482,13 @@ class SkyQWindow(QMainWindow):
         self.live_btn = QPushButton("Watch Live")
         self.live_btn.setObjectName("PrimaryBtn")
         self.live_btn.clicked.connect(lambda: self._set_overlay_mode("live"))
+        self.refresh_btn = QPushButton("↻")
+        self.refresh_btn.setToolTip("Sync remote M3U playlists, VOD & EPG now")
+        self.refresh_btn.setFixedWidth(36)
+        self.refresh_btn.clicked.connect(self._force_refresh_now)
+        self.exit_btn = QPushButton("⏻ Exit")
+        self.exit_btn.setToolTip("Exit KantanIPTV (Esc / Power / Ctrl+Q)")
+        self.exit_btn.clicked.connect(self._confirm_exit)
 
         hdr.addWidget(self.wordmark)
         hdr.addStretch(1)
@@ -409,7 +496,9 @@ class SkyQWindow(QMainWindow):
         hdr.addStretch(1)
         hdr.addWidget(self.rec_pill_btn)
         hdr.addWidget(self.clock_lbl)
+        hdr.addWidget(self.refresh_btn)
         hdr.addWidget(self.live_btn)
+        hdr.addWidget(self.exit_btn)
         c_lay.addLayout(hdr)
 
         # --- Main Section Stack ---
@@ -440,12 +529,21 @@ class SkyQWindow(QMainWindow):
         self.banner.nextChannelClicked.connect(lambda: self._step_channel(1))
         self.banner.recordClicked.connect(lambda: (self._record_current_channel(), self._show_banner(self.current_ch) if self.current_ch else None))
         self.banner.fullscreenClicked.connect(self._toggle_fullscreen)
+        self.banner.exitClicked.connect(self._confirm_exit)
         self.banner.hide()
 
         self.digit_osd = QLabel("", self.root)
         self.digit_osd.setObjectName("TitleLabel")
         self.digit_osd.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.digit_osd.hide()
+
+        self.toast_osd = QLabel("", self.root)
+        self.toast_osd.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.toast_osd.setStyleSheet(
+            "background-color: rgba(6, 18, 72, 235); border: 1px solid rgba(56, 232, 255, 160); "
+            "border-radius: 14px; padding: 8px 18px; color: #FFFFFF; font-size: 13px; font-weight: 600;"
+        )
+        self.toast_osd.hide()
 
         # Embedded QtWebEngine Smart-TV streaming app viewer (persistent login cookies!)
         self.app_webview = AppWebView(os.path.join(lineup.DATA, "web_profile"), self.root)
@@ -530,68 +628,231 @@ class SkyQWindow(QMainWindow):
         page = QWidget()
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(10)
+        lay.setSpacing(8)
+
+        self.cinema_stack = QStackedWidget()
+        lay.addWidget(self.cinema_stack, 1)
+
+        # View 0: Netflix-style Movies Browse (Hero Billboard + Search/Filter + Horizontal Genre Rails / Search Grid)
+        browse = QWidget()
+        b_lay = QVBoxLayout(browse)
+        b_lay.setContentsMargins(0, 0, 0, 0)
+        b_lay.setSpacing(8)
 
         self.cinema_hero = SkyHeroBanner(self.skin)
         self.cinema_hero.watch_clicked.connect(self._activate_cinema_hero)
         self.cinema_hero_movie = None
-        lay.addWidget(self.cinema_hero)
+        b_lay.addWidget(self.cinema_hero)
 
         flt = QHBoxLayout()
+        flt.setSpacing(10)
         self.cinema_group = QComboBox()
         self.cinema_group.currentIndexChanged.connect(self._populate_cinema_grid)
         self.cinema_search = QLineEdit()
-        self.cinema_search.setPlaceholderText("Search M3U VOD Movies...")
+        self.cinema_search.setPlaceholderText("Search Movies on Demand by title, genre, or year...")
         self.cinema_search.textChanged.connect(self._populate_cinema_grid)
+        self.cinema_count_lbl = QLabel("")
+        self.cinema_count_lbl.setObjectName("MutedLabel")
         flt.addWidget(self.cinema_group)
         flt.addWidget(self.cinema_search, 1)
-        lay.addLayout(flt)
+        flt.addWidget(self.cinema_count_lbl)
+        b_lay.addLayout(flt)
+
+        self.cinema_view_stack = QStackedWidget()
+        self.cinema_rails = SkyRailBrowser()
+        self.cinema_rails.exitTop.connect(lambda: self.top_nav.setFocus())
+        self.cinema_rails.itemActivated.connect(lambda p: self._open_movie_detail(p[1]))
+        self.cinema_view_stack.addWidget(self.cinema_rails)
 
         self.cinema_grid = SkyCardGrid(cols=7)
         self.cinema_grid.exitTop.connect(lambda: self.top_nav.setFocus())
-        self.cinema_grid.itemActivated.connect(lambda p: self._play_vod_url(p[1]))
-        lay.addWidget(self.cinema_grid, 1)
+        self.cinema_grid.itemActivated.connect(lambda p: self._open_movie_detail(p[1]))
+        self.cinema_view_stack.addWidget(self.cinema_grid)
+        b_lay.addWidget(self.cinema_view_stack, 1)
+        self.cinema_stack.addWidget(browse)
+
+        # View 1: Netflix-style Movie Detail Page (Poster + Metadata + Cast/Director + Synopsis + Play Movie)
+        detail = QWidget()
+        d_lay = QVBoxLayout(detail)
+        d_lay.setContentsMargins(6, 6, 6, 6)
+        d_lay.setSpacing(14)
+
+        d_top = QHBoxLayout()
+        self.movie_back_btn = QPushButton("← Back to Cinema (Esc)")
+        self.movie_back_btn.clicked.connect(self._close_movie_detail)
+        d_top.addWidget(self.movie_back_btn)
+        d_top.addStretch(1)
+        d_lay.addLayout(d_top)
+
+        d_card = QFrame()
+        d_card.setObjectName("FormPanel")
+        dc_lay = QHBoxLayout(d_card)
+        dc_lay.setContentsMargins(24, 22, 24, 22)
+        dc_lay.setSpacing(26)
+
+        self.movie_detail_poster = QLabel()
+        self.movie_detail_poster.setFixedSize(240, 355)
+        self.movie_detail_poster.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.movie_detail_poster.setStyleSheet(
+            "background-color: rgba(10, 18, 56, 200); border: 1px solid rgba(255,255,255,40); border-radius: 12px;"
+        )
+        dc_lay.addWidget(self.movie_detail_poster, 0, Qt.AlignmentFlag.AlignTop)
+
+        info_col = QVBoxLayout()
+        info_col.setSpacing(10)
+        self.movie_detail_title = QLabel("Movie")
+        self.movie_detail_title.setStyleSheet("font-size: 28px; font-weight: 700; color: #FFFFFF;")
+        self.movie_detail_title.setWordWrap(True)
+        self.movie_detail_meta = QLabel("")
+        self.movie_detail_meta.setStyleSheet("font-size: 14px; font-weight: 600; color: #67F3FF;")
+        self.movie_detail_meta.setWordWrap(True)
+        self.movie_detail_desc = QLabel("")
+        self.movie_detail_desc.setStyleSheet("font-size: 14px; color: #E2E8F0; line-height: 1.45;")
+        self.movie_detail_desc.setWordWrap(True)
+        self.movie_detail_cast = QLabel("")
+        self.movie_detail_cast.setStyleSheet("font-size: 13px; color: #CBD5E1;")
+        self.movie_detail_cast.setWordWrap(True)
+        self.movie_detail_dir = QLabel("")
+        self.movie_detail_dir.setStyleSheet("font-size: 13px; color: #94A3B8;")
+        self.movie_detail_dir.setWordWrap(True)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(12)
+        self.movie_play_btn = QPushButton("▶  Play Movie")
+        self.movie_play_btn.setObjectName("PrimaryBtn")
+        self.movie_play_btn.setFixedHeight(44)
+        self.movie_play_btn.setStyleSheet("padding: 8px 28px; font-size: 15px; font-weight: 700;")
+        self.movie_play_btn.clicked.connect(lambda: self._play_vod_url(self.cinema_detail_movie) if self.cinema_detail_movie else None)
+        btn_row.addWidget(self.movie_play_btn)
+        btn_row.addStretch(1)
+
+        info_col.addWidget(self.movie_detail_title)
+        info_col.addWidget(self.movie_detail_meta)
+        info_col.addSpacing(4)
+        info_col.addWidget(self.movie_detail_desc)
+        info_col.addSpacing(6)
+        info_col.addWidget(self.movie_detail_cast)
+        info_col.addWidget(self.movie_detail_dir)
+        info_col.addStretch(1)
+        info_col.addLayout(btn_row)
+        dc_lay.addLayout(info_col, 1)
+
+        d_lay.addWidget(d_card, 1)
+        self.cinema_stack.addWidget(detail)
         self.page_stack.addWidget(page)
 
     def _build_boxsets_page(self):
         page = QWidget()
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(10)
+        lay.setSpacing(8)
 
         self.boxsets_stack = QStackedWidget()
         lay.addWidget(self.boxsets_stack, 1)
 
+        # View 0: Netflix-style TV Series / Box Sets Browse (Hero + Search/Filter + Horizontal Rails / Grid)
         gal = QWidget()
         g_lay = QVBoxLayout(gal)
         g_lay.setContentsMargins(0, 0, 0, 0)
+        g_lay.setSpacing(8)
+
+        self.series_hero = SkyHeroBanner(self.skin)
+        self.series_hero.watch_clicked.connect(lambda: self._open_series_show_centre(self.series_hero_obj) if self.series_hero_obj else None)
+        g_lay.addWidget(self.series_hero)
+
+        s_flt = QHBoxLayout()
+        s_flt.setSpacing(10)
+        self.series_group = QComboBox()
+        self.series_group.currentIndexChanged.connect(self._populate_series_grid)
         self.series_search = QLineEdit()
-        self.series_search.setPlaceholderText("Search M3U VOD Box Sets & TV Series...")
+        self.series_search.setPlaceholderText("Search TV Series & Box Sets...")
         self.series_search.textChanged.connect(self._populate_series_grid)
-        g_lay.addWidget(self.series_search)
+        self.series_count_lbl = QLabel("")
+        self.series_count_lbl.setObjectName("MutedLabel")
+        s_flt.addWidget(self.series_group)
+        s_flt.addWidget(self.series_search, 1)
+        s_flt.addWidget(self.series_count_lbl)
+        g_lay.addLayout(s_flt)
+
+        self.series_view_stack = QStackedWidget()
+        self.series_rails = SkyRailBrowser()
+        self.series_rails.exitTop.connect(lambda: self.top_nav.setFocus())
+        self.series_rails.itemActivated.connect(lambda p: self._open_series_show_centre(p[1]))
+        self.series_view_stack.addWidget(self.series_rails)
 
         self.series_grid = SkyCardGrid(cols=5)
         self.series_grid.exitTop.connect(lambda: self.top_nav.setFocus())
         self.series_grid.itemActivated.connect(lambda p: self._open_series_show_centre(p[1]))
-        g_lay.addWidget(self.series_grid, 1)
+        self.series_view_stack.addWidget(self.series_grid)
+        g_lay.addWidget(self.series_view_stack, 1)
         self.boxsets_stack.addWidget(gal)
 
+        # View 1: Netflix-style Series Detail + Season Selector + Intuitive Episode List
         show = QWidget()
         sh_lay = QVBoxLayout(show)
-        sh_lay.setContentsMargins(0, 0, 0, 0)
+        sh_lay.setContentsMargins(4, 4, 4, 4)
+        sh_lay.setSpacing(10)
+
         top_r = QHBoxLayout()
-        back_s = QPushButton("← All Box Sets")
-        back_s.clicked.connect(lambda: self.boxsets_stack.setCurrentIndex(0))
-        self.show_title_lbl = QLabel("Series")
-        self.show_title_lbl.setObjectName("TitleLabel")
-        top_r.addWidget(back_s)
-        top_r.addSpacing(12)
-        top_r.addWidget(self.show_title_lbl)
+        self.series_back_btn = QPushButton("← All Box Sets (Esc)")
+        self.series_back_btn.clicked.connect(self._close_series_show_centre)
+        self.series_play_first_btn = QPushButton("▶  Play S01E01")
+        self.series_play_first_btn.setObjectName("PrimaryBtn")
+        self.series_play_first_btn.clicked.connect(self._play_first_series_episode)
+        top_r.addWidget(self.series_back_btn)
+        top_r.addSpacing(10)
+        top_r.addWidget(self.series_play_first_btn)
         top_r.addStretch(1)
         sh_lay.addLayout(top_r)
 
+        hdr_card = QFrame()
+        hdr_card.setObjectName("FormPanel")
+        hc_lay = QHBoxLayout(hdr_card)
+        hc_lay.setContentsMargins(16, 14, 16, 14)
+        hc_lay.setSpacing(18)
+
+        self.show_poster_lbl = QLabel()
+        self.show_poster_lbl.setFixedSize(124, 178)
+        self.show_poster_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.show_poster_lbl.setStyleSheet(
+            "background-color: rgba(10, 18, 56, 200); border: 1px solid rgba(255,255,255,35); border-radius: 8px;"
+        )
+        hc_lay.addWidget(self.show_poster_lbl, 0, Qt.AlignmentFlag.AlignTop)
+
+        s_info = QVBoxLayout()
+        s_info.setSpacing(5)
+        self.show_title_lbl = QLabel("Series")
+        self.show_title_lbl.setStyleSheet("font-size: 22px; font-weight: 700; color: #FFFFFF;")
+        self.show_meta_lbl = QLabel("")
+        self.show_meta_lbl.setStyleSheet("font-size: 13px; font-weight: 600; color: #67F3FF;")
+        self.show_desc_lbl = QLabel("")
+        self.show_desc_lbl.setStyleSheet("font-size: 13px; color: #E2E8F0;")
+        self.show_desc_lbl.setWordWrap(True)
+        self.show_cast_lbl = QLabel("")
+        self.show_cast_lbl.setStyleSheet("font-size: 12px; color: #CBD5E1;")
+        self.show_cast_lbl.setWordWrap(True)
+        s_info.addWidget(self.show_title_lbl)
+        s_info.addWidget(self.show_meta_lbl)
+        s_info.addWidget(self.show_desc_lbl)
+        s_info.addWidget(self.show_cast_lbl)
+        s_info.addStretch(1)
+        hc_lay.addLayout(s_info, 1)
+        sh_lay.addWidget(hdr_card)
+
+        self.season_pills = TopNavPillBar(["Season 1"], self.skin, compact=True)
+        self.season_pills.currentChanged.connect(self._on_season_changed)
+        sh_lay.addWidget(self.season_pills)
+
         self.ep_list = QListWidget()
+        self.ep_list.setSpacing(4)
+        self.ep_list.setWordWrap(True)
+        self.ep_list.setStyleSheet(
+            "QListWidget { background: rgba(5, 12, 48, 165); border: 1px solid rgba(255,255,255,28); border-radius: 10px; padding: 6px; }"
+            "QListWidget::item { padding: 10px 14px; border-radius: 8px; color: #F1F5F9; font-size: 14px; }"
+            "QListWidget::item:selected { background: rgba(34, 211, 238, 65); border: 1px solid #67F3FF; color: #FFFFFF; font-weight: 700; }"
+        )
         self.ep_list.itemActivated.connect(lambda it: self._play_vod_url(it.data(Qt.ItemDataRole.UserRole)))
+        self.ep_list.itemClicked.connect(lambda it: self._play_vod_url(it.data(Qt.ItemDataRole.UserRole)))
         sh_lay.addWidget(self.ep_list, 1)
         self.boxsets_stack.addWidget(show)
         self.page_stack.addWidget(page)
@@ -1099,13 +1360,17 @@ class SkyQWindow(QMainWindow):
                     # Clicking the PiP Mini-TV expands straight back to full-screen live TV!
                     self._set_overlay_mode("live")
                     return True
+            if ev.type() == QEvent.Type.MouseButtonPress and ev.button() == Qt.MouseButton.RightButton:
+                # M3 / G20S air-mouse remotes send Right-Click as the Back button
+                self._handle_back()
+                return True
             if ev.type() == QEvent.Type.MouseButtonDblClick and self.overlay_mode == "live":
                 self._toggle_fullscreen()
                 return True
         return super().eventFilter(obj, ev)
 
     def closeEvent(self, ev):
-        for t in ("clock_timer", "rec_timer", "banner_timer", "digit_timer"):
+        for t in ("clock_timer", "rec_timer", "banner_timer", "digit_timer", "toast_timer", "auto_refresh_timer"):
             timer = getattr(self, t, None)
             if timer is not None:
                 timer.stop()
@@ -1136,10 +1401,17 @@ class SkyQWindow(QMainWindow):
         elif idx == 1:
             self.epg_grid.setFocus()
         elif idx == 2:
-            self.cinema_grid.setFocus()
+            if self.cinema_stack.currentIndex() == 1:
+                self.movie_play_btn.setFocus()
+            elif self.cinema_view_stack.currentIndex() == 0:
+                self.cinema_rails.setFocus()
+            else:
+                self.cinema_grid.setFocus()
         elif idx == 3:
             if self.boxsets_stack.currentIndex() == 1:
                 self.ep_list.setFocus()
+            elif self.series_view_stack.currentIndex() == 0:
+                self.series_rails.setFocus()
             else:
                 self.series_grid.setFocus()
         elif idx == 4:
@@ -1249,10 +1521,17 @@ class SkyQWindow(QMainWindow):
 
         self.cinema_group.blockSignals(True)
         self.cinema_group.clear()
-        self.cinema_group.addItem("All VOD Categories", None)
+        self.cinema_group.addItem("All Movie Categories", None)
         for g in sorted({m.get("group", "Movies") for m in self.vod_cat.get("movies", [])}):
             self.cinema_group.addItem(g, g)
         self.cinema_group.blockSignals(False)
+
+        self.series_group.blockSignals(True)
+        self.series_group.clear()
+        self.series_group.addItem("All Series Categories", None)
+        for g in sorted({s.get("group", "Box Sets") for s in self.vod_cat.get("series", [])}):
+            self.series_group.addItem(g, g)
+        self.series_group.blockSignals(False)
 
         self._populate_home_rails()
         self._populate_cinema_grid()
@@ -1447,7 +1726,7 @@ class SkyQWindow(QMainWindow):
         if kind == "channel":
             self.tune(obj, show_banner=True, go_live=True)
         elif kind == "movie":
-            self._play_vod_url(obj)
+            self._open_movie_detail(obj)
         elif kind == "series":
             self._open_series_show_centre(obj)
         elif kind == "app":
@@ -1478,56 +1757,301 @@ class SkyQWindow(QMainWindow):
         if self.hero_payload:
             self._on_home_item_activated(self.hero_payload)
 
+    # ---- Netflix-Style Cinema (Movies) & Box Sets (TV Series) with Rich Metadata -------
+    def _request_vod_meta(self, title, kind="movie", year=""):
+        if self._testing or not title:
+            return
+        cached = discover.get_cached_vod_meta(title, kind=kind)
+        if cached is not None:
+            self._on_vod_meta_ready(kind, title, cached)
+            return
+        key = self.state.get("tmdb_key", "")
+        self.meta_worker = VodMetaWorker(title, kind=kind, year=year, tmdb_key=key)
+        self.meta_worker.ready.connect(self._on_vod_meta_ready)
+        self.meta_worker.start()
+
+    def _on_vod_meta_ready(self, kind, title, meta):
+        if not isinstance(meta, dict):
+            return
+        if kind == "movie":
+            if self.cinema_hero_movie and self.cinema_hero_movie.get("title") == title:
+                self._render_cinema_hero(self.cinema_hero_movie, meta)
+            if self.cinema_detail_movie and self.cinema_detail_movie.get("title") == title:
+                self._render_movie_detail(self.cinema_detail_movie, meta)
+        elif kind == "series":
+            if self.series_hero_obj and self.series_hero_obj.get("title") == title:
+                self._render_series_hero(self.series_hero_obj, meta)
+            if self.current_series and self.current_series.get("title") == title:
+                self.current_series_meta = meta
+                self._render_series_detail(self.current_series, meta)
+
     def _populate_cinema_grid(self):
         movies = self.vod_cat.get("movies", [])
         grp = self.cinema_group.currentData()
         q = self.cinema_search.text().strip().lower()
-        filtered = [m for m in movies if (not grp or m.get("group") == grp) and (not q or q in m["title"].lower())]
+        filtered = [
+            m for m in movies
+            if (not grp or m.get("group") == grp)
+            and (not q or q in m["title"].lower() or q in m.get("group", "").lower() or q in m.get("year", ""))
+        ]
+        self.cinema_count_lbl.setText(f"{len(filtered)} movies")
         if not filtered:
-            self.cinema_hero.set_hero("Kantan Cinema", "VOD Movies via M3U", "No VOD Movies Loaded Yet", "Add a custom IPTV M3U URL or file containing VOD movies in Sources, then click Save & Reload.", badges=["VOD"], cta="")
+            self.cinema_hero.set_hero(
+                "Kantan Cinema",
+                "VOD Movies via M3U",
+                "No VOD Movies Loaded Yet",
+                "Add a custom IPTV M3U URL or file containing VOD movies in Sources, then click Save & Reload.",
+                badges=["VOD"],
+                cta="",
+            )
+            self.cinema_rails.set_rails([])
             self.cinema_grid.set_cards([], "No VOD movies found yet.")
+            self.cinema_view_stack.setCurrentIndex(1)
             return
+
         self._on_cinema_hovered(filtered[0])
-        cards = []
-        for m in filtered[:90]:
+
+        def _make_poster(m):
             pix = self.poster_store.get(m.get("poster"))
             pc = SkyPosterCard(("movie", m), m["title"], m.get("year") or m.get("group", "VOD"), self.skin, poster_pix=pix)
+            pc.show_url = m.get("poster")
             pc.hovered.connect(lambda p: self._on_cinema_hovered(p[1]))
-            pc.activated.connect(lambda p: self._play_vod_url(p[1]))
-            cards.append(pc)
-        self.cinema_grid.set_cards(cards)
+            pc.activated.connect(lambda p: self._open_movie_detail(p[1]))
+            return pc
+
+        # Netflix-style horizontal genre rails when browsing; full grid when searching or filtering a single category
+        if not q and not grp:
+            by_grp = {}
+            for m in filtered:
+                gname = m.get("group") or "Movies"
+                by_grp.setdefault(gname, []).append(m)
+            rails = [("Featured & Recently Added", [_make_poster(m) for m in filtered[:18]])]
+            for gname, gmovies in sorted(by_grp.items(), key=lambda kv: (-len(kv[1]), kv[0].lower()))[:10]:
+                rails.append((f"{gname}  ({len(gmovies)})", [_make_poster(m) for m in gmovies[:24]]))
+            self.cinema_rails.set_rails(rails)
+            self.cinema_view_stack.setCurrentIndex(0)
+        else:
+            self.cinema_grid.set_cards([_make_poster(m) for m in filtered[:120]])
+            self.cinema_view_stack.setCurrentIndex(1)
+
+    def _render_cinema_hero(self, mov, meta=None):
+        meta = meta or discover.get_cached_vod_meta(mov["title"], kind="movie") or {}
+        pix = self.poster_store.get(meta.get("backdrop") or mov.get("poster") or meta.get("poster"))
+        bits = [b for b in (meta.get("year") or mov.get("year"), meta.get("runtime"), meta.get("rating"), meta.get("genres") or mov.get("group", "VOD")) if b]
+        sub = "  •  ".join(bits) or "Movies on Demand"
+        desc = meta.get("overview") or f"Available on demand from {mov.get('provider', 'Custom M3U')}."
+        if meta.get("cast"):
+            desc = f"{desc}\nStarring: {meta['cast']}"
+        badges = ["HD", "VOD"]
+        if meta.get("runtime"):
+            badges.append(meta["runtime"])
+        self.cinema_hero.set_hero("Kantan Cinema", sub, mov["title"], desc, badges=badges, pixmap=pix, cta="Details & Play")
 
     def _on_cinema_hovered(self, mov):
         self.cinema_hero_movie = mov
-        pix = self.poster_store.get(mov.get("poster"))
-        self.cinema_hero.set_hero("Kantan Cinema", f"{mov.get('group', 'VOD')}  {mov.get('year', '')}", mov["title"], f"Source: {mov.get('provider', 'Custom M3U')}", badges=["HD", "VOD"], pixmap=pix, cta="Play movie")
+        self._render_cinema_hero(mov)
+        self._request_vod_meta(mov["title"], kind="movie", year=mov.get("year", ""))
 
     def _activate_cinema_hero(self):
         if self.cinema_hero_movie:
-            self._play_vod_url(self.cinema_hero_movie)
+            self._open_movie_detail(self.cinema_hero_movie)
+
+    def _render_movie_detail(self, mov, meta=None):
+        meta = meta or discover.get_cached_vod_meta(mov["title"], kind="movie") or {}
+        self.movie_detail_title.setText(mov["title"])
+        bits = [b for b in (meta.get("year") or mov.get("year"), meta.get("runtime"), meta.get("rating"), meta.get("genres") or mov.get("group", "VOD"), "HD") if b]
+        self.movie_detail_meta.setText("   •   ".join(bits))
+        self.movie_detail_desc.setText(meta.get("overview") or "Loading movie details...")
+        self.movie_detail_cast.setText(f"Starring:  {meta['cast']}" if meta.get("cast") else "")
+        self.movie_detail_dir.setText(f"Director:  {meta['director']}" if meta.get("director") else f"Source:  {mov.get('provider', 'Custom M3U')}")
+        pix = self.poster_store.get(mov.get("poster") or meta.get("poster"))
+        if pix and not pix.isNull():
+            self.movie_detail_poster.setPixmap(
+                pix.scaled(self.movie_detail_poster.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+            )
+        else:
+            self.movie_detail_poster.setPixmap(QIcon().pixmap(1, 1))
+            self.movie_detail_poster.setText(mov["title"][:28])
+
+    def _open_movie_detail(self, mov):
+        if not mov:
+            return
+        self.cinema_detail_movie = mov
+        self._render_movie_detail(mov)
+        self._request_vod_meta(mov["title"], kind="movie", year=mov.get("year", ""))
+        self.top_nav.set_current(2, animate=False, emit=False)
+        self.page_stack.setCurrentIndex(2)
+        self.cinema_stack.setCurrentIndex(1)
+        self.movie_play_btn.setFocus()
+
+    def _close_movie_detail(self):
+        self.cinema_stack.setCurrentIndex(0)
+        if self.cinema_view_stack.currentIndex() == 0:
+            self.cinema_rails.setFocus()
+        else:
+            self.cinema_grid.setFocus()
 
     def _populate_series_grid(self):
+        grp = self.series_group.currentData()
         q = self.series_search.text().strip().lower()
-        series = [s for s in self.vod_cat.get("series", []) if not q or q in s["title"].lower()]
-        cards = []
-        for s in series[:80]:
+        series = [
+            s for s in self.vod_cat.get("series", [])
+            if (not grp or s.get("group") == grp) and (not q or q in s["title"].lower() or q in s.get("group", "").lower())
+        ]
+        self.series_count_lbl.setText(f"{len(series)} series")
+        if not series:
+            self.series_hero.set_hero(
+                "Kantan Box Sets",
+                "TV Series on Demand",
+                "No TV Series / Box Sets Loaded Yet",
+                "Add a custom M3U playlist with TV series episodes in Sources, then click Save & Reload.",
+                badges=["BOX SET"],
+                cta="",
+            )
+            self.series_rails.set_rails([])
+            self.series_grid.set_cards([], "No VOD Box Sets / Series loaded yet. Add an M3U with VOD series in Sources.")
+            self.series_view_stack.setCurrentIndex(1)
+            return
+
+        self._on_series_hovered(series[0])
+
+        def _make_card(s):
             pix = self.poster_store.get(s.get("poster"))
-            sc = SkyLandscapeCard(("series", s), s["title"], f"{len(s['episodes'])} episodes", "BOX SET", None, self.skin, show_pix=pix, tint="#1E1B4B")
+            seasons = len({e["season"] for e in s.get("episodes", [])})
+            sub = f"{seasons} {'Season' if seasons == 1 else 'Seasons'}  •  {len(s['episodes'])} Episodes"
+            sc = SkyLandscapeCard(("series", s), s["title"], sub, "BOX SET", None, self.skin, show_pix=pix, tint="#1E1B4B")
+            sc.show_url = s.get("poster")
+            sc.hovered.connect(lambda p: self._on_series_hovered(p[1]))
             sc.activated.connect(lambda p: self._open_series_show_centre(p[1]))
-            cards.append(sc)
-        self.series_grid.set_cards(cards, "No VOD Box Sets / Series loaded yet. Add an M3U with VOD series in Sources.")
+            return sc
+
+        if not q and not grp:
+            by_grp = {}
+            for s in series:
+                gname = s.get("group") or "Box Sets"
+                by_grp.setdefault(gname, []).append(s)
+            rails = [("Featured Box Sets", [_make_card(s) for s in series[:18]])]
+            for gname, gseries in sorted(by_grp.items(), key=lambda kv: (-len(kv[1]), kv[0].lower()))[:8]:
+                if len(by_grp) > 1:
+                    rails.append((f"{gname}  ({len(gseries)})", [_make_card(s) for s in gseries[:24]]))
+            self.series_rails.set_rails(rails)
+            self.series_view_stack.setCurrentIndex(0)
+        else:
+            self.series_grid.set_cards([_make_card(s) for s in series[:100]])
+            self.series_view_stack.setCurrentIndex(1)
+
+    def _render_series_hero(self, ser, meta=None):
+        meta = meta or discover.get_cached_vod_meta(ser["title"], kind="series") or {}
+        pix = self.poster_store.get(meta.get("backdrop") or ser.get("poster") or meta.get("poster"))
+        seasons = len({e["season"] for e in ser.get("episodes", [])})
+        bits = [
+            f"{seasons} {'Season' if seasons == 1 else 'Seasons'}",
+            f"{len(ser.get('episodes', []))} Episodes",
+            meta.get("year"),
+            meta.get("rating"),
+            meta.get("genres"),
+        ]
+        sub = "  •  ".join(b for b in bits if b)
+        desc = meta.get("overview") or "Click or press Enter to browse all seasons and episodes."
+        if meta.get("cast"):
+            desc = f"{desc}\nStarring: {meta['cast']}"
+        self.series_hero.set_hero("Kantan Box Sets", sub, ser["title"], desc, badges=["HD", "BOX SET"], pixmap=pix, cta="Browse Episodes")
+
+    def _on_series_hovered(self, ser):
+        self.series_hero_obj = ser
+        self._render_series_hero(ser)
+        self._request_vod_meta(ser["title"], kind="series")
+
+    def _render_series_detail(self, ser, meta=None):
+        meta = meta or {}
+        seasons = sorted({e["season"] for e in ser.get("episodes", [])})
+        self.show_title_lbl.setText(ser["title"])
+        bits = [
+            f"{len(seasons)} {'Season' if len(seasons) == 1 else 'Seasons'}",
+            f"{len(ser.get('episodes', []))} Episodes",
+            meta.get("year"),
+            meta.get("runtime"),
+            meta.get("rating"),
+            meta.get("network") or meta.get("genres"),
+        ]
+        self.show_meta_lbl.setText("   •   ".join(b for b in bits if b))
+        self.show_desc_lbl.setText(meta.get("overview") or "Select a season below and press Enter or click any episode to play.")
+        self.show_cast_lbl.setText(f"Starring:  {meta['cast']}" if meta.get("cast") else "")
+        pix = self.poster_store.get(ser.get("poster") or meta.get("poster"))
+        if pix and not pix.isNull():
+            self.show_poster_lbl.setPixmap(
+                pix.scaled(self.show_poster_lbl.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+            )
+        else:
+            self.show_poster_lbl.setPixmap(QIcon().pixmap(1, 1))
+            self.show_poster_lbl.setText(ser["title"][:18])
+        # Refresh episode rows with TVMaze episode titles/summaries/runtimes
+        cur_idx = self.season_pills.current if hasattr(self.season_pills, "current") else 0
+        self._populate_season_episodes(cur_idx)
 
     def _open_series_show_centre(self, ser):
-        self.show_title_lbl.setText(f"{ser['title']}  ({len(ser['episodes'])} episodes)")
-        self.ep_list.clear()
-        for ep in ser["episodes"]:
-            item = QListWidgetItem(f"S{ep['season']:02d}E{ep['episode']:02d}  —  {ep['title']}")
-            item.setData(Qt.ItemDataRole.UserRole, {"title": f"{ser['title']} S{ep['season']:02d}E{ep['episode']:02d}", "url": ep["url"]})
-            self.ep_list.addItem(item)
+        if not ser:
+            return
+        self.current_series = ser
+        self.current_series_meta = discover.get_cached_vod_meta(ser["title"], kind="series") or {}
+        self.current_series_seasons = sorted({e["season"] for e in ser.get("episodes", [])}) or [1]
+        self.season_pills.set_items([f"Season {s}" for s in self.current_series_seasons], select=0)
+        if ser.get("episodes"):
+            first = ser["episodes"][0]
+            self.series_play_first_btn.setText(f"▶  Play S{first['season']:02d}E{first['episode']:02d}")
+            self.series_play_first_btn.setEnabled(True)
+        else:
+            self.series_play_first_btn.setEnabled(False)
+        self._render_series_detail(ser, self.current_series_meta)
+        self._request_vod_meta(ser["title"], kind="series")
         self.top_nav.set_current(3, animate=False, emit=False)
         self.page_stack.setCurrentIndex(3)
         self.boxsets_stack.setCurrentIndex(1)
         self.ep_list.setFocus()
+        if self.ep_list.count() > 0:
+            self.ep_list.setCurrentRow(0)
+
+    def _close_series_show_centre(self):
+        self.boxsets_stack.setCurrentIndex(0)
+        if self.series_view_stack.currentIndex() == 0:
+            self.series_rails.setFocus()
+        else:
+            self.series_grid.setFocus()
+
+    def _on_season_changed(self, idx):
+        self._populate_season_episodes(idx)
+
+    def _populate_season_episodes(self, season_idx):
+        if not self.current_series or not self.current_series_seasons:
+            return
+        s_idx = max(0, min(len(self.current_series_seasons) - 1, season_idx))
+        season_num = self.current_series_seasons[s_idx]
+        ep_meta_map = (self.current_series_meta or {}).get("episodes") or {}
+        self.ep_list.clear()
+        for ep in self.current_series.get("episodes", []):
+            if ep["season"] != season_num:
+                continue
+            em = ep_meta_map.get(f"{ep['season']}:{ep['episode']}") or {}
+            ep_name = em.get("name") or ep["title"]
+            rt = f"  ({em['runtime']})" if em.get("runtime") else ""
+            summary = em.get("summary") or ""
+            if len(summary) > 150:
+                summary = summary[:147].rstrip() + "…"
+            line1 = f"▶  E{ep['episode']:02d}  •  {ep_name}{rt}"
+            text = f"{line1}\n     {summary}" if summary else line1
+            item = QListWidgetItem(text)
+            item.setData(
+                Qt.ItemDataRole.UserRole,
+                {"title": f"{self.current_series['title']} S{ep['season']:02d}E{ep['episode']:02d}", "url": ep["url"]},
+            )
+            self.ep_list.addItem(item)
+        if self.ep_list.count() > 0:
+            self.ep_list.setCurrentRow(0)
+
+    def _play_first_series_episode(self):
+        if self.current_series and self.current_series.get("episodes"):
+            ep = self.current_series["episodes"][0]
+            self._play_vod_url({"title": f"{self.current_series['title']} S{ep['season']:02d}E{ep['episode']:02d}", "url": ep["url"]})
 
     # ---- Local Recording Service (PVR) -------------------------------------------------
     def _is_recorder_running(self):
@@ -2016,10 +2540,12 @@ class SkyQWindow(QMainWindow):
         if not m3u:
             self.src_status.setText("Enter an M3U URL or select a local .m3u file.")
             return
+        epg_url = self.prov_epg.text().strip()
         p = {
             "name": self.prov_name.text().strip() or "My provider",
             "m3u": m3u,
-            "epg": self.prov_epg.text().strip(),
+            "xmltv": epg_url,
+            "epg": epg_url,
         }
         self.cfg.setdefault("providers", []).append(p)
         self.prov_name.clear()
@@ -2036,6 +2562,45 @@ class SkyQWindow(QMainWindow):
                 provs.pop(row)
                 self._populate_sources_ui()
 
+    def _show_toast(self, msg, ms=3800):
+        self.toast_osd.setText(msg)
+        self.toast_osd.adjustSize()
+        r = self.root.rect()
+        tw = min(r.width() - 40, max(220, self.toast_osd.width() + 28))
+        th = max(36, self.toast_osd.height())
+        self.toast_osd.setGeometry((r.width() - tw) // 2, 72, tw, th)
+        self.toast_osd.show()
+        self.toast_osd.raise_()
+        self.toast_timer.start(ms)
+
+    def _check_remote_playlists_async(self):
+        if self._testing or not lineup.providers(self.cfg):
+            return
+        if self.worker and self.worker.isRunning():
+            return
+        if self.auto_refresh_worker and self.auto_refresh_worker.isRunning():
+            return
+        self.auto_refresh_worker = AutoRefreshWorker(self.cfg)
+        self.auto_refresh_worker.updated.connect(self._on_auto_refresh_done)
+        self.auto_refresh_worker.start()
+
+    def _on_auto_refresh_done(self, lu, catalog, msg):
+        self._on_reload_done(lu, catalog, msg)
+        self._show_toast(msg, 4500)
+
+    def _force_refresh_now(self):
+        if self.worker and self.worker.isRunning():
+            self._show_toast("Playlist refresh already in progress...")
+            return
+        self._show_toast("Syncing remote playlists, VOD & EPG...")
+        self.reload_btn.setEnabled(False)
+        self.src_status.setText("Syncing remote playlists, VOD & EPG...")
+        self.worker = ReloadWorker(self.cfg, force_epg=True, force_providers=True)
+        self.worker.progress.connect(self.src_status.setText)
+        self.worker.finished_ok.connect(self._on_auto_refresh_done)
+        self.worker.failed.connect(self._on_reload_failed)
+        self.worker.start()
+
     def _save_and_reload_sources(self):
         selected_cc = self.country_dropdown.selected_codes()
         self.cfg["countries"] = selected_cc or self.cfg.get("countries") or ["US"]
@@ -2050,7 +2615,7 @@ class SkyQWindow(QMainWindow):
 
         self.reload_btn.setEnabled(False)
         self.src_status.setText("Starting reload...")
-        self.worker = ReloadWorker(self.cfg, force_epg=True)
+        self.worker = ReloadWorker(self.cfg, force_epg=True, force_providers=True)
         self.worker.progress.connect(self.src_status.setText)
         self.worker.finished_ok.connect(self._on_reload_done)
         self.worker.failed.connect(self._on_reload_failed)
@@ -2071,22 +2636,142 @@ class SkyQWindow(QMainWindow):
         self.reload_btn.setEnabled(True)
         self.src_status.setText(f"Reload error: {err}")
 
-    # ---- Global Keyboard Shortcuts -----------------------------------------------------
+    # ---- Easy Exit & M3 Remote / Global Keyboard Shortcuts -----------------------------
+    def _confirm_exit(self):
+        if self._exit_dialog_open:
+            self.close()
+            return
+        self._exit_dialog_open = True
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Exit KantanIPTV")
+        dlg.setModal(True)
+        dlg.setFixedSize(400, 170)
+        dlg.setStyleSheet(
+            "QDialog { background-color: #061046; border: 2px solid #22D3EE; border-radius: 14px; }"
+            "QLabel { color: #FFFFFF; font-size: 16px; font-weight: 600; }"
+        )
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(24, 22, 24, 20)
+        lay.setSpacing(16)
+        lbl = QLabel("Exit KantanIPTV?")
+        lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        sub = QLabel("Press Enter / OK to quit, or Esc / Cancel to stay.")
+        sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        sub.setStyleSheet("color: #94A3B8; font-size: 12px; font-weight: 400;")
+        lay.addWidget(lbl)
+        lay.addWidget(sub)
+
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        btn_quit = QPushButton("⏻  Exit KantanIPTV")
+        btn_quit.setObjectName("PrimaryBtn")
+        btn_quit.setFixedHeight(40)
+        btn_quit.setDefault(True)
+        btn_quit.clicked.connect(dlg.accept)
+        btn_cancel = QPushButton("Cancel")
+        btn_cancel.setFixedHeight(40)
+        btn_cancel.clicked.connect(dlg.reject)
+        row.addWidget(btn_quit, 1)
+        row.addWidget(btn_cancel, 1)
+        lay.addLayout(row)
+        btn_quit.setFocus()
+
+        accepted = dlg.exec() == QDialog.DialogCode.Accepted
+        self._exit_dialog_open = False
+        if accepted:
+            self.close()
+
+    def _go_home(self):
+        if hasattr(self, "app_webview") and self.app_webview.isVisible():
+            self.app_webview.close_app()
+        self.banner.hide()
+        self.cinema_stack.setCurrentIndex(0)
+        self.boxsets_stack.setCurrentIndex(0)
+        self.top_nav.set_current(0, animate=True, emit=True)
+        self._set_overlay_mode("ui")
+        self.top_nav.setFocus()
+
+    def _handle_back(self):
+        if hasattr(self, "app_webview") and self.app_webview.isVisible():
+            self.app_webview.close_app()
+            return
+        if self.overlay_mode == "ui":
+            if self.page_stack.currentIndex() == 2 and self.cinema_stack.currentIndex() == 1:
+                self._close_movie_detail()
+                return
+            if self.page_stack.currentIndex() == 3 and self.boxsets_stack.currentIndex() == 1:
+                self._close_series_show_centre()
+                return
+            if self.page_stack.currentIndex() != 0:
+                self._go_home()
+                return
+            if not self.top_nav.hasFocus():
+                self.top_nav.setFocus()
+                return
+            # Already on Home top bar -> offer quick remote-friendly exit!
+            self._confirm_exit()
+            return
+        # From Live TV: first hide banner if open, otherwise bring up Home menu
+        if self.banner.isVisible():
+            self._hide_banner()
+        else:
+            self._go_home()
+
+    def _adjust_volume(self, delta=None, toggle_mute=False):
+        try:
+            if toggle_mute:
+                cur = self.mpv.get("mute")
+                nxt = "no" if cur == "yes" else "yes"
+                self.mpv.set("mute", nxt)
+                self._show_toast("Muted" if nxt == "yes" else "Unmuted", 1600)
+            elif delta is not None:
+                cur = float(self.mpv.get("volume") or 100)
+                nxt = max(0, min(100, int(round(cur + delta))))
+                self.mpv.set("volume", str(nxt))
+                self._show_toast(f"Volume: {nxt}%", 1400)
+        except Exception:
+            pass
+
     def keyPressEvent(self, ev):
         k = ev.key()
+        mods = ev.modifiers()
         if k == Qt.Key.Key_F11:
             self._toggle_fullscreen()
             return
+        if (k == Qt.Key.Key_Q and bool(mods & Qt.KeyboardModifier.ControlModifier)) or k in (
+            Qt.Key.Key_PowerOff,
+            Qt.Key.Key_PowerDown,
+            Qt.Key.Key_Standby,
+            Qt.Key.Key_Sleep,
+            Qt.Key.Key_Exit,
+            Qt.Key.Key_Close,
+        ):
+            self._confirm_exit()
+            return
+
         typing = isinstance(QApplication.focusWidget(), QLineEdit)
-        if k in (Qt.Key.Key_M, Qt.Key.Key_H) and not typing:
-            if self.overlay_mode == "ui" and self.page_stack.currentIndex() == 0:
+
+        # Volume & Mute keys (M3 remote / media keyboards)
+        if k == Qt.Key.Key_VolumeUp:
+            self._adjust_volume(delta=5)
+            return
+        if k == Qt.Key.Key_VolumeDown:
+            self._adjust_volume(delta=-5)
+            return
+        if k == Qt.Key.Key_VolumeMute:
+            self._adjust_volume(toggle_mute=True)
+            return
+
+        # Home / Menu key (M3 remote Home button, M, H)
+        if k in (Qt.Key.Key_Home, Qt.Key.Key_HomePage, Qt.Key.Key_Menu) or (k in (Qt.Key.Key_M, Qt.Key.Key_H) and not typing):
+            if self.overlay_mode == "ui" and self.page_stack.currentIndex() == 0 and k in (Qt.Key.Key_M, Qt.Key.Key_H):
                 self._set_overlay_mode("live")
             else:
-                self.top_nav.set_current(0, animate=True, emit=True)
-                self._set_overlay_mode("ui")
-                self.top_nav.setFocus()
+                self._go_home()
             return
-        if k == Qt.Key.Key_G and not typing:
+
+        # Guide key (M3 remote Guide/EPG button, G)
+        if k in (Qt.Key.Key_Guide,) or (k == Qt.Key.Key_G and not typing):
             if self.overlay_mode == "ui" and self.page_stack.currentIndex() == 1:
                 self._set_overlay_mode("live")
             else:
@@ -2094,17 +2779,17 @@ class SkyQWindow(QMainWindow):
                 self._set_overlay_mode("ui")
                 self.epg_grid.setFocus()
             return
-        if k == Qt.Key.Key_Escape:
-            if hasattr(self, "app_webview") and self.app_webview.isVisible():
-                self.app_webview.close_app()
-                return
-            if self.overlay_mode == "ui":
-                if not self.top_nav.hasFocus():
-                    self.top_nav.setFocus()
-                else:
-                    self._set_overlay_mode("live")
-            elif self.banner.isVisible():
-                self._hide_banner()
+
+        # Search key (M3 remote Search button)
+        if k == Qt.Key.Key_Search:
+            self.top_nav.set_current(7, animate=True, emit=True)
+            self._set_overlay_mode("ui")
+            self.global_search.setFocus()
+            return
+
+        # Back / Escape (M3 remote Back button, Esc, Backspace when not typing)
+        if k in (Qt.Key.Key_Escape, Qt.Key.Key_Back) or (k == Qt.Key.Key_Backspace and not typing):
+            self._handle_back()
             return
 
         if self.overlay_mode == "live":
@@ -2115,15 +2800,26 @@ class SkyQWindow(QMainWindow):
                 self.digit_osd.raise_()
                 self.digit_timer.start(1600)
                 return
-            if k == Qt.Key.Key_I:
+            if k in (Qt.Key.Key_I, Qt.Key.Key_Info):
                 if self.current_ch:
                     self.banner_prog_offset = 0
                     self._show_banner(self.current_ch)
                 return
-            if k == Qt.Key.Key_R:
+            if k in (Qt.Key.Key_R, Qt.Key.Key_MediaRecord):
                 if self.current_ch:
                     self._record_current_channel()
                     self._show_banner(self.current_ch)
+                return
+            if k in (Qt.Key.Key_Space, Qt.Key.Key_MediaPlay, Qt.Key.Key_MediaPause, Qt.Key.Key_MediaTogglePlayPause):
+                try:
+                    paused = self.mpv.get("pause") == "yes"
+                    self.mpv.set("pause", "no" if paused else "yes")
+                    self._show_toast("Playing" if paused else "Paused", 1400)
+                except Exception:
+                    pass
+                return
+            if k == Qt.Key.Key_MediaStop:
+                self._go_home()
                 return
             if k in (Qt.Key.Key_Up, Qt.Key.Key_Down) and self.lu.channels:
                 step = -1 if k == Qt.Key.Key_Up else 1
@@ -2141,8 +2837,8 @@ class SkyQWindow(QMainWindow):
                 elif self.current_ch:
                     self._show_banner(self.current_ch)
                 return
-            if k in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown) and self.lu.channels:
-                step = -1 if k == Qt.Key.Key_PageUp else 1
+            if k in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown, Qt.Key.Key_ChannelUp, Qt.Key.Key_ChannelDown, Qt.Key.Key_MediaNext, Qt.Key.Key_MediaPrevious) and self.lu.channels:
+                step = -1 if k in (Qt.Key.Key_PageUp, Qt.Key.Key_ChannelDown, Qt.Key.Key_MediaPrevious) else 1
                 self.preview_idx = (self.preview_idx + step) % len(self.lu.channels)
                 self.tune(self.lu.channels[self.preview_idx], show_banner=True)
                 return

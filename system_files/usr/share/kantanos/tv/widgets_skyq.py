@@ -1745,6 +1745,7 @@ class SkyInfoBanner(QWidget):
     prevChannelClicked = Signal()
     nextChannelClicked = Signal()
     fullscreenClicked = Signal()
+    exitClicked = Signal()
 
     def __init__(self, skin, parent=None):
         super().__init__(parent)
@@ -1779,6 +1780,7 @@ class SkyInfoBanner(QWidget):
         self.btn_next = _pill("▼ Next Ch", self.nextChannelClicked)
         self.btn_rec = _pill("● Record (R)", self.recordClicked)
         self.btn_full = _pill("Fullscreen (F11)", self.fullscreenClicked)
+        self.btn_exit = _pill("⏻ Exit", self.exitClicked)
 
         row.addWidget(self.btn_home)
         row.addWidget(self.btn_guide)
@@ -1789,6 +1791,7 @@ class SkyInfoBanner(QWidget):
         row.addWidget(self.btn_rec)
         row.addStretch(1)
         row.addWidget(self.btn_full)
+        row.addWidget(self.btn_exit)
         lay.addLayout(row)
 
     def set_info(self, ch, now_p, nxt_p, logo_hit=None, show_pix=None, is_recording=False):
