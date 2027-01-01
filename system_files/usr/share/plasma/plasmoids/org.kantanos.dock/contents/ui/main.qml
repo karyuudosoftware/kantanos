@@ -15,6 +15,7 @@
  */
 import QtQuick
 import QtQuick.Layouts
+import QtQml.Models
 import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.extras as PlasmaExtras
@@ -27,6 +28,10 @@ PlasmoidItem {
 
     preferredRepresentation: fullRepresentation
     Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground
+    // Keep dodge-windows / auto-hide panels visible while the window picker or menu is open
+    Plasmoid.status: (pickerVisible || !contextMenuClosed)
+        ? PlasmaCore.Types.AcceptingInputStatus
+        : PlasmaCore.Types.PassiveStatus
 
     // ---- sizes ---------------------------------------------------------------------------
     readonly property real magnify: Math.max(1, Plasmoid.configuration.magnification)
@@ -84,13 +89,15 @@ PlasmoidItem {
 
     function idx(row) { return tasksModel.makeModelIndex(row) }
 
-    function activate(row, m, visual) {
+    readonly property bool contextMenuClosed: contextMenu.status === PlasmaExtras.Menu.Closed
+
+    function activate(row, m, tipArea) {
         if (m.IsStartup)
             return
         if (m.IsLauncher)
             tasksModel.requestActivate(idx(row))             // starts the app
-        else if (m.IsGroupParent)
-            openWindowPicker(visual, row, m)                 // pick just one window (like Windows 11)
+        else if (m.IsGroupParent && m.ChildCount > 1)
+            togglePicker(row, tipArea)                       // pick just one window (like Windows 11)
         else if (m.IsActive)
             tasksModel.requestToggleMinimized(idx(row))
         else
@@ -98,45 +105,72 @@ PlasmoidItem {
     }
 
     // ---- grouped window picker (hover or click on a grouped app icon) -------------------
-    property var pickerWindows: []
+    // Hosted inside PlasmaCore.ToolTipArea so Plasma manages Wayland positioning, hover
+    // bridging across the gap above the dock, and non-focus-stealing tooltip semantics.
+    property var pickerRootIndex: tasksModel.makePersistentModelIndex(-1)
+    readonly property bool pickerHasGroup: !!pickerRootIndex && pickerRootIndex.valid
     property string pickerAppName: ""
-    property int pickerRow: -1
-    property Item pickerVisual: null
+    property var pickerAppIcon: ""
+    property bool pickerVisible: false
+    property var activeTipArea: null
+    property int pendingRow: -1
+    property var pendingTile: null
+    property var pendingTipArea: null
 
-    function collectGroupWindows(row) {
-        const count = tasksModel.rowCount(idx(row))
-        const out = []
-        for (let i = 0; i < count; i++) {
-            const c = tasksModel.makeModelIndex(row, i)
-            const title = tasksModel.data(c, Qt.DisplayRole) || tasksModel.data(c, TaskManager.AbstractTasksModel.AppName) || i18n("Window %1", i + 1)
-            const active = !!tasksModel.data(c, TaskManager.AbstractTasksModel.IsActive)
-            const minimized = !!tasksModel.data(c, TaskManager.AbstractTasksModel.IsMinimized)
-            out.push({ childIdx: c, title: title, active: active, minimized: minimized })
+    function cleanWindowTitle(rawTitle, appName) {
+        let t = (rawTitle || "").trim()
+        if (!t)
+            return appName || i18n("Window")
+        if (appName) {
+            for (const sep of [" \u2014 ", " \u2013 ", " - "]) {
+                if (t.endsWith(sep + appName) && t.length > sep.length + appName.length)
+                    return t.slice(0, -(sep.length + appName.length))
+            }
         }
-        return out
+        return t
     }
 
-    function openWindowPicker(visual, row, m) {
-        pickerHideTimer.stop()
+    function populatePicker(row, tipArea) {
+        const p = tasksModel.makePersistentModelIndex(row)
+        if (!p.valid || tasksModel.rowCount(p) <= 1)
+            return false
+        pickerRootIndex = p
+        pickerAppName = tasksModel.data(p, TaskManager.AbstractTasksModel.AppName)
+            || tasksModel.data(p, Qt.DisplayRole) || ""
+        pickerAppIcon = tasksModel.data(p, Qt.DecorationRole) || ""
+        activeTipArea = tipArea
+        return true
+    }
+
+    function hidePicker() {
         pickerShowTimer.stop()
-        const wins = collectGroupWindows(row)
-        if (wins.length === 0)
-            return
-        pickerRow = row
-        pickerVisual = visual
-        pickerAppName = m.AppName || m.display || ""
-        pickerWindows = wins
-        windowPicker.visualParent = visual
-        windowPicker.visible = true
+        pendingRow = -1
+        pendingTile = null
+        pendingTipArea = null
+        const w = pickerItem.Window.window
+        if (w && w !== root.Window.window)
+            w.visible = false
+        if (activeTipArea)
+            activeTipArea.hideToolTip()
+        pickerVisible = false
     }
 
-    function scheduleWindowPicker(visual, row, m) {
-        if (!m.IsGroupParent || m.ChildCount <= 1)
+    function togglePicker(row, tipArea) {
+        pickerShowTimer.stop()
+        if (pickerVisible && activeTipArea === tipArea) {
+            hidePicker()
             return
-        pickerHideTimer.stop()
-        pickerRow = row
-        pickerVisual = visual
-        pickerAppName = m.AppName || m.display || ""
+        }
+        if (populatePicker(row, tipArea))
+            tipArea.showToolTip()
+    }
+
+    function schedulePicker(tile, row, tipArea) {
+        if (!contextMenuClosed)
+            return
+        pendingTile = tile
+        pendingRow = row
+        pendingTipArea = tipArea
         pickerShowTimer.restart()
     }
 
@@ -144,118 +178,182 @@ PlasmoidItem {
         id: pickerShowTimer
         interval: 250
         onTriggered: {
-            if (!root.pickerVisual || root.pickerRow < 0)
+            if (!root.contextMenuClosed || !root.pendingTile || !root.pendingTipArea || root.pendingRow < 0)
                 return
-            const wins = root.collectGroupWindows(root.pickerRow)
-            if (wins.length <= 1)
+            if (!root.pendingTile.hovered)
                 return
-            root.pickerWindows = wins
-            windowPicker.visualParent = root.pickerVisual
-            windowPicker.visible = true
+            if (root.populatePicker(root.pendingRow, root.pendingTipArea))
+                root.pendingTipArea.showToolTip()
         }
     }
 
-    Timer {
-        id: pickerHideTimer
-        interval: 300
-        onTriggered: {
-            if (!pickerHover.hovered)
-                windowPicker.visible = false
+    DelegateModel {
+        id: groupModel
+        model: root.pickerHasGroup ? tasksModel : null
+        rootIndex: root.pickerRootIndex
+        onCountChanged: {
+            if (root.pickerVisible && count <= 1)
+                root.hidePicker()
         }
-    }
+        delegate: Rectangle {
+            id: winRow
+            required property int index
+            required property var model
+            readonly property bool rowHovered: rowArea.containsMouse || closeArea.containsMouse
 
-    PlasmaCore.Dialog {
-        id: windowPicker
-        location: Plasmoid.location
-        hideOnWindowDeactivate: true
-        type: PlasmaCore.Dialog.Normal
-        visible: false
+            Layout.fillWidth: true
+            Layout.preferredHeight: 34
+            radius: 6
+            color: rowHovered
+                ? Qt.alpha(Kirigami.Theme.highlightColor, 0.24)
+                : (model.IsActive ? Qt.alpha(Kirigami.Theme.textColor, 0.08) : "transparent")
 
-        mainItem: Item {
-            id: pickerContent
-            implicitWidth: 300
-            implicitHeight: pickerCol.implicitHeight
-
-            HoverHandler {
-                id: pickerHover
-                onHoveredChanged: {
-                    if (hovered) pickerHideTimer.stop()
-                    else pickerHideTimer.restart()
+            MouseArea {
+                id: rowArea
+                anchors.fill: parent
+                hoverEnabled: true
+                acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+                cursorShape: Qt.PointingHandCursor
+                onClicked: (ev) => {
+                    const mi = groupModel.modelIndex(winRow.index)
+                    if (ev.button === Qt.MiddleButton) {
+                        tasksModel.requestClose(mi)
+                    } else {
+                        tasksModel.requestActivate(mi)
+                        root.hidePicker()
+                    }
                 }
             }
 
-            Column {
-                id: pickerCol
-                width: parent.width
-                spacing: 2
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 10
+                anchors.rightMargin: 6
+                spacing: 8
+
+                Rectangle {
+                    Layout.preferredWidth: 6
+                    Layout.preferredHeight: 6
+                    radius: 3
+                    color: winRow.model.IsActive ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
+                    opacity: winRow.model.IsActive ? 1.0 : (winRow.model.IsMinimized ? 0.25 : 0.55)
+                }
 
                 Text {
-                    width: parent.width
-                    leftPadding: 10
-                    rightPadding: 10
-                    topPadding: 6
-                    bottomPadding: 4
+                    Layout.fillWidth: true
+                    text: root.cleanWindowTitle(winRow.model.display, root.pickerAppName)
+                    color: Kirigami.Theme.textColor
+                    font.bold: !!winRow.model.IsActive
+                    opacity: winRow.model.IsMinimized ? 0.65 : 1.0
+                    elide: Text.ElideRight
+                }
+
+                Rectangle {
+                    id: closeBtn
+                    visible: winRow.model.IsClosable !== false
+                    Layout.preferredWidth: 22
+                    Layout.preferredHeight: 22
+                    radius: 4
+                    color: closeArea.containsMouse
+                        ? Qt.alpha(Kirigami.Theme.negativeTextColor, 0.85)
+                        : "transparent"
+                    opacity: winRow.rowHovered ? 1.0 : 0.0
+                    Behavior on opacity { NumberAnimation { duration: 100 } }
+
+                    Kirigami.Icon {
+                        anchors.centerIn: parent
+                        width: 14
+                        height: 14
+                        source: "window-close-symbolic"
+                        isMask: true
+                        color: closeArea.containsMouse ? "#ffffff" : Kirigami.Theme.textColor
+                    }
+
+                    MouseArea {
+                        id: closeArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: tasksModel.requestClose(groupModel.modelIndex(winRow.index))
+                    }
+                }
+            }
+        }
+    }
+
+    Item {
+        id: pickerItem
+        visible: false
+        implicitWidth: 320
+        implicitHeight: pickerLayout.implicitHeight + 12
+
+        Kirigami.Theme.colorSet: Kirigami.Theme.Window
+        Kirigami.Theme.inherit: false
+
+        ColumnLayout {
+            id: pickerLayout
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 6
+            spacing: 4
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 6
+                Layout.rightMargin: 6
+                Layout.topMargin: 2
+                Layout.bottomMargin: 2
+                spacing: 8
+
+                Kirigami.Icon {
+                    source: root.pickerAppIcon
+                    Layout.preferredWidth: 16
+                    Layout.preferredHeight: 16
+                    visible: source !== ""
+                }
+
+                Text {
+                    Layout.fillWidth: true
                     text: root.pickerAppName
                     color: Kirigami.Theme.textColor
-                    opacity: 0.65
                     font.bold: true
                     font.pointSize: Kirigami.Theme.smallFont.pointSize
                     elide: Text.ElideRight
                 }
 
-                Rectangle {
-                    width: parent.width
-                    height: 1
+                Text {
+                    text: i18n("%1 windows", groupModel.count)
                     color: Kirigami.Theme.textColor
-                    opacity: 0.12
+                    opacity: 0.55
+                    font.pointSize: Kirigami.Theme.smallFont.pointSize
                 }
+            }
 
-                Repeater {
-                    model: root.pickerWindows
-                    delegate: Rectangle {
-                        required property var modelData
-                        width: pickerCol.width
-                        height: 32
-                        radius: 6
-                        color: itemArea.containsMouse
-                            ? Qt.alpha(Kirigami.Theme.highlightColor, 0.25)
-                            : (modelData.active ? Qt.alpha(Kirigami.Theme.textColor, 0.08) : "transparent")
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 1
+                color: Kirigami.Theme.textColor
+                opacity: 0.14
+            }
 
-                        RowLayout {
-                            id: rowLayout
-                            anchors.fill: parent
-                            anchors.leftMargin: 10
-                            anchors.rightMargin: 10
-                            spacing: 8
+            Flickable {
+                id: pickerFlick
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(listLayout.implicitHeight, 360)
+                contentWidth: width
+                contentHeight: listLayout.implicitHeight
+                clip: true
+                interactive: contentHeight > height
+                boundsBehavior: Flickable.StopAtBounds
 
-                            Rectangle {
-                                width: 6
-                                height: 6
-                                radius: 3
-                                color: modelData.active ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
-                                opacity: modelData.active ? 1.0 : (modelData.minimized ? 0.25 : 0.55)
-                            }
+                ColumnLayout {
+                    id: listLayout
+                    width: pickerFlick.width
+                    spacing: 2
 
-                            Text {
-                                Layout.fillWidth: true
-                                text: modelData.title
-                                color: Kirigami.Theme.textColor
-                                opacity: modelData.minimized ? 0.7 : 1.0
-                                elide: Text.ElideMiddle
-                            }
-                        }
-
-                        MouseArea {
-                            id: itemArea
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                pickerHideTimer.stop()
-                                tasksModel.requestActivate(modelData.childIdx)
-                                windowPicker.visible = false
-                            }
-                        }
+                    Repeater {
+                        model: groupModel
                     }
                 }
             }
@@ -286,11 +384,15 @@ PlasmoidItem {
         property bool isGroup: false
         property string tip: ""
         property string tipSub: ""
+        readonly property alias hovered: area.containsMouse
+        readonly property alias tipArea: tipArea
         signal leftClicked()
         signal middleClicked()
         signal rightClicked()
         signal hoverEntered()
         signal hoverExited()
+        signal tooltipAboutToShow()
+        signal tooltipVisibleChanged(bool visible)
 
         readonly property real zoom: root.scaleAt(restCenter)
         width: root.base * zoom + root.gap
@@ -332,24 +434,61 @@ PlasmoidItem {
             Behavior on width { NumberAnimation { duration: 150 } }
         }
 
+        // ToolTipArea sits behind MouseArea so it never intercepts QHoverEvent from dock's
+        // HoverHandler (which would cause magnification jitter). MouseArea drives show/hide.
         PlasmaCore.ToolTipArea {
+            id: tipArea
             anchors.fill: parent
-            enabled: !tile.isGroup
-            mainText: tile.tip
-            subText: tile.tipSub
             location: Plasmoid.location
+            active: root.contextMenuClosed
+            interactive: tile.isGroup
+            hideOnClick: !tile.isGroup
+            mainText: tile.isGroup ? "" : tile.tip
+            subText: tile.isGroup ? "" : tile.tipSub
+            mainItem: tile.isGroup ? pickerItem : null
+            onAboutToShow: tile.tooltipAboutToShow()
+            onToolTipVisibleChanged: (vis) => tile.tooltipVisibleChanged(vis)
         }
+
+        Timer {
+            id: plainTipTimer
+            interval: 350
+            onTriggered: {
+                if (!tile.isGroup && tile.tip !== "" && area.containsMouse && root.contextMenuClosed)
+                    tipArea.showToolTip()
+            }
+        }
+
         MouseArea {
             id: area
             anchors.fill: parent
             hoverEnabled: true
             acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
-            onEntered: tile.hoverEntered()
-            onExited: tile.hoverExited()
+            onEntered: {
+                tile.hoverEntered()
+                if (!tile.isGroup && tile.tip !== "" && root.contextMenuClosed) {
+                    plainTipTimer.interval = root.pickerVisible ? 80 : 350
+                    plainTipTimer.restart()
+                }
+            }
+            onExited: {
+                plainTipTimer.stop()
+                tile.hoverExited()
+                tipArea.hideToolTip()
+            }
             onClicked: (ev) => {
-                if (ev.button === Qt.MiddleButton) tile.middleClicked()
-                else if (ev.button === Qt.RightButton) tile.rightClicked()
-                else tile.leftClicked()
+                plainTipTimer.stop()
+                if (ev.button === Qt.MiddleButton) {
+                    tipArea.hideToolTip()
+                    tile.middleClicked()
+                } else if (ev.button === Qt.RightButton) {
+                    tipArea.hideToolTip()
+                    tile.rightClicked()
+                } else {
+                    if (!tile.isGroup)
+                        tipArea.hideToolTip()
+                    tile.leftClicked()
+                }
             }
         }
     }
@@ -437,15 +576,35 @@ PlasmoidItem {
                     tip: model.AppName || model.display || ""
                     tipSub: model.ChildCount > 1 ? i18n("%1 windows", model.ChildCount)
                           : (!model.IsLauncher && model.display !== model.AppName ? (model.display || "") : "")
-                    onHoverEntered: root.scheduleWindowPicker(task, index, model)
-                    onHoverExited: {
-                        pickerShowTimer.stop()
-                        if (windowPicker.visible) pickerHideTimer.restart()
+                    onHoverEntered: {
+                        if (task.isGroup)
+                            root.schedulePicker(task, index, task.tipArea)
                     }
-                    onLeftClicked: root.activate(index, model, task)
-                    onMiddleClicked: tasksModel.requestNewInstance(root.idx(index))
+                    onHoverExited: {
+                        if (root.pendingTile === task)
+                            pickerShowTimer.stop()
+                    }
+                    onTooltipAboutToShow: {
+                        if (task.isGroup)
+                            root.populatePicker(index, task.tipArea)
+                    }
+                    onTooltipVisibleChanged: (vis) => {
+                        if (task.isGroup) {
+                            if (vis) {
+                                root.activeTipArea = task.tipArea
+                                root.pickerVisible = true
+                            } else if (root.activeTipArea === task.tipArea) {
+                                root.pickerVisible = false
+                            }
+                        }
+                    }
+                    onLeftClicked: root.activate(index, model, task.tipArea)
+                    onMiddleClicked: {
+                        root.hidePicker()
+                        tasksModel.requestNewInstance(root.idx(index))
+                    }
                     onRightClicked: {
-                        windowPicker.visible = false
+                        root.hidePicker()
                         root.openMenu(task, index, model)
                     }
 
@@ -488,12 +647,13 @@ PlasmoidItem {
     }
 
     // ---- right-click menu ----------------------------------------------------------------
-    property int menuRow: -1
+    property var menuIndex: tasksModel.makePersistentModelIndex(-1)
     property string menuLauncher: ""
     property var menuPids: []
 
     function openMenu(visual, row, m) {
-        menuRow = row
+        hidePicker()
+        menuIndex = tasksModel.makePersistentModelIndex(row)
         menuLauncher = m.LauncherUrlWithoutIcon ? m.LauncherUrlWithoutIcon.toString() : ""
         titleItem.text = m.AppName || m.display || ""
         newWindowItem.visible = !m.IsLauncher
@@ -501,7 +661,19 @@ PlasmoidItem {
         pinItem.visible = menuLauncher !== "" && !pinned
         unpinItem.visible = pinned
         closeItem.visible = !m.IsLauncher && !m.IsStartup
-        menuPids = m.AppPid ? [m.AppPid] : []
+        closeItem.text = (m.IsGroupParent && m.ChildCount > 1) ? i18n("Close All Windows") : i18n("Close")
+        const pids = new Set()
+        if (m.AppPid)
+            pids.add(Number(m.AppPid))
+        if (m.IsGroupParent) {
+            const count = tasksModel.rowCount(idx(row))
+            for (let i = 0; i < count; i++) {
+                const pid = tasksModel.data(tasksModel.makeModelIndex(row, i), TaskManager.AbstractTasksModel.AppPid)
+                if (pid)
+                    pids.add(Number(pid))
+            }
+        }
+        menuPids = Array.from(pids)
         forceQuitItem.visible = !m.IsLauncher && !m.IsStartup && menuPids.length > 0
         contextMenu.visualParent = visual
         contextMenu.openRelative()
@@ -516,7 +688,7 @@ PlasmoidItem {
             id: newWindowItem
             text: i18n("New Window")
             icon: "window-new"
-            onClicked: tasksModel.requestNewInstance(root.idx(root.menuRow))
+            onClicked: if (root.menuIndex.valid) tasksModel.requestNewInstance(root.menuIndex)
         }
         PlasmaExtras.MenuItem {
             id: pinItem
@@ -540,7 +712,7 @@ PlasmoidItem {
             id: closeItem
             text: i18n("Close")
             icon: "window-close"
-            onClicked: tasksModel.requestClose(root.idx(root.menuRow))
+            onClicked: if (root.menuIndex.valid) tasksModel.requestClose(root.menuIndex)
         }
     }
 }
