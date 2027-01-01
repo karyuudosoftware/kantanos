@@ -10,3 +10,4 @@ fwupd-refresh.service
 systemd-coredump@*
 kantanos-windows-*
 kantanos-graphics-edition.service
+app-org.kde.bluedevilwizard@*.service
