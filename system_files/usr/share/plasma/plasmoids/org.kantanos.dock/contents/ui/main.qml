@@ -28,10 +28,6 @@ PlasmoidItem {
 
     preferredRepresentation: fullRepresentation
     Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground
-    // Keep dodge-windows / auto-hide panels visible while the window picker or menu is open
-    Plasmoid.status: (pickerVisible || !contextMenuClosed)
-        ? PlasmaCore.Types.AcceptingInputStatus
-        : PlasmaCore.Types.PassiveStatus
 
     // ---- sizes ---------------------------------------------------------------------------
     readonly property real magnify: Math.max(1, Plasmoid.configuration.magnification)
@@ -215,12 +211,17 @@ PlasmoidItem {
                 acceptedButtons: Qt.LeftButton | Qt.MiddleButton
                 cursorShape: Qt.PointingHandCursor
                 onClicked: (ev) => {
-                    const mi = groupModel.modelIndex(winRow.index)
+                    const mi = tasksModel.makePersistentModelIndex(root.pickerRootIndex.row, winRow.index)
+                    if (!mi.valid)
+                        return
                     if (ev.button === Qt.MiddleButton) {
-                        tasksModel.requestClose(mi)
+                        tasksModel.requestClose(tasksModel.makeModelIndex(mi.parent.row, mi.row))
                     } else {
-                        tasksModel.requestActivate(mi)
                         root.hidePicker()
+                        Qt.callLater(() => {
+                            if (mi.valid)
+                                tasksModel.requestActivate(tasksModel.makeModelIndex(mi.parent.row, mi.row))
+                        })
                     }
                 }
             }
